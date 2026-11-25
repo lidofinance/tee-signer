@@ -351,6 +351,19 @@ func knownRecipientKey(name string) bool {
 	return err == nil && i >= 0 && i <= 31
 }
 
+// policyNamesLock is the lock of a key whose key policies have these
+// names: locked when "default" is the only one. AWS RAM adds the AWS_RAM policy when
+// someone shares the key, and it allows access that the default policy
+// does not show.
+func policyNamesLock(names []string) (backend.KeyLock, string) {
+	for _, n := range names {
+		if n != "default" {
+			return backend.KeyLockNotLocked, fmt.Sprintf("the key has key policy %q besides the default one (an AWS RAM share): it allows access the default policy does not show", n)
+		}
+	}
+	return backend.KeyLockLocked, ""
+}
+
 // grantLock decides on the grants of a key whose policy is locked
 // (AWS-KMS-01). A grant gives its grantee key use that the key policy does
 // not show, and it stays in force after the policy is locked. KMS grant

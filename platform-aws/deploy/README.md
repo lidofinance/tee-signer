@@ -17,7 +17,7 @@ To move a running signer to a new image, see [docs/upgrade.md](../../docs/upgrad
 | `nitro-cli/target-arch.patch` | one change to `src/lib.rs` of nitro-cli: the kernel blob name follows `NITRO_CLI_TARGET_ARCH` when it is set, so an x86_64 machine can build an arm64 EIF |
 | `enclave/Dockerfile` | the generic enclave image: static runner and the flags that are the same for every operator (`-setup platform`, the NTS clock). Built into an EIF by `scripts/nitro-eif.sh`. The fixed vsock port map is in its comments |
 | `test-client-ca.pem` | public root certificate of a test PKI (`scripts/make-test-ca.sh`), for a test setup's `allowed_client_ca` (base64 of its DER). Its private key is not in the repo |
-| `kms-key-policy.json.tmpl` | key policy: `Decrypt`/`GenerateDataKey` only with `kms:RecipientAttestation:PCR0/1/2/3`; `Encrypt` for the key admin only with exactly the encryption context `purpose=record-creds` (the record credentials), so the admin cannot make a sealing key (`purpose=sealing`) or a mark log key (`signer-key`), which carry setup_hash (`platform-aws/nitro`, `slashing-log/docs/marklog.md`, "Record keys"); `DescribeKey`, `GetKeyPolicy` and `ListGrants` for the parent role, which the runner reads at start for key_release_hash and the lock check (`platform-aws/nitro` KeyRule). `platform-aws/nitro/planting_test.go` evaluates these conditions. `scripts/kms-policy.sh` renders it per build to `build/nitro/kms-key-policy-<arch>.json` |
+| `kms-key-policy.json.tmpl` | key policy: `Decrypt`/`GenerateDataKey` only with `kms:RecipientAttestation:PCR0/1/2/3`; `Encrypt` for the key admin only with exactly the encryption context `purpose=record-creds` (the record credentials), so the admin cannot make a sealing key (`purpose=sealing`) or a mark log key (`signer-key`), which carry setup_hash (`platform-aws/nitro`, `slashing-log/docs/marklog.md`, "Record keys"); `DescribeKey`, `GetKeyPolicy`, `ListKeyPolicies` and `ListGrants` for the parent role, which the runner reads at start for key_release_hash and the lock check (`platform-aws/nitro` KeyRule). `platform-aws/nitro/planting_test.go` evaluates these conditions. `scripts/kms-policy.sh` renders it per build to `build/nitro/kms-key-policy-<arch>.json` |
 | `main.tf` | KMS key (PCR0-3), parent role, enclave-enabled EC2 instance, the record writer user (the mark log's S3 credentials), the mark bucket's policy (`mark_bucket`), and an optional inbound rule for the network entry (`entry_cidrs`). Optional `ssh_public_key` and `ssh_cidrs` give a key pair and an SSH rule for the operator. Variables `instance_type` (default `c6g.large`) and `region` (default `eu-central-1`) are the Graviton choice, see "Graviton (arm64)". The name variables and `extra_egress` are in "Steps". `scripts/aws-tf-test.sh` tests it with a mock provider |
 | `target/main.tf` | a second signer next to a running one. Its own root module and state, so no plan of it can change the running signer. It reads the parent role, instance profile, security group and key pair by name. It makes a new KMS key that releases to the target EIF's PCR0..2 alone (the same PCR3, the parent role's read of the key and its policy, the admin's `record-creds` encrypt) and, with `instance = true`, a second `c6g.large` parent. The admin encrypts a second access key of the record writer under the new key. `scripts/tf-validate.sh` validates it |
 | `parent-run.sh` | parent setup: allocator, one vsock-proxy per route of the signer's setup (KMS, STS, the coarse-time host, the mark bucket, one NTS-KE route per catalog host), the host agent with the setup (`SETUP`), udprelay, `nitro-cli run-enclave`, the forwarder (network entry). Runs on x86_64 and arm64 parents (`SETUP`, `CPU_COUNT`, `MEMORY_MIB`) |
@@ -59,8 +59,8 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   locked. A runner whose setup is on mainnet refuses to start until it is:
   no principal may hold PutKeyPolicy, CreateGrant, ImportKeyMaterial,
   ReplicateKey or the alias actions, Decrypt and GenerateDataKey need
-  literal PCR0, PCR1 and PCR2 values that are not all zeros, and the key
-  may have no grants
+  literal PCR0, PCR1 and PCR2 values that are not all zeros, the key
+  may have no grants, and no key policy but `default`
   (`signer-protocol/docs/protocol.md`, "Key rule lock"). The key policy
   template does not pass that check. The no-grants rule counts grants
   that AWS services make too (EBS, S3 or DynamoDB encryption with the
@@ -163,6 +163,26 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   CloudTrail check above, and the runner started well after the last
   `CreateGrant`, with `aws kms list-grants` empty at that time; that
   narrows the gap but does not close it.
+- A key shared through AWS RAM has a second key policy, `AWS_RAM`, that
+  KMS evaluates beside `default`: an Allow in it gives the other account
+  key use that the default policy does not show, and it stays after the
+  default policy is locked. So the runner lists the key's policies
+  (`ListKeyPolicies`) and treats any name but `default` as not locked;
+  a list it cannot read leaves the rule unread. AWS RAM writes that
+  policy with the caller's `kms:PutKeyPolicy`, so a key created locked
+  can never be shared. For a key with a mutable phase, add to the
+  CloudTrail check above every `PutKeyPolicy` with policy name
+  `AWS_RAM` and every AWS RAM share call that names the key
+  (`CreateResourceShare`, `AssociateResourceShare`), and check that
+  `aws kms list-key-policies` shows `default` only and
+  `aws ram get-resource-share-associations` lists no share of the key.
+  Like a grant, an `AWS_RAM` policy written shortly before the read may
+  not be listed yet.
+  A key created locked before the parent role got `kms:ListKeyPolicies`
+  cannot get it, so its rule reads as unread and a mainnet runner does
+  not start on it: move such a signer as a new signer with a new key
+  (`target/main.tf`), as for a new image
+  ([docs/upgrade.md](../../docs/upgrade.md)).
 - To create the key locked, `aws kms create-key --policy` needs
   `--bypass-policy-lockout-safety-check`: without it KMS refuses a
   policy that does not let the caller change it later, which is the

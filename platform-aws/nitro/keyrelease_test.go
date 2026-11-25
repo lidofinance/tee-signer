@@ -15,8 +15,8 @@ import (
 	"github.com/lidofinance/tee-signer/signer-protocol"
 )
 
-// keyPolicyKMS answers DescribeKey, GetKeyPolicy and ListGrants for one
-// key, as KMS does in the JSON 1.1 protocol.
+// keyPolicyKMS answers DescribeKey, GetKeyPolicy, ListKeyPolicies and
+// ListGrants for one key, as KMS does in the JSON 1.1 protocol.
 type keyPolicyKMS struct {
 	arn, origin, policy string
 	multiRegion         bool
@@ -27,10 +27,25 @@ type keyPolicyKMS struct {
 	grantCalls          int
 	grantKeyIDs         []string // the KeyId of each ListGrants call
 	policyKeyIDs        []string // the KeyId of each GetKeyPolicy call
+	listPolicyKeyIDs    []string // the KeyId of each ListKeyPolicies call
 	dropMarker          bool     // a truncated page without NextMarker
 	created             float64  // CreationDate, epoch seconds; 0: left out
 	describeFail        bool     // DescribeKey answers a 500
 	noARN               bool     // DescribeKey answers without Arn
+	ramPolicy           string   // the AWS_RAM key policy; "": none
+	policyNames         []string // ListKeyPolicies; nil: default, and AWS_RAM with ramPolicy
+	policyPageSize      int      // names per ListKeyPolicies page; 0: all on one
+	dropPolicyMarker    bool     // a truncated ListKeyPolicies page without NextMarker
+	denyListPolicies    bool     // ListKeyPolicies answers AccessDenied
+	failListPolicies    bool     // ListKeyPolicies answers a 500
+	listPolicyCalls     int
+	ramPolicyCalls      int // GetKeyPolicy calls with PolicyName AWS_RAM
+}
+
+// kmsError answers a KMS error of type typ.
+func kmsError(w http.ResponseWriter, status int, typ string) {
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"__type": typ, "message": typ})
 }
 
 // isAlias reports whether a KeyId names an alias: GetKeyPolicy and
@@ -71,12 +86,54 @@ func (f *keyPolicyKMS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuseAlias(w)
 			return
 		}
+		if in.PolicyName == "AWS_RAM" && !f.denyPolicy {
+			f.ramPolicyCalls++
+			switch {
+			case f.ramPolicy == "":
+				kmsError(w, http.StatusBadRequest, "NotFoundException")
+			default:
+				json.NewEncoder(w).Encode(map[string]any{"Policy": f.ramPolicy, "PolicyName": "AWS_RAM"})
+			}
+			return
+		}
 		if f.denyPolicy || in.PolicyName != "default" {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"__type": "AccessDeniedException", "message": "not allowed"})
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"Policy": f.policy, "PolicyName": "default"})
+	case "TrentService.ListKeyPolicies":
+		f.listPolicyCalls++
+		f.listPolicyKeyIDs = append(f.listPolicyKeyIDs, in.KeyId)
+		if isAlias(in.KeyId) {
+			refuseAlias(w)
+			return
+		}
+		if f.denyListPolicies {
+			kmsError(w, http.StatusBadRequest, "AccessDeniedException")
+			return
+		}
+		if f.failListPolicies {
+			kmsError(w, http.StatusInternalServerError, "KMSInternalException")
+			return
+		}
+		names := f.policyNames
+		if names == nil {
+			names = []string{"default"}
+			if f.ramPolicy != "" {
+				names = []string{"AWS_RAM", "default"}
+			}
+		}
+		from, _ := strconv.Atoi(in.Marker)
+		to := len(names)
+		if f.policyPageSize > 0 {
+			to = min(from+f.policyPageSize, to)
+		}
+		out := map[string]any{"PolicyNames": names[from:to], "Truncated": to < len(names)}
+		if to < len(names) && !f.dropPolicyMarker {
+			out["NextMarker"] = strconv.Itoa(to)
+		}
+		json.NewEncoder(w).Encode(out)
 	case "TrentService.ListGrants":
 		f.grantCalls++
 		f.grantKeyIDs = append(f.grantKeyIDs, in.KeyId)

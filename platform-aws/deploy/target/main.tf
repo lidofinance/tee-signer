@@ -129,7 +129,7 @@ locals {
         Sid       = "EnclaveReadsItsKeyPolicy"
         Effect    = "Allow"
         Principal = { AWS = data.aws_iam_role.parent.arn }
-        Action    = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListGrants"]
+        Action    = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListKeyPolicies", "kms:ListGrants"]
         Resource  = "*"
       }
     ]
