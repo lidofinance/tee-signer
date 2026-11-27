@@ -130,6 +130,9 @@ func (e *tgtEnv) sendParts(ks []*exitKey, per int) error {
 // of a threshold setup if threshold is set.
 func newLatchEnv(t *testing.T, threshold bool, maxKeys uint32) *tgtEnv {
 	t.Helper()
+	if dvtBuild() {
+		t.Skip("the dvt build takes dv_share setups only (latchexit_dvt_test.go)")
+	}
 	change := func(s *setupwire.Setup) { s.MaxKeys = maxKeys }
 	var e *tgtEnv
 	if threshold {
@@ -137,6 +140,14 @@ func newLatchEnv(t *testing.T, threshold bool, maxKeys uint32) *tgtEnv {
 	} else {
 		e = newTgtEnv(t, "dev", change)
 	}
+	e.useRefusingCopy()
+	return e
+}
+
+// useRefusingCopy gives e a state copy in a refusingCopy and restarts it.
+func (e *tgtEnv) useRefusingCopy() {
+	t := e.t
+	t.Helper()
 	e.looseLoad = true
 	fl, err := markstore.NewFileLog(filepath.Join(e.dir, "copy"))
 	if err != nil {
@@ -144,7 +155,6 @@ func newLatchEnv(t *testing.T, threshold bool, maxKeys uint32) *tgtEnv {
 	}
 	e.copyLog = &refusingCopy{FileLog: fl}
 	e.restart()
-	return e
 }
 
 // refusingCopy is the object store of a state copy that, once armed,
@@ -210,6 +220,15 @@ func (e *tgtEnv) latch(ks []*exitKey, c *exitKey) {
 	if err := e.signMsg(c.pk, vote(en-1, en)); err != nil {
 		e.t.Fatal(err)
 	}
+	e.dropNewestCommit()
+	e.deleteShare(c.pk)
+	e.restart()
+	e.wantLatched(len(ks))
+}
+
+// dropNewestCommit deletes the newest commit object of the state copy.
+func (e *tgtEnv) dropNewestCommit() {
+	e.t.Helper()
 	copyDir := filepath.Join(e.dir, "copy")
 	var commits []string
 	if err := filepath.WalkDir(copyDir, func(p string, d fs.DirEntry, err error) error {
@@ -224,9 +243,6 @@ func (e *tgtEnv) latch(ks []*exitKey, c *exitKey) {
 	if err := os.Remove(commits[len(commits)-1]); err != nil {
 		e.t.Fatal(err)
 	}
-	e.deleteShare(c.pk)
-	e.restart()
-	e.wantLatched(len(ks))
 }
 
 // wantLatched checks that the start loaded no key with n records listed.
@@ -452,6 +468,9 @@ func TestLatchExitOrderExpiresBeforeCompletion(t *testing.T) {
 	if len(e.signer.Keys()) != 0 || e.exitHeld() != 4 {
 		t.Fatalf("after the expired order: %d keys, %d held, want 0 and 4", len(e.signer.Keys()), e.exitHeld())
 	}
+	if h, _ := e.srv.health(); !strings.Contains(h.LoadFailed, "exit: 4 of 6 listed held") {
+		t.Fatalf("health after the expired order: %q", h.LoadFailed)
+	}
 	wantCleared(t, held)
 	if err := e.sendPart(ks[:2]); err != nil {
 		t.Fatal(err)
@@ -539,4 +558,144 @@ func TestLatchExitBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wantExitDone(append(append([]*exitKey(nil), ks...), extra[:2]...))
+}
+
+// A batch with no listed share is refused as before and leaves the held
+// parts as they are.
+func TestLatchExitUnrelatedBatchKeepsParts(t *testing.T) {
+	e := newLatchEnv(t, false, 16)
+	ks := newExitKeys(t, 6, 1, 1, 1, 100)
+	e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+	if err := e.sendPart(ks[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sendPart(newExitKeys(t, 2, 1, 1, 1, 300)); backend.StatusOf(err) != backend.StatusNotReady {
+		t.Fatalf("a batch with no listed share: %v, want NOT_READY", err)
+	}
+	if n := e.exitHeld(); n != 2 {
+		t.Fatalf("%d shares held after a batch with no listed share, want 2", n)
+	}
+	if err := e.sendParts(ks[2:], 2); err != nil {
+		t.Fatal(err)
+	}
+	e.wantExitDone(ks)
+}
+
+// A part sent while the completion stores the union waits for it, then
+// finds the latch gone: it is not held as the start of a new exit.
+func TestLatchExitPartDuringCompletion(t *testing.T) {
+	e := newLatchEnv(t, false, 16)
+	ks := newExitKeys(t, 6, 1, 1, 1, 100)
+	e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+	if err := e.sendParts(ks[:4], 2); err != nil {
+		t.Fatal(err)
+	}
+	storing, release := make(chan struct{}), make(chan struct{})
+	exitStoreHook = func() {
+		close(storing)
+		<-release
+	}
+	t.Cleanup(func() { exitStoreHook = nil })
+	done := make(chan error, 1)
+	go func() { done <- e.sendPart(ks[4:]) }()
+	<-storing
+	exitStoreHook = nil
+	raced := make(chan error, 1)
+	p := e.exitPayload(ks[:2])
+	go func() {
+		_, err := e.sendFramed(wire.Frame{Type: wireadmin.TypeImportBatch, Payload: p})
+		raced <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("the completing part: %v", err)
+	}
+	if err := <-raced; err == nil {
+		t.Fatal("a part sent during the completion was taken")
+	}
+	if n := e.exitHeld(); n != 0 {
+		t.Fatalf("%d shares held after the exit completed", n)
+	}
+	e.wantExitDone(ks)
+}
+
+// A share sent again under a newer order leaves the older order unused:
+// it is dropped, so its expiry does not fail the completion.
+func TestLatchExitResentUnderNewOrder(t *testing.T) {
+	e := newLatchEnv(t, false, 16)
+	ks := newExitKeys(t, 6, 1, 1, 1, 100)
+	e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+	if err := e.sendPart(ks[:2]); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(3000)
+	if err := e.sendPart(ks[:2]); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.exitMu.Lock()
+	orders := len(e.srv.exit.orders)
+	e.srv.exitMu.Unlock()
+	if orders != 1 {
+		t.Fatalf("%d orders held for one part sent twice, want 1", orders)
+	}
+	e.clock.add(700) // the first order expired, the second holds
+	if err := e.sendParts(ks[2:], 2); err != nil {
+		t.Fatal(err)
+	}
+	e.wantExitDone(ks)
+}
+
+// No part is held while share writes are stopped or the image check
+// refuses: it could never complete.
+func TestLatchExitRefusedWhileWritesCannotComplete(t *testing.T) {
+	t.Run("share writes stopped", func(t *testing.T) {
+		e := newLatchEnv(t, false, 16)
+		ks := newExitKeys(t, 6, 1, 1, 1, 100)
+		e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+		e.srv.shareSetMu.Lock()
+		e.srv.shareWritesStopped = true
+		e.srv.shareSetMu.Unlock()
+		if err := e.sendPart(ks[:2]); err == nil || !strings.Contains(err.Error(), "until a restart") {
+			t.Fatalf("a part while share writes are stopped: %v", err)
+		}
+		if n := e.exitHeld(); n != 0 {
+			t.Fatalf("%d shares held while share writes are stopped", n)
+		}
+	})
+	t.Run("image refused", func(t *testing.T) {
+		e := newLatchEnv(t, false, 16)
+		ks := newExitKeys(t, 6, 1, 1, 1, 100)
+		e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+		g, err := NewImageGate(ctx, ImageGateOptions{Platform: "gcp", SelfImage: selfIs(testImage(setupwire.ImageGCP, 1)), Log: quiet})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.srv.Image = g
+		if e.srv.imageRefusal() == nil {
+			t.Fatal("the image check does not refuse")
+		}
+		if err := e.sendPart(ks[:2]); err == nil {
+			t.Fatal("a part was taken while the image check refuses")
+		}
+		if n := e.exitHeld(); n != 0 {
+			t.Fatalf("%d shares held while the image check refuses", n)
+		}
+	})
+}
+
+// A completed exit leaves no secret in the held memory.
+func TestLatchExitClearsOnCompletion(t *testing.T) {
+	e := newLatchEnv(t, false, 16)
+	ks := newExitKeys(t, 6, 1, 1, 1, 100)
+	e.latch(ks, newExitKeys(t, 1, 1, 1, 1, 99)[0])
+	if err := e.sendParts(ks[:4], 2); err != nil {
+		t.Fatal(err)
+	}
+	held := e.heldSecrets()
+	if err := e.sendPart(ks[4:]); err != nil {
+		t.Fatal(err)
+	}
+	wantCleared(t, held)
+	e.wantExitDone(ks)
 }

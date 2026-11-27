@@ -485,7 +485,9 @@ stored), and, while a write is under way, the root of the set after it.
   an order that expired meanwhile are dropped at the completion. The
   parts hold at most `max_keys` keys, 64 orders and 64 MiB. The same
   holds for the keys of a cut batch (below). A part with no listed
-  share is refused. The operator then does one of these:
+  share is refused and leaves the held parts as they are. No part is
+  held while share writes are stopped until a restart or the image
+  check refuses, as it could never complete. The operator then does one of these:
   - An added record (an import that failed): remove that object and
     restart.
   - A hidden record: put it back, if the host still has it, and restart.

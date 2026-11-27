@@ -18,7 +18,13 @@ package server
 // is checked again; the parts under an order that no longer holds (it
 // expired, or the approvers changed) are dropped.
 //
-// One exit at a time. The held parts are dropped, their secrets cleared,
+// A batch with no needed key leaves the held parts as they are; storeBatch
+// refuses it. While share writes are stopped (shareWritesStopped) or the
+// image check refuses, no part is held: it could never complete.
+//
+// One exit at a time: exitMu orders the parts, from the check of what is
+// needed until the union is stored. The held parts are dropped, their
+// secrets cleared,
 // on a restart (memory only), after latchExitIdle without a new part,
 // latchExitMaxAge after the first part, and on a part that holds a key
 // already held with another request. The parts hold at most max_keys
@@ -61,9 +67,34 @@ type latchExit struct {
 	bytes         int
 	started, last time.Time
 	idle, age     *time.Timer
-	// needN and heldN: the needed keys at the last part, and how many of
-	// them the parts hold (HEALTH).
+	// need is the needed keys at the last part; needN and heldN count
+	// them and those the parts hold (HEALTH).
+	need         map[backend.Pubkey]bool
 	needN, heldN int
+}
+
+// count sets needN and heldN from need and the held shares.
+func (x *latchExit) count() {
+	x.needN, x.heldN = len(x.need), 0
+	for pk := range x.need {
+		if x.shares[pk] != nil {
+			x.heldN++
+		}
+	}
+}
+
+// prune drops the orders no held share is under.
+func (x *latchExit) prune() {
+	used := map[[32]byte]bool{}
+	for _, sh := range x.shares {
+		used[sh.order] = true
+	}
+	for oh, raw := range x.orders {
+		if !used[oh] {
+			x.bytes -= len(raw)
+			delete(x.orders, oh)
+		}
+	}
 }
 
 // exitBatch is what exitPart hands back to importBatch: an answer for a
@@ -76,9 +107,12 @@ type exitBatch struct {
 	groups []*backend.Pubkey
 	// secrets is the union secrets; the caller clears them.
 	secrets [][32]byte
-	// done releases what the completion reserved for the keys of the
-	// other parts; stored says whether the union was stored.
-	done func(stored bool)
+	// finish ends the completion once the union is stored or not: it
+	// gives back the group keys claimed for the other parts if not, and
+	// unlocks exitMu. Only the first call counts. release gives back
+	// their reservations, after the keys loaded.
+	finish  func(stored bool)
+	release func()
 }
 
 // exitNeed is the set of keys a batch must hold to be taken now, nil if
@@ -108,9 +142,14 @@ func (s *Server) exitNeed() map[backend.Pubkey]bool {
 // opened secrets) into the latch exit when one is needed and the batch
 // alone is not enough. It returns nil when the batch goes the usual way.
 func (s *Server) exitPart(reqs []backend.SealedImportRequest, pks []backend.Pubkey, groups []*backend.Pubkey, secrets [][32]byte) (*exitBatch, error) {
-	need := s.exitNeed()
 	s.exitMu.Lock()
-	defer s.exitMu.Unlock()
+	unlock := true
+	defer func() {
+		if unlock {
+			s.exitMu.Unlock()
+		}
+	}()
+	need := s.exitNeed()
 	if need == nil {
 		s.dropExitLocked()
 		return nil, nil
@@ -125,11 +164,17 @@ func (s *Server) exitPart(reqs []backend.SealedImportRequest, pks []backend.Pubk
 	for pk := range need {
 		all = all && in[pk]
 	}
-	if all || !some {
-		// The batch alone is enough, as without parts; or it holds no
-		// needed key and gets the usual refusal.
+	if all {
+		// The batch alone is enough, as without parts.
 		s.dropExitLocked()
 		return nil, nil
+	}
+	if !some {
+		// No needed key: the usual refusal, the held parts stay.
+		return nil, nil
+	}
+	if err := s.exitWriteRefusal(); err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	x := s.exit
@@ -210,12 +255,10 @@ func (s *Server) exitPart(reqs []backend.SealedImportRequest, pks []backend.Pubk
 	}
 	x.bytes += size
 	x.last = now
-	x.needN, x.heldN = len(need), 0
-	for pk := range need {
-		if x.shares[pk] != nil {
-			x.heldN++
-		}
-	}
+	// A share sent again under another order leaves the old one unused.
+	x.prune()
+	x.need = need
+	x.count()
 	if x.heldN < len(need) {
 		out := make([]backend.ValidatorKey, len(reqs))
 		for i := range reqs {
@@ -224,7 +267,25 @@ func (s *Server) exitPart(reqs []backend.SealedImportRequest, pks []backend.Pubk
 		s.Log.Info("latch exit: part held", "shares", len(reqs), "needed", len(need), "held", x.heldN)
 		return &exitBatch{held: true, answer: wire.EncodeKeys(out)}, nil
 	}
-	return s.completeExitLocked(x, pks)
+	b, err := s.completeExitLocked(x, pks)
+	if err == nil {
+		// exitMu stays locked until the union is stored (finish): a
+		// part sent meanwhile sees the outcome, not the latch before it.
+		unlock = false
+	}
+	return b, err
+}
+
+// exitWriteRefusal refuses a part that could never complete: share writes
+// are stopped until a restart, or the image check refuses.
+func (s *Server) exitWriteRefusal() error {
+	s.shareSetMu.Lock()
+	stopped := s.shareWritesStopped
+	s.shareSetMu.Unlock()
+	if stopped {
+		return backend.Refused(backend.StatusPlatform, "a failed share write is still vouched in the mark log: no share write until a restart, and no part of the latch exit is held")
+	}
+	return s.imageRefusal()
 }
 
 // completeExitLocked checks the order of every held part again and hands
@@ -240,18 +301,43 @@ func (s *Server) completeExitLocked(x *latchExit, mine []backend.Pubkey) (*exitB
 		}
 	}
 	if len(bad) > 0 {
+		x.count()
 		return nil, backend.Refused(backend.StatusForbidden,
 			"latch exit: %d import orders of held parts do not hold now (%v); their %d held shares are dropped, send them again under a valid order", len(bad), bad[0], dropped)
+	}
+	pks := slices.SortedFunc(maps.Keys(x.shares), func(a, b backend.Pubkey) int { return bytes.Compare(a[:], b[:]) })
+	// The keys of the other parts: reserved and their groups claimed, as
+	// the request did for its own. A reservation another request holds
+	// (a part sent at the same time) keeps the parts for the next try;
+	// a group key taken twice can never complete, and drops them.
+	own := map[backend.Pubkey]bool{}
+	for _, pk := range mine {
+		own[pk] = true
+	}
+	var others []backend.Pubkey
+	var otherGroups []*backend.Pubkey
+	for _, pk := range pks {
+		if !own[pk] {
+			others = append(others, pk)
+			otherGroups = append(otherGroups, x.shares[pk].group)
+		}
+	}
+	if err := s.reserveAll(others); err != nil {
+		return nil, err
+	}
+	took, err := s.claimGroups(others, otherGroups)
+	if err != nil {
+		s.releaseAll(others)
+		s.dropExitLocked()
+		return nil, err
 	}
 	s.exit = nil
 	x.idle.Stop()
 	x.age.Stop()
-	b := &exitBatch{}
-	pks := slices.SortedFunc(maps.Keys(x.shares), func(a, b backend.Pubkey) int { return bytes.Compare(a[:], b[:]) })
+	b := &exitBatch{pks: pks}
 	b.reqs = make([]backend.SealedImportRequest, len(pks))
 	b.groups = make([]*backend.Pubkey, len(pks))
 	b.secrets = make([][32]byte, len(pks))
-	b.pks = pks
 	for i, pk := range pks {
 		sh := x.shares[pk]
 		b.reqs[i], b.groups[i], b.secrets[i] = sh.req, sh.group, sh.secret
@@ -259,36 +345,18 @@ func (s *Server) completeExitLocked(x *latchExit, mine []backend.Pubkey) (*exitB
 	}
 	clear(x.shares)
 	clear(x.orders)
-	// The keys of the other parts: reserved and their groups claimed, as
-	// the request did for its own.
-	own := map[backend.Pubkey]bool{}
-	for _, pk := range mine {
-		own[pk] = true
-	}
-	var others []backend.Pubkey
-	var otherGroups []*backend.Pubkey
-	for i, pk := range pks {
-		if !own[pk] {
-			others = append(others, pk)
-			otherGroups = append(otherGroups, b.groups[i])
+	finished := false
+	b.finish = func(stored bool) {
+		if finished {
+			return
 		}
-	}
-	if err := s.reserveAll(others); err != nil {
-		clear(b.secrets)
-		return nil, err
-	}
-	took, err := s.claimGroups(others, otherGroups)
-	if err != nil {
-		s.releaseAll(others)
-		clear(b.secrets)
-		return nil, err
-	}
-	b.done = func(stored bool) {
+		finished = true
 		if !stored {
 			s.unclaimGroups(took)
 		}
-		s.releaseAll(others)
+		s.exitMu.Unlock()
 	}
+	b.release = func() { s.releaseAll(others) }
 	s.Log.Info("latch exit: every needed share held, storing them as one batch", "shares", len(pks))
 	return b, nil
 }
