@@ -470,8 +470,22 @@ stored), and, while a write is under way, the root of the set after it.
   and does not count). It writes a record for each of them, so the new
   set leaves no stored record out. The set before is the empty root,
   the keys load without history, `ready` is true, and the next start
-  loads the batch's records as vouched. A batch that leaves a listed
-  name out is refused. The operator then does one of these:
+  loads the batch's records as vouched. The batch may come in parts,
+  each its own IMPORT_SHARES_SEALED under its own order: one frame
+  holds about 700 shares and one order names at most 1024 validators of
+  one split. A part that holds a listed share but not all of them is
+  checked as any batch is, then held in memory and answered with its
+  keys, which do not load yet. Nothing is written until the parts hold
+  every listed share; then the runner stores them as one batch, as
+  above, after checking each order again, and loads every key. HEALTH
+  `load_failed` shows the progress ("exit: N of M listed held"). The
+  held parts are dropped, their secrets cleared, on a restart, after 10
+  minutes without a part, one hour after the first part, and on a part
+  that holds a key already held with another request; the parts under
+  an order that expired meanwhile are dropped at the completion. The
+  parts hold at most `max_keys` keys, 64 orders and 64 MiB. The same
+  holds for the keys of a cut batch (below). A part with no listed
+  share is refused. The operator then does one of these:
   - An added record (an import that failed): remove that object and
     restart.
   - A hidden record: put it back, if the host still has it, and restart.

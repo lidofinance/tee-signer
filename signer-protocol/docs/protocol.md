@@ -72,8 +72,12 @@ body  = version:u8  type:u8  id:u32  payload
   (`slashing-log/docs/marklog.md`, "Share set"). One import is taken: an
   IMPORT_SHARES_SEALED batch that holds every share name the start
   listed. It replaces the stored records, so none is left out of the new
-  set; the keys load without history, and `ready` is true after it. A
-  batch that leaves a listed name out is refused. A store that lists
+  set; the keys load without history, and `ready` is true after it. The
+  batch may come in parts, each its own IMPORT_SHARES_SEALED under its
+  own order: a part that holds a listed name but not all of them is
+  checked, held in memory and answered with its keys, which load only
+  when the parts hold every listed name (`marklog.md`, "Share set"). A
+  batch that holds no listed name is refused. A store that lists
   share records but gives none the runner can read, under a vouched set
   that is not empty or under a log with no share set yet, reports the
   same and refuses imports the same way, but that batch: put the records
