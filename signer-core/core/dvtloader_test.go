@@ -26,7 +26,7 @@ func TestAddValidatorGroupMatchesAddValidator(t *testing.T) {
 		if sk[i], err = software.NewSecret(); err != nil {
 			t.Fatal(err)
 		}
-		pk[i], _ = core.PubkeyOf(sk[i])
+		pk[i], _ = core.PubkeyOf(&sk[i])
 	}
 	history := backend.Watermark{HasAttestation: true, SourceEpoch: 15, TargetEpoch: 18}
 	// Above history, so its import writes the device mark again.

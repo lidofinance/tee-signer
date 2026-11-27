@@ -38,8 +38,8 @@ func newDVShare(t *testing.T) *dvShare {
 	}
 	d := &dvShare{groupSk: gsk, group: gpk, commitments: commitments, index: 2, sk: shares[1].Secret,
 		otherSk: shares[2].Secret, otherIndex: 3}
-	d.pk, _ = core.PubkeyOf(d.sk)
-	d.otherPk, _ = core.PubkeyOf(d.otherSk)
+	d.pk, _ = core.PubkeyOf(&d.sk)
+	d.otherPk, _ = core.PubkeyOf(&d.otherSk)
 	return d
 }
 

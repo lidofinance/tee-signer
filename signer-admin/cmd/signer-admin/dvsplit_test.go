@@ -26,7 +26,7 @@ func newCharonCluster(t *testing.T, vals, tt, n int) *charonCluster {
 	c := &charonCluster{t: tt, n: n}
 	for range vals {
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		shares, comm, err := software.SplitWithCommitments(sk, tt, n)
 		if err != nil {
 			t.Fatal(err)
@@ -42,7 +42,7 @@ func newCharonCluster(t *testing.T, vals, tt, n int) *charonCluster {
 
 func (c *charonCluster) sharePub(t *testing.T, v, i int) cloud.Pubkey {
 	t.Helper()
-	p, err := core.PubkeyOf(c.secrets[v][i])
+	p, err := core.PubkeyOf(&c.secrets[v][i])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestFileDVShares(t *testing.T) {
 	}
 	stranger, strangerPk := func() ([32]byte, cloud.Pubkey) {
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		return sk, pk
 	}()
 	shares := []share{

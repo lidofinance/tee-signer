@@ -124,7 +124,7 @@ func hostileKey(t *testing.T) ([32]byte, backend.Pubkey) {
 		sk[i] = byte(i*7 + 3)
 	}
 	sk[0] = 0x11
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}

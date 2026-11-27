@@ -114,7 +114,7 @@ type node struct {
 func newNode(t testing.TB, mode Mode) *node {
 	t.Helper()
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	n := &node{cfg: software.DevConfig(genesis, 12, 32), mode: mode, clk: &fakeClock{}, store: newMemStore(), sk: sk, pk: pk}
 	return n
 }

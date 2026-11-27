@@ -76,7 +76,7 @@ func TestSplitRecoversSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	shares, comm, err := SplitWithCommitments(sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)

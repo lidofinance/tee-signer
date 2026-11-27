@@ -28,7 +28,7 @@ func assertNoSecret(t *testing.T, msg string, secret []byte) {
 // error does not show the secret, whichever field the secret ends up in.
 func TestReadSharesErrorsHideSecret(t *testing.T) {
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	for _, c := range []struct{ name, line, want string }{
 		{"seed line without share pubkey", fmt.Sprintf("0x%x %s 9", sk, pk), ":2: pubkey"},
 		{"secret in the pubkey field", fmt.Sprintf("0x%x - 0x%x", sk, sk), ":2: pubkey"},
@@ -56,7 +56,7 @@ func TestReadSharesErrorsHideSecret(t *testing.T) {
 // and does not show the secret on it.
 func TestReadExpectErrorHidesSecret(t *testing.T) {
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	p := filepath.Join(t.TempDir(), "expect.txt")
 	if err := os.WriteFile(p, fmt.Appendf(nil, "%s\n%s - 0x%x\n", pk, pk, sk), 0o600); err != nil {
 		t.Fatal(err)

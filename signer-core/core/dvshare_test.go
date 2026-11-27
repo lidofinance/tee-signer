@@ -29,9 +29,9 @@ func TestDVShareSelectionProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	other, _ := software.NewSecret()
-	otherPk, _ := core.PubkeyOf(other)
+	otherPk, _ := core.PubkeyOf(&other)
 
 	load := func(g *backend.Pubkey) *core.Signer {
 		t.Helper()

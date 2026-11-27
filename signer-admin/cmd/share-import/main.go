@@ -258,7 +258,7 @@ func run() error {
 		return err
 	}
 	defer clear(sk[:])
-	sharePk, err := core.PubkeyOf(sk)
+	sharePk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		return errors.New("share is not a valid BLS secret key")
 	}

@@ -216,12 +216,12 @@ func newEnvWith(t *testing.T, lock *uint64, change func(s *setupwire.Setup)) *en
 		t.Fatal(err)
 	}
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	e := &env{t: t, raw: raw, setup: s, hash: mustHash(t, s), dir: t.TempDir(), sk: sk, pk: pk,
 		clock: &fakeClock{t: time.Unix(testGenesis+startEpoch*testEpoch+5, 0), trusted: true}}
 	if s.SigningMode == setupwire.SigningModeDVShare {
 		gsk, _ := software.NewSecret()
-		group, _ := core.PubkeyOf(gsk)
+		group, _ := core.PubkeyOf(&gsk)
 		e.group = &group
 	}
 	e.start()

@@ -250,7 +250,7 @@ func plainImport(t *testing.T, sk [32]byte, pk backend.Pubkey) func(*remote.Clie
 func TestE2EMarkLogLostState(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	logDir := t.TempDir()
 	flags := []string{"-mark-store", "file:" + logDir, "-mark-signer", "s1"}
 	addr := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
@@ -333,7 +333,7 @@ func lastLine(text, prefix string) string {
 func TestE2EMarkLogLostStateS3(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	srv := wormfake.New(wormfake.S3, "signer-marks")
 	t.Cleanup(srv.Close)
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
@@ -469,7 +469,7 @@ func acceptAny(context.Context, []byte, *backend.Identity) error { return nil }
 func TestE2EMarkLogLostStateGCP(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	const image = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	g := fakeGoogle(t, image)
 	srv := wormfake.New(wormfake.GCS, "signer-marks")

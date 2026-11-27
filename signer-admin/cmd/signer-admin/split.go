@@ -320,7 +320,7 @@ func checkDealt(pk cloud.Pubkey, shares []software.Share, comm []cloud.Pubkey, t
 	pubs := make([]cloud.Pubkey, len(shares))
 	for i := range shares {
 		s := &shares[i] // not a copy of the secret
-		sp, err := core.PubkeyOf(s.Secret)
+		sp, err := core.PubkeyOf(&s.Secret)
 		if err != nil {
 			return nil, fmt.Errorf("%s: share %d: %w", pk, s.ID, err)
 		}
@@ -554,8 +554,7 @@ func decryptKeystore(path string, password []byte, secret *[32]byte) (cloud.Pubk
 		return fail("%v", err)
 	}
 	cipher.NewCTR(blk, iv).XORKeyStream(secret[:], ct)
-	// PubkeyOf takes the secret by value: one copy this code cannot clear.
-	got, err := core.PubkeyOf(*secret)
+	got, err := core.PubkeyOf(secret)
 	if err != nil {
 		return fail("secret: %v", err)
 	}

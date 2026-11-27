@@ -116,7 +116,7 @@ func SplitWithCommitments(secret [32]byte, t, n int) ([]Share, []backend.Pubkey,
 	commitments := make([]backend.Pubkey, t)
 	for i := range coef {
 		scalarToBytes(&b, &coef[i])
-		p, err := core.PubkeyOf(b)
+		p, err := core.PubkeyOf(&b)
 		if err != nil {
 			return nil, nil, err
 		}

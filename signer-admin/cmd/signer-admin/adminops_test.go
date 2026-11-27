@@ -99,7 +99,7 @@ func split(t *testing.T, dir string, tt, n int, names []string) (backend.Pubkey,
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestAdminFlowDevRunner(t *testing.T) {
 	wantIn(t, mustTool(t, importArgs(cl)...), "g1 imported "+pk.String())
 	// Again through the connection file, with the seed's line format: the
 	// share is held already and -skip-loaded leaves it out.
-	sp, _ := core.PubkeyOf(shares[0].Secret)
+	sp, _ := core.PubkeyOf(&shares[0].Secret)
 	seedShares := filepath.Join(dir, "seed.shares")
 	if err := os.WriteFile(seedShares, fmt.Appendf(nil, "0x%x %s 7 %s\n", shares[0].Secret, pk, sp), 0o600); err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestAdminFlowDevRunner(t *testing.T) {
 // secret's is refused at import; a file others can read is refused.
 func TestReadShares(t *testing.T) {
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	p := filepath.Join(t.TempDir(), "s.txt")
 	if err := os.WriteFile(p, fmt.Appendf(nil, "# a comment\n%s - 0x%x\n0x%x %s 9 %s\n", pk, sk, sk, pk, pk), 0o600); err != nil {
 		t.Fatal(err)

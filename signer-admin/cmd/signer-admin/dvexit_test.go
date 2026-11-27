@@ -196,7 +196,7 @@ func TestDVExitRefusals(t *testing.T) {
 	idx := writeIndexFile(t, f.fc.path("indices.json"), f.index)
 	share := f.c.sharePub(t, 1, 2)
 	sk, _ := software.NewSecret()
-	other, _ := core.PubkeyOf(sk)
+	other, _ := core.PubkeyOf(&sk)
 	two := map[cloud.Pubkey]uint64{f.c.groups[0]: 100, f.c.groups[1]: 101}
 	noS2, _ := os.CreateTemp(f.fc.dir, "split")
 	noS2.Close()

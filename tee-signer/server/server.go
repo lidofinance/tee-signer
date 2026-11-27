@@ -1005,7 +1005,7 @@ func (s *Server) dispatch(ctx context.Context, f wire.Frame) ([]byte, error) {
 			return nil, backend.Refused(backend.StatusBadKey, "%v", err)
 		}
 		defer clear(secret[:])
-		got, err := core.PubkeyOf(secret)
+		got, err := core.PubkeyOf(&secret)
 		if err != nil || got != req.SharePubkey {
 			return nil, backend.Refused(backend.StatusBadKey, "decrypted share does not match share_pubkey")
 		}
@@ -1562,7 +1562,7 @@ func (s *Server) checkShare(pk backend.Pubkey, secret *[32]byte, keys []backend.
 			return &backend.RefusedError{Code: backend.StatusDuplicate, Detail: "validator already loaded"}
 		}
 	}
-	got, err := core.PubkeyOf(*secret)
+	got, err := core.PubkeyOf(secret)
 	if err != nil {
 		return &backend.RefusedError{Code: backend.StatusBadKey, Detail: "share secret"}
 	}
@@ -1586,7 +1586,7 @@ func (s *Server) checkWholeKey(pk backend.Pubkey, secret *[32]byte) error {
 	if s.Updates == nil {
 		return nil
 	}
-	got, err := core.PubkeyOf(*secret)
+	got, err := core.PubkeyOf(secret)
 	if err != nil {
 		return backend.Refused(backend.StatusBadKey, "share secret")
 	}

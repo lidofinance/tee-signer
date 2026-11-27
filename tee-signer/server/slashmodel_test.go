@@ -331,7 +331,7 @@ func runModel(t *testing.T, ops []byte) (signed int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		k := modelKey{pk: pk, sk: sk, index: uint64(10 + len(keys))}
 		// Pre-history from before the log began: a vote and a block.
 		pre := backend.Watermark{HasAttestation: true, SourceEpoch: e0 - 3, TargetEpoch: e0 - 1, HasBlock: true, BlockSlot: (e0-1)*spe + 3}

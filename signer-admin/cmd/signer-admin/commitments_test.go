@@ -19,7 +19,7 @@ func TestCommitmentsFromShares(t *testing.T) {
 	}
 	pub := map[uint64]cloud.Pubkey{}
 	for _, s := range shares {
-		pub[s.ID], _ = core.PubkeyOf(s.Secret)
+		pub[s.ID], _ = core.PubkeyOf(&s.Secret)
 	}
 	for _, ids := range [][]uint64{{1, 2, 3}, {5, 1, 4}, {2, 4, 5}} {
 		got, err := commitmentsFromShares(ids, []cloud.Pubkey{pub[ids[0]], pub[ids[1]], pub[ids[2]]})

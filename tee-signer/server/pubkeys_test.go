@@ -44,7 +44,7 @@ func addKey(t *testing.T, s *core.Signer, index uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}

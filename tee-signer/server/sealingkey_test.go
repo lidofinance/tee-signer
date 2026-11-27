@@ -45,7 +45,7 @@ func TestPlantedShareDoesNotProveTheSealingKey(t *testing.T) {
 	}
 	// Until the check passes, no share is sealed under the key.
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := s.addShare(pk, &sk, 7, nil, "test"); err == nil || !strings.Contains(err.Error(), "sealing key came from the store") {
 		t.Fatalf("sealed a share under an unproven key: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestOwnSharesProveTheSealingKey(t *testing.T) {
 	own := withSealer(t, shareServer(t, store, setup, logID), 0x01)
 	for i := range 2 {
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		if _, err := own.addShare(pk, &sk, uint64(7+i), nil, "test"); err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestOwnSharesProveTheSealingKey(t *testing.T) {
 
 	planter := withSealer(t, shareServer(t, store, setup, logID), 0x42)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := planter.addShare(pk, &sk, 9, nil, "test"); err != nil {
 		t.Fatal(err)
 	}

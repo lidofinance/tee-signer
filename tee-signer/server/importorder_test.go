@@ -35,7 +35,7 @@ func TestImportOrderRequired(t *testing.T) {
 		} else if len(order) == 1 {
 			order = nil // no order at all
 		}
-		sp, _ := core.PubkeyOf(sk)
+		sp, _ := core.PubkeyOf(&sk)
 		req := backend.SealedImportRequest{Pubkey: pk, SharePubkey: sp, Index: 5, Order: order}
 		if order != nil {
 			req.T, req.N, req.ShareIndex, req.Commitments = 1, 1, 1, []backend.Pubkey{pk}
@@ -115,7 +115,7 @@ func TestImportSplit(t *testing.T) {
 	}
 	send := func(share [32]byte, order []byte, change func(r *backend.SealedImportRequest)) error {
 		t.Helper()
-		sp, _ := core.PubkeyOf(share)
+		sp, _ := core.PubkeyOf(&share)
 		req := backend.SealedImportRequest{Pubkey: pk, SharePubkey: sp, Index: 5, Order: order,
 			T: 2, N: 3, ShareIndex: 2, Commitments: commitments}
 		if change != nil {
@@ -240,7 +240,7 @@ func (e *tgtEnv) importShareOf(sk [32]byte, pk backend.Pubkey) error {
 		b.Validators[0].CommitmentsHash = importorder.CommitmentsHash(commitments)
 	})
 	share := shares[1].Secret
-	sp, _ := core.PubkeyOf(share)
+	sp, _ := core.PubkeyOf(&share)
 	req := backend.SealedImportRequest{Pubkey: pk, SharePubkey: sp, Index: 5, Order: order,
 		T: 2, N: 3, ShareIndex: 2, Commitments: commitments}
 	if req.Sealed, err = sealedimport.Seal(e.sealTo(), &req, &share); err != nil {

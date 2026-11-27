@@ -39,7 +39,7 @@ func newTestSignerWith(t *testing.T, hooks *software.MemHooks, cfg core.Config) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestRepeatAfterRestart(t *testing.T) {
 	h.Clock = clockAtEpoch(20)
 	cfg := software.DevConfig(genesis, 12, 32)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	start := func() *core.Signer {
 		s, err := core.NewSigner(cfg, 4, 4, h)
 		if err != nil {
@@ -286,7 +286,7 @@ func TestExitBoundIndex(t *testing.T) {
 	}
 	defer s.Close()
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := addAtGenesis(h, s, pk, sk, 8, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestHookFailuresRefuse(t *testing.T) {
 	}
 	defer s.Close()
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := addAtGenesis(mh, s, pk, sk, 7, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestInterchangeImportOnAdd(t *testing.T) {
 	s, _ := core.NewSigner(cfg, 4, 0, h)
 	defer s.Close()
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	wm := &backend.Watermark{HasAttestation: true, SourceEpoch: 18, TargetEpoch: 19, HasBlock: true, BlockSlot: 600}
 	if _, err := addAtGenesis(h, s, pk, sk, 7, wm); err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestDuplicateShareRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk2, err := core.PubkeyOf(sk)
+	pk2, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestDuplicateShareRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk3, err := core.PubkeyOf(other)
+	pk3, err := core.PubkeyOf(&other)
 	if err != nil {
 		t.Fatal(err)
 	}
