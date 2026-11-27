@@ -169,8 +169,10 @@ type Server struct {
 	// orders share writes.
 	shareSetMu sync.Mutex
 	shareHash  map[backend.Pubkey][32]byte
-	// shareWritesStopped: a share write failed and so did the log record
-	// that drops its set. Share writes stop until a restart.
+	// shareWritesStopped: a share write failed and the log still vouches
+	// for its set: the record that drops it failed too, or a state copy
+	// holds the write or may (platform.ErrMaybeStored). Share writes stop
+	// until a restart.
 	shareWritesStopped bool
 	// cut is a batch import that did not complete and whose records may
 	// be stored (importbatch.go); nil if none. shareSetMu guards it.
@@ -605,8 +607,10 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 // set before the write and the set after it (current and pending root),
 // then the store write. A start after a cut between the two finds one of
 // the two sets and loads it; the set before holds no record of the key,
-// so nothing with more history than the set after. Share writes go one at
-// a time.
+// so nothing with more history than the set after. A failed write drops
+// the set after from the log, unless the store may hold it all the same
+// (platform.ErrMaybeStored): then the log keeps both and share writes
+// stop until a restart. Share writes go one at a time.
 func (s *Server) putShare(pk backend.Pubkey, blob []byte) error {
 	if _, committed := s.Hooks.ShareSet(); !committed {
 		return s.Platform.Store.Put(shareKey(pk), blob)
@@ -641,6 +645,16 @@ func (s *Server) putShare(pk backend.Pubkey, blob []byte) error {
 		return fmt.Errorf("mark log share set: %w", err)
 	}
 	if err := s.Platform.Store.Put(shareKey(pk), blob); err != nil {
+		if errors.Is(err, platform.ErrMaybeStored) {
+			// A state copy holds the write, or may: the next start
+			// restores it, though this process cannot read it. Keep the
+			// log vouching for both sets, so a start finds whichever the
+			// copy holds, and take no share write until then: the set
+			// this process would name next may not be the stored one.
+			// The key does not load now.
+			s.shareWritesStopped = true
+			return fmt.Errorf("%w; the mark log vouches for the set with and without it, no share write until a restart", err)
+		}
 		// The write may have landed with its reply lost. Then the stored
 		// set is the one after: keep it, so the next write names the set
 		// the store holds and a start finds it vouched.

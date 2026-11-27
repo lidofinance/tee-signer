@@ -18,19 +18,29 @@ import (
 // the next commit object and loses its reply and the read after it.
 type lostCommitLog struct {
 	*markstore.FileLog
-	mu            sync.Mutex
-	armed         bool
+	mu    sync.Mutex
+	armed bool
+	// drop: the armed commit does not land, its write still fails as a
+	// lost reply.
+	drop bool
+	// reads: the reads lost after the armed commit; 0 means 1.
+	reads         int
 	lostReadsLeft int
 }
 
 func (l *lostCommitLog) Create(ctx context.Context, name string, data []byte) error {
-	err := l.FileLog.Create(ctx, name, data)
+	l.mu.Lock()
+	hit := l.armed && !strings.Contains(name, "/c/")
+	drop := hit && l.drop
+	l.mu.Unlock()
+	if !drop {
+		if err := l.FileLog.Create(ctx, name, data); err != nil || !hit {
+			return err
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err != nil || !l.armed || strings.Contains(name, "/c/") {
-		return err
-	}
-	l.armed, l.lostReadsLeft = false, 1
+	l.armed, l.lostReadsLeft = false, max(l.reads, 1)
 	return errors.New("injected: the reply was lost")
 }
 
@@ -94,5 +104,109 @@ func TestShareWriteStateCopyLostReply(t *testing.T) {
 	}
 	for _, pk := range []backend.Pubkey{pkb, pkc, pkd} {
 		e.wantGroupKey(pk) // dv_share keys in the dvt build
+	}
+}
+
+// newStateCopyEnv is a runner with a state copy in cl and two imported
+// keys, A without history and B with it.
+func newStateCopyEnv(t *testing.T) (e *tgtEnv, cl *lostCommitLog, pka, pkb backend.Pubkey) {
+	t.Helper()
+	e = newVariantEnv(t, "dev", nil)
+	e.looseLoad = true
+	fl, err := markstore.NewFileLog(filepath.Join(e.dir, "copy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl = &lostCommitLog{FileLog: fl}
+	e.copyLog = cl
+	e.restart()
+	pka, pkb, _ = historyPair(t, e)
+	return e, cl, pka, pkb
+}
+
+// wantKeysAfterRestart restarts e and checks that exactly pks load, B
+// with its history, and that one more import goes through.
+func wantKeysAfterRestart(t *testing.T, e *tgtEnv, pkb backend.Pubkey, pks ...backend.Pubkey) {
+	t.Helper()
+	e.restart()
+	if n := len(e.signer.Keys()); n != len(pks) || e.loadErr != nil {
+		t.Fatalf("after a restart: %d keys loaded, want %d, err %v", n, len(pks), e.loadErr)
+	}
+	for _, pk := range pks {
+		if _, err := e.signer.State(pk); err != nil {
+			t.Fatalf("after a restart: %s not loaded: %v", pk.String()[:18], err)
+		}
+		e.wantGroupKey(pk) // dv_share keys in the dvt build
+	}
+	if !e.recordOf(pkb).History {
+		t.Fatal("B lost its history")
+	}
+	ske, pke := newKey(t)
+	if err := e.importSealed(pke, ske, 9, nil); err != nil {
+		t.Fatalf("an import after the restart: %v", err)
+	}
+	e.restart()
+	if n := len(e.signer.Keys()); n != len(pks)+1 || e.loadErr != nil {
+		t.Fatalf("after the next restart: %d keys loaded, want %d, err %v", n, len(pks)+1, e.loadErr)
+	}
+}
+
+// wantFailedImport checks that the import of pkc failed and left it
+// unloaded, and that the next import is refused until a restart.
+func wantFailedImport(t *testing.T, e *tgtEnv, pkc backend.Pubkey, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the import whose store write failed went through")
+	}
+	if _, serr := e.signer.State(pkc); serr == nil {
+		t.Fatal("the key of the failed import is loaded")
+	}
+	skd, pkd := newKey(t)
+	if err := e.importSealed(pkd, skd, 8, nil); err == nil || !strings.Contains(err.Error(), "until a restart") {
+		t.Errorf("the next import before a restart: %v", err)
+	}
+}
+
+// With a state copy, a share write whose commit lands and whose local
+// write then fails: the copy restores the record at the next start, so the
+// mark log must still vouch for the set with it. The import fails, share
+// writes stop until a restart, and the restart loads every key, C too.
+func TestShareWriteStateCopyLocalWriteFails(t *testing.T) {
+	e, _, pka, pkb := newStateCopyEnv(t)
+	skc, pkc := newKey(t)
+	e.store.mu.Lock()
+	e.store.failPut = func(k string) bool { return k == shareKey(pkc) }
+	e.store.mu.Unlock()
+	err := e.importSealed(pkc, skc, 7, nil)
+	e.store.mu.Lock()
+	e.store.failPut = nil
+	e.store.mu.Unlock()
+	wantFailedImport(t, e, pkc, err)
+	wantKeysAfterRestart(t, e, pkb, pka, pkb, pkc)
+}
+
+// With a state copy, a share write whose commit reply is lost and whose
+// read backs all fail: the copy may hold the commit or not. Either way
+// the import fails, share writes stop until a restart, and the restart
+// loads the keys of the set the copy holds.
+func TestShareWriteStateCopyLostReplyNoReadBack(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		name := "landed"
+		if !landed {
+			name = "not-landed"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, cl, pka, pkb := newStateCopyEnv(t)
+			skc, pkc := newKey(t)
+			cl.mu.Lock()
+			cl.armed, cl.drop, cl.reads = true, !landed, 3
+			cl.mu.Unlock()
+			wantFailedImport(t, e, pkc, e.importSealed(pkc, skc, 7, nil))
+			if landed {
+				wantKeysAfterRestart(t, e, pkb, pka, pkb, pkc)
+			} else {
+				wantKeysAfterRestart(t, e, pkb, pka, pkb)
+			}
+		})
 	}
 }
