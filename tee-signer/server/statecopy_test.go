@@ -6,11 +6,15 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
+	"github.com/lidofinance/tee-signer/signer-protocol/wire"
+	wireadmin "github.com/lidofinance/tee-signer/signer-protocol/wire/admin"
 	"github.com/lidofinance/tee-signer/slashing-log"
 )
 
@@ -250,6 +254,123 @@ func TestBatchStateCopyMaybeStored(t *testing.T) {
 			if !e.recordOf(pkb).History {
 				t.Fatal("B lost its history")
 			}
+		})
+	}
+}
+
+// heldLog is a state copy's object store that, once armed, never answers
+// the next commit create: the process is cut with the request in flight.
+// land stores the held commit later, as a store that applies a request
+// late. When the test ends, the blocked goroutine exits without running
+// anything after the create, as a dead process does.
+type heldLog struct {
+	*markstore.FileLog
+	mu      sync.Mutex
+	armed   bool
+	held    [][2][]byte
+	sent    chan struct{}
+	release chan struct{}
+}
+
+func (l *heldLog) Create(ctx context.Context, name string, data []byte) error {
+	l.mu.Lock()
+	if l.armed && !strings.Contains(name, "/c/") {
+		l.armed = false
+		l.held = append(l.held, [2][]byte{[]byte(name), append([]byte(nil), data...)})
+		l.mu.Unlock()
+		close(l.sent)
+		<-l.release
+		runtime.Goexit()
+	}
+	l.mu.Unlock()
+	return l.FileLog.Create(ctx, name, data)
+}
+
+// land stores the held commits; it returns their create errors.
+func (l *heldLog) land() []error {
+	l.mu.Lock()
+	held := l.held
+	l.held = nil
+	l.mu.Unlock()
+	var out []error
+	for _, h := range held {
+		out = append(out, l.FileLog.Create(context.Background(), string(h[0]), h[1]))
+	}
+	return out
+}
+
+// With a state copy, the process is cut while the commit of a single
+// import (C) is in flight. The next start restores the copy without C and
+// loads A and B; then the commit lands. Whatever that life writes to the
+// mark log, the start after loads the set the copy then holds. A share
+// write in that life first commits at the version of the held commit,
+// so a commit that lands later finds the name taken.
+func TestShareWriteStateCopyCutInFlight(t *testing.T) {
+	for _, then := range []string{"nothing", "vote", "import", "import before landing"} {
+		t.Run(then, func(t *testing.T) {
+			e := newVariantEnv(t, "dev", nil)
+			e.looseLoad = true
+			fl, err := markstore.NewFileLog(filepath.Join(e.dir, "copy"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl := &heldLog{FileLog: fl, sent: make(chan struct{}), release: make(chan struct{})}
+			t.Cleanup(func() { close(cl.release) })
+			e.copyLog = cl
+			e.restart()
+			pka, pkb, _ := historyPair(t, e)
+			skc, pkc := newKey(t)
+			cl.mu.Lock()
+			cl.armed = true
+			cl.mu.Unlock()
+			srv, p := e.srv, e.sealedImportPayload(pkc, skc, 7, nil)
+			go srv.dispatch(ctx, wire.Frame{Type: wireadmin.TypeImportSealed, Payload: p}) //nolint:errcheck
+			select {
+			case <-cl.sent:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the commit of C never reached the store")
+			}
+			e.restart()
+			if n := len(e.signer.Keys()); n != 2 || e.loadErr != nil {
+				t.Fatalf("start after the cut: %d keys loaded, want 2, err %v", n, e.loadErr)
+			}
+			want := []backend.Pubkey{pka, pkb, pkc}
+			land := func() {
+				for _, err := range cl.land() {
+					if then == "import before landing" && !errors.Is(err, markstore.ErrExists) {
+						t.Fatalf("the held commit landed after a commit at its version: %v", err)
+					}
+					if then != "import before landing" && err != nil {
+						t.Fatalf("land: %v", err)
+					}
+				}
+			}
+			skd, pkd := newKey(t)
+			switch then {
+			case "nothing":
+				land()
+			case "vote":
+				land()
+				e.clock.add(4 * testEpoch)
+				en := e.signer.EpochAt(e.now())
+				if err := e.signMsg(pka, vote(en-1, en)); err != nil {
+					t.Fatal(err)
+				}
+			case "import":
+				land()
+				// The commit at the held version finds C's: the copy
+				// changes nothing more, the import fails.
+				if err := e.importSealed(pkd, skd, 8, nil); err == nil {
+					t.Fatal("an import over a landed commit went through")
+				}
+			case "import before landing":
+				if err := e.importSealed(pkd, skd, 8, nil); err != nil {
+					t.Fatalf("an import before the held commit lands: %v", err)
+				}
+				land()
+				want = []backend.Pubkey{pka, pkb, pkd}
+			}
+			wantKeysAfterRestart(t, e, pkb, want...)
 		})
 	}
 }

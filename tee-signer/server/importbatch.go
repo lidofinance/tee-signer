@@ -299,6 +299,9 @@ func (s *Server) putShares(blobs map[backend.Pubkey][]byte, tag []byte) error {
 	if s.shareWritesStopped {
 		return errors.New("a failed share write is still vouched in the mark log: no share write until a restart")
 	}
+	if err := s.settleCopy(); err != nil {
+		return err
+	}
 	next := maps.Clone(s.shareHash)
 	if next == nil {
 		next = map[backend.Pubkey][32]byte{}

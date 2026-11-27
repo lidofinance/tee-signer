@@ -174,6 +174,12 @@ type Server struct {
 	// holds the write or may (platform.ErrMaybeStored). Share writes stop
 	// until a restart.
 	shareWritesStopped bool
+	// carried: the start found the stored set at the log's current root
+	// while the log also vouched for a pending one, on a store with a
+	// state copy. The previous process may have a commit of that pending
+	// set in flight that lands late, so the records carry the pending
+	// root on until settleCopy commits at its version.
+	carried bool
 	// cut is a batch import that did not complete and whose records may
 	// be stored (importbatch.go); nil if none. shareSetMu guards it.
 	cut *batchCut
@@ -549,6 +555,17 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 				return 0, errors.Join(append(errs, s.failLoad(fmt.Errorf("the mark log does not vouch for the reset share records, no key loaded: %w", err)))...)
 			}
 		} else if !hidden {
+			if _, ok := s.Platform.Store.(copySettler); ok && cut == nil && set != nil && set.Pending != nil &&
+				cur.Current == set.Current && *set.Pending != set.Current {
+				// A commit of the pending set may still land in the
+				// copy, and the next start would restore it.
+				pending := *set.Pending
+				cur.Pending = &pending
+				s.shareSetMu.Lock()
+				s.carried = true
+				s.shareSetMu.Unlock()
+				s.Log.Info("share set: the log's pending root stays vouched until the state copy commits again", "records", len(hashes))
+			}
 			s.Hooks.SetShareSet(cur)
 		}
 		// hidden: the log keeps the set it vouches for. The next record of
@@ -623,6 +640,9 @@ func (s *Server) putShare(pk backend.Pubkey, blob []byte) error {
 	if err := s.loadRefusal(); err != nil {
 		return err
 	}
+	if err := s.settleCopy(); err != nil {
+		return err
+	}
 	// The set before. It leaves out the key's old record, which this
 	// runner did not load and which may say the key has history: a write
 	// that fails then leaves no set the log vouches for with it, and the
@@ -680,6 +700,34 @@ func (s *Server) putShare(pk backend.Pubkey, blob []byte) error {
 	// recorded the new set, the runner is ready.
 	s.noShares.Store(nil)
 	s.cut.drop(pk)
+	return nil
+}
+
+// copySettler is a store with a state copy (statestore.Store).
+type copySettler interface {
+	Settle(ctx context.Context) error
+}
+
+// settleCopy ends a carried pending root before a share write: it commits
+// at the version a commit of the previous process may be in flight for,
+// so that commit can no longer land, and the write's own log record may
+// leave the carried root out. If the commit fails, the late commit may be
+// in the copy: the write is refused and the root stays carried. The
+// caller holds shareSetMu.
+func (s *Server) settleCopy() error {
+	if !s.carried {
+		return nil
+	}
+	if st, ok := s.Platform.Store.(copySettler); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := st.Settle(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("a share write of the previous process may still land in the state copy, and the commit that would rule it out failed; "+
+				"the mark log keeps vouching for both sets, restart to load the set the copy holds: %w", err)
+		}
+	}
+	s.carried = false
 	return nil
 }
 
