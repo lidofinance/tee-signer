@@ -26,7 +26,7 @@ func TestThresholdRecover(t *testing.T) {
 	cfg := software.DevConfig(genesis, 12, 32)
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	shares, err := software.Split(sk, 3, 5)
+	shares, err := software.Split(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}

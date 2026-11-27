@@ -80,9 +80,9 @@ func NewSecret() ([32]byte, error) {
 }
 
 // Split makes a t-of-n Shamir split of secret with IDs 1..n. Dev and test
-// use only.
-func Split(secret [32]byte, t, n int) ([]Share, error) {
-	shares, _, err := SplitWithCommitments(&secret, t, n)
+// use only. As SplitWithCommitments, it takes secret by pointer.
+func Split(secret *[32]byte, t, n int) ([]Share, error) {
+	shares, _, err := SplitWithCommitments(secret, t, n)
 	return shares, err
 }
 

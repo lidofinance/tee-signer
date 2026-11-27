@@ -64,7 +64,7 @@ func TestE2ESealedImport(t *testing.T) {
 
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	shares, _ := software.Split(sk, 3, 5)
+	shares, _ := software.Split(&sk, 3, 5)
 	share := shares[0].Secret
 	sharePk, _ := core.PubkeyOf(&share)
 

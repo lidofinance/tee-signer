@@ -69,7 +69,7 @@ func TestE2EGateway(t *testing.T) {
 
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	shares, err := software.Split(sk, 2, 3)
+	shares, err := software.Split(&sk, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

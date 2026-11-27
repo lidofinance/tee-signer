@@ -255,7 +255,7 @@ func TestReview5R5SealedShareNotBoundToValidatorKey(t *testing.T) {
 func TestReview5R1SealedImportMinorityThreshold(t *testing.T) {
 	e := newTgtEnv(t, "dev", nil)
 	sk, pk := newKey(t)
-	shares, err := software.Split(sk, 2, 4)
+	shares, err := software.Split(&sk, 2, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

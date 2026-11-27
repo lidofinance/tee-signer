@@ -280,7 +280,7 @@ func TestDVShareAdmissionConcurrent(t *testing.T) {
 	e := newDVEnv(t)
 	gsk, group := newKey(t)
 	const n = 8
-	shares, err := software.Split(gsk, 3, n)
+	shares, err := software.Split(&gsk, 3, n)
 	if err != nil {
 		t.Fatal(err)
 	}

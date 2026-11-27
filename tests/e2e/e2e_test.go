@@ -346,7 +346,7 @@ func TestE2E(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	shares, err := software.Split(sk, 3, 5)
+	shares, err := software.Split(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}

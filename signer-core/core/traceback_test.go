@@ -48,6 +48,14 @@ var tracebackWorkers = []tracebackWorker{
 			_, _ = s.AddValidator(pk, sec, 7, nil) // a duplicate after the first
 		}
 	}},
+	{"software.Split", func(sec *[32]byte) {
+		for {
+			shares, _ := software.Split(sec, 2, 3)
+			for i := range shares {
+				clear(shares[i].Secret[:])
+			}
+		}
+	}},
 	{"software.SplitWithCommitments", func(sec *[32]byte) {
 		for {
 			shares, _, _ := software.SplitWithCommitments(sec, 2, 3)
