@@ -103,7 +103,7 @@ func split(t *testing.T, dir string, tt, n int, names []string) (backend.Pubkey,
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, comm, err := software.SplitWithCommitments(sk, tt, n)
+	shares, comm, err := software.SplitWithCommitments(&sk, tt, n)
 	if err != nil {
 		t.Fatal(err)
 	}

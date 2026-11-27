@@ -32,7 +32,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 		t.Fatal(err)
 	}
 	pk, _ := core.PubkeyOf(&sk)
-	shares, comm, err := software.SplitWithCommitments(sk, 2, 3)
+	shares, comm, err := software.SplitWithCommitments(&sk, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -209,7 +209,7 @@ func TestE2ESetupSharesStayWithTheSetup(t *testing.T) {
 	waitReady(t, cl)
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	shares, commitments, _ := software.SplitWithCommitments(sk, 2, 3)
+	shares, commitments, _ := software.SplitWithCommitments(&sk, 2, 3)
 	share := shares[0].Secret
 	sharePk, _ := core.PubkeyOf(&share)
 	req := &backend.SealedImportRequest{Pubkey: pk, SharePubkey: sharePk, Index: 3,

@@ -105,7 +105,7 @@ func TestImportSplit(t *testing.T) {
 		}
 	})
 	sk, pk := newKey(t)
-	shares, commitments, err := software.SplitWithCommitments(sk, 2, 3)
+	shares, commitments, err := software.SplitWithCommitments(&sk, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestImportSigningMode(t *testing.T) {
 // importShareOf imports share 2 of a 2-of-3 split of sk under its order.
 func (e *tgtEnv) importShareOf(sk [32]byte, pk backend.Pubkey) error {
 	e.t.Helper()
-	shares, commitments, err := software.SplitWithCommitments(sk, 2, 3)
+	shares, commitments, err := software.SplitWithCommitments(&sk, 2, 3)
 	if err != nil {
 		e.t.Fatal(err)
 	}

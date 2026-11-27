@@ -482,7 +482,7 @@ func TestSplitDealtRecoversOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, comm, err := software.SplitWithCommitments(sk, 3, 5)
+	shares, comm, err := software.SplitWithCommitments(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestSplitDealtRefusedRemovesOut(t *testing.T) {
 			e := newSplitEnv(t, "scrypt", "pbkdf2")
 			old := splitDeal
 			dealt := 0
-			splitDeal = func(secret [32]byte, tt, n int) ([]software.Share, []cloud.Pubkey, error) {
+			splitDeal = func(secret *[32]byte, tt, n int) ([]software.Share, []cloud.Pubkey, error) {
 				shares, comm, err := old(secret, tt, n)
 				// The second key, so the first one's shares are in memory.
 				if dealt++; dealt == 2 && err == nil {

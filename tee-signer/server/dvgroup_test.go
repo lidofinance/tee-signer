@@ -32,7 +32,7 @@ type dvShare struct {
 func newDVShare(t *testing.T) *dvShare {
 	t.Helper()
 	gsk, gpk := newKey(t)
-	shares, commitments, err := software.SplitWithCommitments(gsk, 3, 4)
+	shares, commitments, err := software.SplitWithCommitments(&gsk, 3, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

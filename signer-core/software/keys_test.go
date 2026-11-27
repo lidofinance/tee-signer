@@ -50,10 +50,10 @@ func TestScalarRange(t *testing.T) {
 			}
 		}
 	}
-	if _, _, err := SplitWithCommitments(zero, 1, 1); err == nil {
+	if _, _, err := SplitWithCommitments(&zero, 1, 1); err == nil {
 		t.Error("split of 0 passed")
 	}
-	if _, _, err := SplitWithCommitments(rb, 1, 1); err == nil {
+	if _, _, err := SplitWithCommitments(&rb, 1, 1); err == nil {
 		t.Error("split of r passed")
 	}
 	for range 32 {
@@ -77,7 +77,7 @@ func TestSplitRecoversSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	pk, _ := core.PubkeyOf(&sk)
-	shares, comm, err := SplitWithCommitments(sk, 3, 5)
+	shares, comm, err := SplitWithCommitments(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestSplitRecoversSecret(t *testing.T) {
 	if y := new(big.Int).SetBytes(shares[0].Secret[:]); y.Cmp(want) == 0 {
 		t.Fatal("share 1 is the secret")
 	}
-	one, _, err := SplitWithCommitments(sk, 1, 1)
+	one, _, err := SplitWithCommitments(&sk, 1, 1)
 	if err != nil || len(one) != 1 || one[0].Secret != sk {
 		t.Fatalf("1 of 1: %v, %v", one, err)
 	}

@@ -82,7 +82,7 @@ func NewSecret() ([32]byte, error) {
 // Split makes a t-of-n Shamir split of secret with IDs 1..n. Dev and test
 // use only.
 func Split(secret [32]byte, t, n int) ([]Share, error) {
-	shares, _, err := SplitWithCommitments(secret, t, n)
+	shares, _, err := SplitWithCommitments(&secret, t, n)
 	return shares, err
 }
 
@@ -91,9 +91,9 @@ func Split(secret [32]byte, t, n int) ([]Share, error) {
 // being the public key of secret. The offline dealer (signer-admin split)
 // uses it on real keys, so the coefficients and the shares are computed in
 // buffers this function clears; see scalar for what it cannot clear. It
-// clears its own copy of secret; the caller clears the one it passed.
-func SplitWithCommitments(secret [32]byte, t, n int) ([]Share, []backend.Pubkey, error) {
-	defer clear(secret[:])
+// takes secret by pointer, so no Go frame holds a copy (a traceback prints
+// the first bytes of an array argument); the caller clears *secret.
+func SplitWithCommitments(secret *[32]byte, t, n int) ([]Share, []backend.Pubkey, error) {
 	if t < 1 || n < t {
 		return nil, nil, errors.New("core: need 1 <= t <= n")
 	}
@@ -103,7 +103,7 @@ func SplitWithCommitments(secret [32]byte, t, n int) ([]Share, []backend.Pubkey,
 			wipe(&coef[i])
 		}
 	}()
-	if !scalarFromBytes(&coef[0], &secret) {
+	if !scalarFromBytes(&coef[0], secret) {
 		return nil, nil, errors.New("core: secret out of range")
 	}
 	for i := 1; i < t; i++ {

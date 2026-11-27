@@ -93,7 +93,7 @@ func TestFeldmanCommitments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, commitments, err := software.SplitWithCommitments(secret, 3, 5)
+	shares, commitments, err := software.SplitWithCommitments(&secret, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}

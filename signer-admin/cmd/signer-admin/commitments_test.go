@@ -13,7 +13,7 @@ import (
 // gives the share public keys and no commitments).
 func TestCommitmentsFromShares(t *testing.T) {
 	secret, _ := software.NewSecret()
-	shares, want, err := software.SplitWithCommitments(secret, 3, 5)
+	shares, want, err := software.SplitWithCommitments(&secret, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}

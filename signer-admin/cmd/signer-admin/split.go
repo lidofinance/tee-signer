@@ -228,8 +228,7 @@ func writeSplit(dir string, names []string, idx map[string]uint8, t, n int, want
 		}
 	}()
 	for _, pk := range want {
-		// splitDeal takes the secret by value and clears that copy.
-		shares, comm, err := splitDeal(byPub[pk].secret, t, n)
+		shares, comm, err := splitDeal(&byPub[pk].secret, t, n)
 		if err != nil {
 			return fmt.Errorf("%s: %w", pk, err)
 		}

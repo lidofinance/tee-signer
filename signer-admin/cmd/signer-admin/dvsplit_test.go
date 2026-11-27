@@ -27,7 +27,7 @@ func newCharonCluster(t *testing.T, vals, tt, n int) *charonCluster {
 	for range vals {
 		sk, _ := software.NewSecret()
 		pk, _ := core.PubkeyOf(&sk)
-		shares, comm, err := software.SplitWithCommitments(sk, tt, n)
+		shares, comm, err := software.SplitWithCommitments(&sk, tt, n)
 		if err != nil {
 			t.Fatal(err)
 		}
