@@ -434,6 +434,11 @@ EOF
   lane "release-build: takes a hoodi test lane" run CHAIN=hoodi IMAGE_VARIANT=test
   lane "release-build: refuses a host that is not x86_64" stop FAKE_UNAME=aarch64
   says "release-build: says the lane needs an x86_64 host" "build host must be x86_64 \(arm64 images are cross-built\)"
+  # In the build shell (release/release-build-docker.sh) the kernel may be
+  # an arm64 host's under amd64 emulation: the lane goes by the shell's own
+  # programs (bash's HOSTTYPE), which are amd64 here.
+  repo
+  lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
 
   # The tree check must see every change to a tracked file.
   local bit

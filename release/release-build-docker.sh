@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# A release lane in the release build shell (release/build-shell.Dockerfile),
+# for a host that is not x86_64 Linux, such as macOS with Docker Desktop:
+#
+#   CHAIN=mainnet IMAGE_VARIANT=prod release/release-build-docker.sh DIST
+#   CHAIN=mainnet IMAGE_VARIANT=prod DVT=1 release/release-build-docker.sh DIST
+#
+# Run it at the root of a clean checkout, as release/release-build.sh. It
+# builds the build shell as linux/amd64 and runs release/release-build.sh
+# of the checkout in it, with the same arguments and lane settings (CHAIN,
+# IMAGE_VARIANT, DVT, RELEASE_BUILDER_IMAGE, RELEASE_BUILDER_ID,
+# SOURCE_DATE_EPOCH). The shell talks to the host's Docker through its
+# socket, so the lane's own containers run on the host as in a plain lane.
+# Those containers bind-mount paths the shell names, so the shell mounts
+# the checkout (and its git folder, for a git worktree), the folder that
+# holds DIST, and its temporary folder at the same absolute paths as on
+# the host. It runs privileged (the Azure policy step needs unshare -rn)
+# and in the host's PID namespace, so the stale-builder cleanup of
+# scripts/common.sh sees the pids of lanes outside the shell, and they
+# see its pid.
+# BUILDKIT_BUILDER stays unset; release-build.sh refuses it.
+#
+# The host needs Docker with the containerd image store, buildx, and the
+# right to run privileged linux/amd64 containers. On macOS: Docker Desktop
+# with "Use containerd for pulling and storing images" and "Use Rosetta for
+# x86_64/amd64 emulation on Apple Silicon" on, and enough memory for the
+# runner builds (8 GB or more for the Docker VM). The checkout, DIST and
+# the temporary folder must be in a folder Docker Desktop shares (/Users
+# and /private/var/folders by default).
+set -euo pipefail
+die() { echo "release-build-docker: $*" >&2; exit 1; }
+DIST="${1:?usage: release-build-docker.sh DIST}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+[ -z "${BUILDKIT_BUILDER:-}" ] || die "BUILDKIT_BUILDER is set ($BUILDKIT_BUILDER): a release lane makes its own builder; unset BUILDKIT_BUILDER"
+ROOT="$(git rev-parse --show-toplevel)" || die "run it in a checkout of tee-signer"
+ROOT="$(cd "$ROOT" && pwd -P)"
+command -v docker >/dev/null || die "docker not found"
+# DIST as release-build.sh takes it (relative to the caller's folder). It
+# must exist to be mounted; release-build.sh still checks that it is empty.
+case "$DIST" in /*) ;; *) DIST="$PWD/$DIST" ;; esac
+mkdir -p "$DIST"
+DIST="$(cd "$DIST" && pwd -P)"
+# release-build.sh writes SHA256SUMS through a temporary file next to DIST,
+# so the shell mounts the folder that holds DIST.
+OUTER="$(dirname "$DIST")"
+# A checkout made by git worktree keeps its git data in the main repo:
+# the shell mounts that folder too, at its own path.
+mounts=(-v "$ROOT:$ROOT")
+gitdir="$(git rev-parse --path-format=absolute --git-common-dir)"
+gitdir="$(cd "$gitdir" && pwd -P)"
+case "$gitdir/" in "$ROOT"/*) ;; *) mounts+=(-v "$gitdir:$gitdir") ;; esac
+TMP="$(mktemp -d)"
+TMP="$(cd "$TMP" && pwd -P)"
+trap 'rm -rf "$TMP"' EXIT
+
+# The build shell, tagged by the sha256 of its Dockerfile.
+tag="$( (sha256sum 2>/dev/null || shasum -a 256) <"$HERE/build-shell.Dockerfile" | cut -c1-16)"
+image="signer-release-build-shell:$tag"
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  echo "release-build-docker: building $image (release/build-shell.Dockerfile)" >&2
+  docker buildx build --builder default --platform linux/amd64 --load -q \
+    -f "$HERE/build-shell.Dockerfile" -t "$image" "$HERE" >/dev/null ||
+    die "cannot build the build shell from $HERE/build-shell.Dockerfile"
+fi
+
+# The user: on Linux the caller's ids, with the group of the Docker socket,
+# so files in the checkout and DIST stay the caller's. Docker Desktop maps
+# file ownership on its shares itself, and its socket is root's in a
+# container, so there the shell runs as root.
+user=()
+if [ "$(uname -s)" = Linux ]; then
+  sock_gid="$(stat -c %g /var/run/docker.sock)" || die "no /var/run/docker.sock"
+  user=(--user "$(id -u):$(id -g)" --group-add "$sock_gid")
+fi
+env_args=()
+for v in CHAIN IMAGE_VARIANT DVT RELEASE_BUILDER_IMAGE RELEASE_BUILDER_ID SOURCE_DATE_EPOCH; do
+  [ -z "${!v+x}" ] || env_args+=(-e "$v")
+done
+tty=()
+[ ! -t 1 ] || tty=(-t)
+docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/amd64 --privileged --pid=host \
+  ${user[@]+"${user[@]}"} \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  "${mounts[@]}" -v "$OUTER:$OUTER" -v "$TMP:$TMP" -w "$ROOT" \
+  -e HOME="$TMP/home" -e TMPDIR="$TMP" -e AZURE_CONFIG_DIR="$TMP/azure" \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="$ROOT" \
+  ${env_args[@]+"${env_args[@]}"} \
+  "$image" bash -c 'mkdir -p "$HOME" "$AZURE_CONFIG_DIR" && exec bash release/release-build.sh "$1"' _ "$DIST"

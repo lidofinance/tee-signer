@@ -93,6 +93,9 @@ make test-dvt      # both cores, the link checks, the dvt Go tests, the DVT C su
 
 A release builds the dvt images only on request:
 `DVT=1 release/release-build.sh DIST`. Their names carry `-dvt`.
+On macOS (Docker Desktop, Apple silicon) or a host without the lane's
+programs, `release/release-build-docker.sh DIST` runs the same lane in a
+pinned linux/amd64 build shell; see the header of `release/release-build.sh`.
 
 To move a running cluster to a new image, see [docs/upgrade.md](docs/upgrade.md).
 

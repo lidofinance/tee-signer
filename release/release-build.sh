@@ -89,6 +89,16 @@
 #     turns them off; turn them on with
 #     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 #     (/etc/sysctl.d/ to keep it after a reboot).
+#
+# On macOS, or any host without these programs: release/release-build-docker.sh
+# DIST runs this lane, with the same settings, in a pinned linux/amd64 build
+# shell (release/build-shell.Dockerfile) that holds the host programs above.
+# The host then needs only Docker. On a Mac with Apple silicon that is
+# Docker Desktop with "Use containerd for pulling and storing images" and
+# "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" on, and 8 GB or
+# more of memory for its VM; the checkout and DIST in a folder it shares
+# (under /Users). The output is the same as a plain lane's (CI's
+# release-shell job compares the two).
 set -euo pipefail
 umask 022
 DIST="${1:?usage: release-build.sh DIST}"

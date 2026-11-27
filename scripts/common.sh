@@ -87,7 +87,11 @@ tool_for() {
 # Terraform image for scripts/tf-validate.sh (validate only, never apply).
 TERRAFORM_IMAGE="hashicorp/terraform:1.16.3"
 
-HOST_ARCH="$(uname -m)"
+# The machine the build's own programs run as. In the release build shell
+# (RELEASE_BUILD_SHELL, release/build-shell.Dockerfile) that is the shell's
+# arch, which bash was built for: under amd64 emulation on an arm64 host
+# the kernel's uname -m can say aarch64.
+if [ "${RELEASE_BUILD_SHELL:-}" = 1 ]; then HOST_ARCH="$HOSTTYPE"; else HOST_ARCH="$(uname -m)"; fi
 case "$HOST_ARCH" in
   x86_64|amd64) HOST_ARCH=x86_64 ;;
   aarch64|arm64) HOST_ARCH=aarch64 ;;
