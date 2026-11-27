@@ -393,7 +393,7 @@ func run() (err error) {
 		}
 		h, _ := srv.Image.Status(updates)
 		imageState = h.State
-		if load && noClock == "" {
+		if loadShares, _ := startLoads(load, markOn, noClock); loadShares {
 			if srv.SealingKeyUnproven {
 				if err := srv.ProveSealingKey(claimed.shares); err != nil {
 					return err
@@ -416,7 +416,7 @@ func run() (err error) {
 	if err != nil {
 		log.Error("some stored shares did not load", "err", err)
 	}
-	if markOn && noClock == "" {
+	if _, raise := startLoads(false, markOn, noClock); raise {
 		go raiseMarks(ctx, signer, plat.Clock, *markRaiseSlot, log)
 	}
 	if copyStore != nil {

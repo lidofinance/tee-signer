@@ -49,6 +49,14 @@ func startWithoutClock(c platform.Clock, waitErr error, log *slog.Logger) (strin
 	return fmt.Sprintf("the runner started without clock time on the time values in force (%v), so it loaded no share; it takes config updates only, and restarts once the clock has time", waitErr), nil
 }
 
+// startLoads is what a start does with the shares and the marks: it loads
+// the shares when the image check lets it (load) and raises marks with a
+// mark log (markOn), and does neither when it started without clock time
+// (noClock, startWithoutClock).
+func startLoads(load, markOn bool, noClock string) (loadShares, raiseMarks bool) {
+	return load && noClock == "", markOn && noClock == ""
+}
+
 // clockBack reads c every interval and reports true once it has time,
 // false when ctx ends first.
 func clockBack(ctx context.Context, c platform.Clock, every time.Duration) bool {

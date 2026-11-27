@@ -92,3 +92,24 @@ func TestExitWhenClockBack(t *testing.T) {
 		t.Fatal("clockBack: true after its context ended")
 	}
 }
+
+// A start without clock time loads no share and raises no mark, whatever
+// the image check and the mark log allow; otherwise both follow them.
+func TestStartWithoutClockLoadsNothing(t *testing.T) {
+	for _, c := range []struct {
+		load, markOn bool
+		noClock      string
+		shares, mark bool
+	}{
+		{true, true, "", true, true},
+		{false, true, "", false, true},
+		{true, false, "", true, false},
+		{true, true, "no clock time", false, false},
+		{false, false, "no clock time", false, false},
+	} {
+		shares, mark := startLoads(c.load, c.markOn, c.noClock)
+		if shares != c.shares || mark != c.mark {
+			t.Errorf("load %v, mark log %v, no clock %q: shares %v, marks %v; want %v, %v", c.load, c.markOn, c.noClock, shares, mark, c.shares, c.mark)
+		}
+	}
+}
