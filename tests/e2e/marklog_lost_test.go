@@ -212,7 +212,7 @@ func surroundControl(t *testing.T, c chain, sk [32]byte, pk backend.Pubkey, s0 u
 		defer r.stop()
 		cl := client(t, addr)
 		waitReady(t, cl)
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7, Interchange: interchange}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7, Interchange: interchange}); err != nil {
 			t.Fatal(err)
 		}
 		start := c.stableEpoch(t)
@@ -238,7 +238,7 @@ func surroundControl(t *testing.T, c chain, sk [32]byte, pk backend.Pubkey, s0 u
 func plainImport(t *testing.T, sk [32]byte, pk backend.Pubkey) func(*remote.Client) {
 	return func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -487,7 +487,7 @@ func TestE2EMarkLogLostStateGCP(t *testing.T) {
 	r, addr := gcp("gcp", fakeLauncher(t, image), "sealing")
 	load := func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
+		if _, err := adminOf(cl).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
 			t.Fatal(err)
 		}
 	}

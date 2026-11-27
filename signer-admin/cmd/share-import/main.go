@@ -268,7 +268,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
+	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
 	if err != nil {
 		return err
 	}

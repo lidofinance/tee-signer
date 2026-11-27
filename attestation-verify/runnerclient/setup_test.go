@@ -228,7 +228,7 @@ func TestSealedImportRefusedForAnotherSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cl.Close()
-	_, err = remoteadmin.Wrap(cl.Client).ImportShareSealed(ctx, backend.ImportShareRequest{Index: 1}, backend.Pubkey{}, cl.Verify)
+	_, err = remoteadmin.Wrap(cl.Client).ImportShareSealed(ctx, &backend.ImportShareRequest{Index: 1}, backend.Pubkey{}, cl.Verify)
 	wantErr(t, err, "is not the pinned setup_sha256")
 	if n := f.seen(wireadmin.TypeImportSealed); n != 0 {
 		t.Fatalf("%d sealed imports reached the runner", n)

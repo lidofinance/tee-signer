@@ -65,7 +65,7 @@ func TestE2EMarkLog(t *testing.T) {
 		r.start()
 		cl := client(t, addr)
 		waitReady(t, cl)
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 			t.Fatal(err)
 		}
 		// A fresh runner refuses everything up to clock epoch + 2 (its
@@ -155,7 +155,7 @@ func TestE2EMarkLogClone(t *testing.T) {
 	a.start()
 	ca := client(t, addrA)
 	waitReady(t, ca)
-	if _, err := adminOf(ca).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(ca).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e0 := c.stableEpoch(t) + 3
@@ -209,7 +209,7 @@ func TestE2EMarkLogOutage(t *testing.T) {
 	r.start()
 	cl := client(t, addr)
 	waitReady(t, cl)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e0 := c.stableEpoch(t) + 3

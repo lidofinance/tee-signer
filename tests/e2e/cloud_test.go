@@ -68,7 +68,7 @@ func TestE2ESealedImport(t *testing.T) {
 	share := shares[0].Secret
 	sharePk, _ := core.PubkeyOf(&share)
 
-	_, err := adminOf(ca).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: share, Index: 9})
+	_, err := adminOf(ca).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: share, Index: 9})
 	wantRefused(t, err, backend.StatusUnsupported)
 	if !strings.Contains(err.Error(), "message type IMPORT_SHARE") {
 		t.Fatalf("release runner should answer IMPORT_SHARE as an unknown type: %v", err)
@@ -285,7 +285,7 @@ func TestE2EMutualTLS(t *testing.T) {
 	defer pinned.Close()
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	if _, err := adminOf(pinned).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, remote.DevVerifier); err != nil {
+	if _, err := adminOf(pinned).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, remote.DevVerifier); err != nil {
 		t.Fatal(err)
 	}
 	e := c.stableEpoch(t)

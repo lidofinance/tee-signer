@@ -381,7 +381,7 @@ func TestE2E(t *testing.T) {
 	e0 := c.stableEpoch(t)
 	backends := []*remote.Client{viaTCP, others[0], others[1]}
 	for i, b := range backends {
-		k, err := adminOf(b).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index})
+		k, err := adminOf(b).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,7 +587,7 @@ func TestE2EClockSkewBreaksFloor(t *testing.T) {
 	cl := client(t, addr)
 	waitReady(t, cl)
 	e0 := c.stableEpoch(t)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	// The runner believes it is epoch e0+4; floor e0+6, ceiling e0+5.

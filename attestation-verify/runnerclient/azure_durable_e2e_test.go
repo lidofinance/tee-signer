@@ -103,7 +103,7 @@ func TestE2EAzureRunnerDurable(t *testing.T) {
 	// Group A: import, sign, lose the file system, come back with the share.
 	a := waitListening(t, launchAzureRunner(t, bin, ca, fakesA, flagsA...))
 	cl := connect(a, hostA)
-	if _, err := admin(a, hostA).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, cl.Verify); err != nil {
+	if _, err := admin(a, hostA).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, cl.Verify); err != nil {
 		t.Fatal(err)
 	}
 	e0 := epochNow() + 3 // above the restart floor (clock epoch + 2)

@@ -45,7 +45,7 @@ func TestE2EAttestOnlyCertificate(t *testing.T) {
 	waitReady(t, full)
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	if _, err := adminOf(full).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 9}, pk, remote.DevVerifier); err != nil {
+	if _, err := adminOf(full).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 9}, pk, remote.DevVerifier); err != nil {
 		t.Fatal(err)
 	}
 

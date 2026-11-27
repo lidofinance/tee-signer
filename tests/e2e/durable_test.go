@@ -67,7 +67,7 @@ func TestE2EDurableStateGCP(t *testing.T) {
 		"-platform-opt", "test_google_url="+g.URL)
 	load := func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
+		if _, err := adminOf(cl).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
 			t.Fatal(err)
 		}
 	}

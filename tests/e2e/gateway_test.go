@@ -88,7 +88,7 @@ func TestE2EGateway(t *testing.T) {
 		t.Cleanup(func() { cl.Close() })
 		waitReady(t, cl)
 		sp, _ := core.PubkeyOf(&shares[i].Secret)
-		if _, err := adminOf(cl).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index},
+		if _, err := adminOf(cl).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index},
 			sp, remote.DevVerifier); err != nil {
 			t.Fatalf("import share %d: %v", i+1, err)
 		}

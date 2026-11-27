@@ -833,7 +833,7 @@ func cmdImport(args []string, out io.Writer) error {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), *cf.timeout)
-		k, err := ac.ImportShareSealedWith(ctx, req, sp, cl.Verify, extra)
+		k, err := ac.ImportShareSealedWith(ctx, &req, sp, cl.Verify, extra)
 		cancel()
 		if err != nil {
 			failed = true

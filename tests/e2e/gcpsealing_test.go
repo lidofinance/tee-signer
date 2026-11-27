@@ -93,7 +93,7 @@ func TestE2EGCPPlantedSealingKey(t *testing.T) {
 	}
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	if _, err := adminOf(client(t, addr)).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
+	if _, err := adminOf(client(t, addr)).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
 		t.Fatal(err)
 	}
 	r.stop()

@@ -279,7 +279,7 @@ func TestE2ENTSIgnoresHostClock(t *testing.T) {
 	}
 	sk, _ := software.NewSecret()
 	pk, _ := core.PubkeyOf(&sk)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e := c.stableEpoch(t)
