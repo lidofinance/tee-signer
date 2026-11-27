@@ -3,7 +3,8 @@
 # passes, also with zero padding after a ramdisk's cpio trailer; a second
 # archive after the trailer, a header that is not cpio newc, a truncated
 # entry, or a second name for a file (alias path, repeat, symlink, hard
-# link) fails. Offline, python3 only.
+# link) fails. With --env, the image env (/env) must hold the variable
+# once, with that value. Offline, python3 only.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 CHECK="$ROOT/scripts/eif-check.sh"
@@ -13,6 +14,17 @@ fails=0
 expect() { # expect <pass|fail> <what> <eif>
   local got
   if bash "$CHECK" "$3" aarch64 --runner "$tmp/runner" >"$tmp/out" 2>&1; then got=pass; else got=fail; fi
+  if [ "$got" != "$2" ]; then
+    echo "eif-check self-test: $1: got $got, want $2" >&2
+    sed 's/^/  /' "$tmp/out" >&2
+    fails=$((fails + 1))
+  fi
+}
+
+# expect_env <what> <pass|fail> <eif>: as expect, with --env GOTRACEBACK=none.
+expect_env() {
+  local got
+  if bash "$CHECK" "$3" aarch64 --runner "$tmp/runner" --env GOTRACEBACK=none >"$tmp/out" 2>&1; then got=pass; else got=fail; fi
   if [ "$got" != "$2" ]; then
     echo "eif-check self-test: $1: got $got, want $2" >&2
     sed 's/^/  /' "$tmp/out" >&2
@@ -87,6 +99,17 @@ cases = {
     "image-init": eif(boot, archive([("rootfs", b"", d), ("rootfs/runner", runner), ("init", elf(b"other init"))])),
     "boot-alias": eif(archive([("init", elf(b"init")), ("nsm.ko", b"module"), ("./init", elf(b"other init"))]), app),
 }
+# The image env, which the init sets for /runner (nitro-cli writes /env
+# from the image config's Env).
+path = b"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+def with_env(env):
+    return eif(boot, archive([("rootfs", b"", d), ("rootfs/runner", runner), ("env", env, 0o100644)]))
+cases.update({
+    "env-set": with_env(path + b"GOTRACEBACK=none\n"),
+    "env-missing": with_env(path),
+    "env-other": with_env(path + b"GOTRACEBACK=all\n"),
+    "env-twice": with_env(path + b"GOTRACEBACK=none\nGOTRACEBACK=all\n"),
+})
 for name, b in cases.items():
     open("%s/%s.eif" % (out, name), "wb").write(b)
 PY
@@ -108,6 +131,12 @@ expect "a file under a symlink" fail "$tmp/symlink-dir.eif"
 expect "a hard link to rootfs/runner" fail "$tmp/hard-link.eif"
 expect "./init after init in the bootstrap ramdisk" fail "$tmp/boot-alias.eif"
 expect "init in the image ramdisk" fail "$tmp/image-init.eif"
+
+expect_env "image env with GOTRACEBACK=none" pass "$tmp/env-set.eif"
+expect_env "no /env in the image" fail "$tmp/clean.eif"
+expect_env "image env without GOTRACEBACK" fail "$tmp/env-missing.eif"
+expect_env "image env with GOTRACEBACK=all" fail "$tmp/env-other.eif"
+expect_env "image env with GOTRACEBACK twice" fail "$tmp/env-twice.eif"
 
 [ "$fails" -eq 0 ] || { echo "eif-check self-test: $fails case(s) failed" >&2; exit 1; }
 log "eif-check self-test: passed"
