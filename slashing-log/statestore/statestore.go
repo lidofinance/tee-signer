@@ -530,6 +530,20 @@ func (s *Store) undelete(keys []string) {
 	}
 }
 
+// Settle writes a commit with no change at the next version. Names are
+// created once, so a commit that another process sent at that version
+// and that lands only later finds the name taken: after Settle returns
+// nil, no such commit can change the copy. The error marks are those of
+// Apply.
+func (s *Store) Settle(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.commitLocked(ctx, map[string]op{}, false); err != nil {
+		return fmt.Errorf("state copy: %w", err)
+	}
+	return nil
+}
+
 // Refresh writes the whole state as a new segment when the oldest object
 // the newest commit needs is older than maxAge, so a locked store's
 // retention never ends on an object the state still needs.

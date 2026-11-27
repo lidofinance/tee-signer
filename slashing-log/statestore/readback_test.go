@@ -304,3 +304,52 @@ func TestMixedChangeLocalOnlyWriteFails(t *testing.T) {
 		t.Fatalf("the copy does not hold shares/aa: %q", v)
 	}
 }
+
+// A commit another process sent at the next version lands only after
+// Settle: the name is taken, and a start restores the state Settle
+// committed.
+func TestSettleBlocksALateCommit(t *testing.T) {
+	for _, empty := range []bool{true, false} {
+		t.Run(fmt.Sprintf("empty=%v", empty), func(t *testing.T) {
+			ml := newMemLog()
+			s, err := open(t, newLocal(t), ml, keysOf("image-a"), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !empty {
+				if err := s.Put("shares/aa", []byte("a")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The other process: the same copy, a commit it seals now and
+			// whose create arrives late.
+			late := &lostReplyLog{memLog: newMemLog()}
+			o, err := open(t, newLocal(t), ml, keysOf("image-a"), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.log = late
+			if err := o.Put("shares/cc", []byte("late")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Settle(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			for name, objs := range late.objs {
+				if !strings.Contains(name, "/c/") {
+					if err := ml.Create(context.Background(), name, objs[0]); !errors.Is(err, markstore.ErrExists) {
+						t.Fatalf("a late commit after Settle: %v", err)
+					}
+				} else if err := ml.Create(context.Background(), name, objs[0]); err != nil && !errors.Is(err, markstore.ErrExists) {
+					t.Fatal(err)
+				}
+			}
+			if _, ok := restoreFrom(t, ml)["shares/cc"]; ok {
+				t.Fatal("a start restored the late commit")
+			}
+			if err := s.Put("shares/dd", []byte("d")); err != nil {
+				t.Fatalf("a change after Settle: %v", err)
+			}
+		})
+	}
+}
