@@ -734,8 +734,12 @@ plus the wait its signatures allow; one whose `activate_at` lies before
 its arrival can still count up to that much early. StartConfig then
 switches to the values really in force. The log line `nts: clock started on the time
 values of ...` names the values the clock started on. If no quorum forms
-on those either, the start fails as before: without trusted time the
-runner could not check a config update anyway.
+on those either within the wait, and the coarse clock answers, the runner
+starts without its shares (`tee-signer/startclock.go`): it takes config
+updates on the coarse clock, so the approvers can send the update that
+undoes the values, signs and imports nothing, and exits once the clock has
+time again, so that its restart loads the shares. Without a coarse reading
+the start fails.
 
 The window before the switch. Time read before StartConfig switches comes
 from the starting values. The coarse check bounds it (at most about 31 s

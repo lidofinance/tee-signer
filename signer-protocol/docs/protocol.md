@@ -1389,6 +1389,20 @@ chain outside its dates gets `FORBIDDEN` and the connection closes, a valid
 one gets its role. A clock that fails in the middle of a handshake still
 fails that handshake; the client connects again.
 
+One exception lets approvers undo time values the NTS clock cannot meet
+(a `time_policy` bound below what its servers reach, say): the runner
+checks config updates on the coarse clock while the NTS clock has no
+quorum, so an admin client may then send `IDENTITY` and `CONFIG_UPDATE`,
+and nothing else. The runner checks its certificate on the coarse clock,
+which gives an interval that real time lies in (from `MaxAdvance` before
+the coarse reading to the last HTTPS-date round trip plus one second
+after it): every certificate of the chain must be valid over the whole
+interval, the chain must reach a client CA with the admin role, and no
+certificate of it may be revoked. Such a request does not give the
+connection its role: the next request is checked again. Without a coarse
+reading the request gets `FORBIDDEN`. Signatures, imports and keys wait
+for the NTS clock.
+
 A
 connection without TLS (a unix socket, or a dev runner without a client
 CA) is a local client: the admin row and SIGN. Release builds refuse a
