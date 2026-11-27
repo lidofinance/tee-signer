@@ -283,6 +283,14 @@ func TestApplyAllOrNothing(t *testing.T) {
 			} else if err == nil {
 				t.Fatalf("step %d (lost %v) failed and Apply reported nothing", k, lost)
 			}
+			// A failed chunk leaves the copy without the change; a failed
+			// commit object may have landed.
+			if err != nil && errors.Is(err, ErrUnknown) != last {
+				t.Fatalf("step %d (lost %v): ErrUnknown %v, want %v: %v", k, lost, errors.Is(err, ErrUnknown), last, err)
+			}
+			if err != nil && errors.Is(err, platform.ErrMaybeStored) != last {
+				t.Fatalf("step %d (lost %v): platform.ErrMaybeStored %v, want %v: %v", k, lost, !last, last, err)
+			}
 			if got := restoreFrom(t, ml); !maps.EqualFunc(got, want, bytes.Equal) {
 				t.Fatalf("step %d (lost %v): the copy holds %d entries, want %d (before %d, after %d)", k, lost, len(got), len(want), len(base), len(after))
 			}

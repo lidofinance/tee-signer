@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lidofinance/tee-signer/platform"
 	"github.com/lidofinance/tee-signer/slashing-log"
 )
 
@@ -116,5 +118,99 @@ func TestCommitLandedReplyAndReadBackLost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A commit's reply is lost and so is every read back: Apply fails with
+// ErrUnknown, whether the commit landed or not, and a start restores what
+// the copy holds.
+func TestCommitReplyAndEveryReadBackLost(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed=%v", landed), func(t *testing.T) {
+			ml := newMemLog()
+			var l markstore.Log = &lostReplyLog{memLog: ml}
+			lr := l.(*lostReplyLog)
+			if !landed {
+				l = &faultLog{Log: ml}
+			}
+			s, err := open(t, newLocal(t), l, keysOf("image-a"), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Put("shares/aa", []byte("a")); err != nil {
+				t.Fatal(err)
+			}
+			if landed {
+				lr.mu.Lock()
+				lr.armed, lr.lostReadsLeft = true, readBackTries
+				lr.mu.Unlock()
+			} else {
+				fl := l.(*faultLog)
+				fl.failAt = fl.creates + 1
+			}
+			err = s.Put("shares/bb", []byte("b"))
+			if !errors.Is(err, ErrUnknown) || !errors.Is(err, platform.ErrMaybeStored) || errors.Is(err, ErrCommitted) {
+				t.Fatalf("a commit whose outcome is unknown: %v", err)
+			}
+			fresh := newLocal(t)
+			if _, err := open(t, fresh, ml, keysOf("image-a"), Options{}); err != nil {
+				t.Fatal(err)
+			}
+			v, err := fresh.Get("shares/bb")
+			if landed && (err != nil || string(v) != "b") {
+				t.Errorf("restored shares/bb: %q %v", v, err)
+			}
+			if !landed && !errors.Is(err, platform.ErrNotFound) {
+				t.Errorf("restored shares/bb that never landed: %q %v", v, err)
+			}
+		})
+	}
+}
+
+// failingLocal is a local store whose writes fail while fail is set.
+type failingLocal struct {
+	*memLocal
+	fail bool
+}
+
+func (f *failingLocal) Put(k string, v []byte) error {
+	if f.fail {
+		return errors.New("injected: local write failed")
+	}
+	return f.memLocal.Put(k, v)
+}
+
+// The local write fails after the commit: Apply fails with ErrCommitted,
+// later changes fail without that mark (they are not in the copy), and a
+// start restores the committed change.
+func TestLocalWriteFailsAfterCommit(t *testing.T) {
+	ml := newMemLog()
+	local := &failingLocal{memLocal: newMemLocal()}
+	s, err := open(t, local, ml, keysOf("image-a"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("shares/aa", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	local.fail = true
+	err = s.Put("shares/bb", []byte("b"))
+	if !errors.Is(err, ErrCommitted) || !errors.Is(err, platform.ErrMaybeStored) || errors.Is(err, ErrUnknown) {
+		t.Fatalf("a commit the local store did not take: %v", err)
+	}
+	local.fail = false
+	err = s.Put("shares/cc", []byte("c"))
+	if err == nil || errors.Is(err, platform.ErrMaybeStored) {
+		t.Fatalf("a change after the broken one: %v", err)
+	}
+	fresh := newLocal(t)
+	if _, err := open(t, fresh, ml, keysOf("image-a"), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := fresh.Get("shares/bb"); err != nil || string(v) != "b" {
+		t.Errorf("restored shares/bb: %q %v", v, err)
+	}
+	if _, err := fresh.Get("shares/cc"); !errors.Is(err, platform.ErrNotFound) {
+		t.Errorf("restored shares/cc, which never committed: %v", err)
 	}
 }

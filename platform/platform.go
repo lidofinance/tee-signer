@@ -19,6 +19,14 @@ import (
 // ErrNotFound is returned by Store.Get for a missing key.
 var ErrNotFound = errors.New("platform: not found")
 
+// ErrMaybeStored marks a Store write error after which the value may be
+// stored all the same, now or at the next start: a store that keeps a
+// durable copy elsewhere committed the write there, or cannot tell whether
+// it did, and a restart restores what the copy holds. A read of the store
+// in this process does not show it. A caller that must know which value a
+// restart finds counts the write as possibly made.
+var ErrMaybeStored = errors.New("platform: the write failed but may be stored")
+
 // ErrNotAuthentic is returned by Keys.OpenKey when the blob was not made by
 // NewKey of this platform's key release with this aad: someone else made
 // it, it was changed, or it belongs to another purpose or signer. Any other

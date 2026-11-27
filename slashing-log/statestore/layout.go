@@ -305,7 +305,7 @@ func (s *Store) createCommit(ctx context.Context, plain []byte) (uint64, []byte,
 			return err
 		})
 		if gerr != nil {
-			return 0, nil, fmt.Errorf("statestore: version %d exists and cannot be read back: %w", v, gerr)
+			return 0, nil, marked{fmt.Errorf("statestore: version %d exists and cannot be read back: %w", v, gerr), ErrUnknown}
 		}
 		if len(found) == 0 {
 			// Never skip the name, however long the object is locked.
@@ -328,7 +328,8 @@ func (s *Store) createCommit(ctx context.Context, plain []byte) (uint64, []byte,
 		if err != nil {
 			s.lost = ErrLost
 			s.opt.Log.Error("state copy: another instance wrote this signer's copy; refusing further changes", "version", v)
-			return 0, nil, s.lost
+			// This commit may be among the objects found.
+			return 0, nil, marked{s.lost, ErrUnknown}
 		}
 	}
 	if errors.Is(err, markstore.ErrHidden) {
@@ -338,13 +339,15 @@ func (s *Store) createCommit(ctx context.Context, plain []byte) (uint64, []byte,
 		s.lost = ErrLost
 		s.opt.Log.Error("state copy: a delete marker or another version hides an object at the version this runner wrote; refusing further changes",
 			"version", v, "err", err)
-		return 0, nil, fmt.Errorf("%w: %v", ErrLost, err)
+		return 0, nil, marked{fmt.Errorf("%w: %v", ErrLost, err), ErrUnknown}
 	}
 	if err != nil && s.landed(ctx, name, obj) {
 		err = nil // the store took it and the reply was lost
 	}
 	if err != nil {
-		return 0, nil, fmt.Errorf("statestore: write version %d: %w", v, err)
+		// A refusal and a reply lost with its read backs look the same,
+		// and a write may land after the client gave up.
+		return 0, nil, marked{fmt.Errorf("statestore: write version %d: %w", v, err), ErrUnknown}
 	}
 	return v, obj, nil
 }

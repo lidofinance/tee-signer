@@ -102,6 +102,26 @@ const (
 // state from then on.
 var ErrLost = errors.New("statestore: another runner instance wrote this signer's state copy; this one changes nothing more")
 
+// A failed Put, Delete or Apply says what the copy holds. An error that
+// is neither of these two left the copy without the change.
+var (
+	// ErrCommitted: the change is in the copy, but the local store did
+	// not take it. The next start restores it.
+	ErrCommitted = fmt.Errorf("statestore: the copy holds the change (%w)", platform.ErrMaybeStored)
+	// ErrUnknown: the commit was sent and no answer says whether it is in
+	// the copy (a lost reply and failed read backs, or another object
+	// under its name). It may land later; the next start restores it if
+	// it did.
+	ErrUnknown = fmt.Errorf("statestore: the copy may hold the change (%w)", platform.ErrMaybeStored)
+)
+
+// marked is err that also matches mark (ErrCommitted or ErrUnknown) under
+// errors.Is, with err's text.
+type marked struct{ err, mark error }
+
+func (m marked) Error() string   { return m.err.Error() }
+func (m marked) Unwrap() []error { return []error{m.err, m.mark} }
+
 // Prefix is the object name prefix of a signer's copy:
 // state/<setup_hash hex>/<signer>/, so a new setup (one that keeps the
 // signer name included) never meets the objects of another, which it could not open and would refuse to start over. A zero
@@ -404,9 +424,10 @@ func (s *Store) Delete(key string) error {
 
 // Apply writes the durable keys of c as one commit and then to the local
 // store; the rest goes to the local store only. If the commit fails,
-// neither the copy nor the local store changes. If the local store fails
-// after the commit, the next start restores the change and this process
-// changes nothing more.
+// neither the copy nor the local store changes, unless the error is
+// ErrUnknown. If the local store fails after the commit (ErrCommitted),
+// the next start restores the change and this process changes nothing
+// more.
 func (s *Store) Apply(c *platform.Change) error {
 	ops := map[string]op{}
 	var other []platform.ChangeOp
@@ -482,7 +503,9 @@ func (s *Store) applyDurable(ops map[string]op) error {
 	if err := s.putLocal(put); err != nil {
 		s.broken = fmt.Errorf("statestore: the copy holds a change the local store did not take (%v); restart to restore it", err)
 		s.opt.Log.Error("state copy: local store failed after a commit; refusing further changes until a restart", "version", s.head, "err", err)
-		return s.broken
+		// Only this change is in the copy: later ones get s.broken
+		// without the mark.
+		return marked{s.broken, ErrCommitted}
 	}
 	return nil
 }
