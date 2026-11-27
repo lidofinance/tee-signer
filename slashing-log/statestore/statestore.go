@@ -105,8 +105,9 @@ var ErrLost = errors.New("statestore: another runner instance wrote this signer'
 // A failed Put, Delete or Apply says what the copy holds. An error that
 // is neither of these two left the copy without the change.
 var (
-	// ErrCommitted: the change is in the copy, but the local store did
-	// not take it. The next start restores it.
+	// ErrCommitted: the change's durable keys are in the copy, but the
+	// local store did not take all of the change. The next start
+	// restores the durable keys.
 	ErrCommitted = fmt.Errorf("statestore: the copy holds the change (%w)", platform.ErrMaybeStored)
 	// ErrUnknown: the commit was sent and no answer says whether it is in
 	// the copy (a lost reply and failed read backs, or another object
@@ -426,8 +427,8 @@ func (s *Store) Delete(key string) error {
 // store; the rest goes to the local store only. If the commit fails,
 // neither the copy nor the local store changes, unless the error is
 // ErrUnknown. If the local store fails after the commit (ErrCommitted),
-// the next start restores the change and this process changes nothing
-// more.
+// the next start restores the durable keys; after a failed durable key
+// this process changes nothing more.
 func (s *Store) Apply(c *platform.Change) error {
 	ops := map[string]op{}
 	var other []platform.ChangeOp
@@ -457,6 +458,10 @@ func (s *Store) Apply(c *platform.Change) error {
 			err = s.local.Put(o.Key, o.Value)
 		}
 		if err != nil {
+			if len(ops) > 0 {
+				// The copy and the local store hold the durable keys.
+				return marked{err, ErrCommitted}
+			}
 			return err
 		}
 	}

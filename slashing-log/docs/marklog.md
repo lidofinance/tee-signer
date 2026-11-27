@@ -504,6 +504,10 @@ stored), and, while a write is under way, the root of the set after it.
   and the set after, the import fails, the key does not load in that
   life, and the runner takes no share write until a restart. The next
   start loads the set the copy restored, with or without the record.
+  A single import over a stored record that did not load is not covered:
+  the set before leaves that record out, so if the write fails, the store
+  holds a set no root vouches for, the next start loads no key, and a
+  batch import of every listed share is the way back.
 - A batch import (IMPORT_SHARES_SEALED) writes one log record whose
   current root is the set before and whose pending root is the set after
   all its records, then the records, 16 at once. A batch adds keys only,
@@ -511,7 +515,9 @@ stored), and, while a write is under way, the root of the set after it.
   batch's tag (`batch`, random). If a write fails and the read back does
   not find it, the batch fails as a whole and the runner writes a log
   record at once that vouches for the set before only. If that record
-  fails too, the runner takes no share write until a restart.
+  fails too, the runner takes no share write until a restart. The batch
+  is then the cut batch (next bullet), also with a state copy that holds
+  some of its records: a start leaves them out by their tag.
 - A batch that did not complete (a write failed, or the runner stopped
   halfway) may leave some of its records in the store. A start whose
   stored records are not vouched for first leaves out the records of one

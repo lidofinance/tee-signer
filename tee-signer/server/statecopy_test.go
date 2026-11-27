@@ -210,3 +210,46 @@ func TestShareWriteStateCopyLostReplyNoReadBack(t *testing.T) {
 		})
 	}
 }
+
+// With a state copy, a batch import whose write the copy may hold
+// (platform.ErrMaybeStored): the batch fails and becomes the cut batch.
+// A restart loads A and B and none of the batch keys; the batch again
+// goes through and the next restart loads all five.
+func TestBatchStateCopyMaybeStored(t *testing.T) {
+	for _, name := range []string{"local write fails", "unknown, landed", "unknown, dropped"} {
+		t.Run(name, func(t *testing.T) {
+			e, cl, pka, pkb := newStateCopyEnv(t)
+			sks, pks := batchKeys(t, 3)
+			switch name {
+			case "local write fails":
+				e.failPuts(pks[0])
+			default:
+				cl.mu.Lock()
+				cl.armed, cl.drop, cl.reads = true, name == "unknown, dropped", 3
+				cl.mu.Unlock()
+			}
+			if _, err := e.importBatch(sks, pks); err == nil {
+				t.Fatal("a batch whose store write failed went through")
+			}
+			e.failPuts()
+			e.restart()
+			if e.loadErr != nil {
+				t.Fatalf("start after the failed batch: %v", e.loadErr)
+			}
+			e.wantLoaded("start after the failed batch", []backend.Pubkey{pka, pkb}, true)
+			e.wantLoaded("start after the failed batch", pks, false)
+			if _, err := e.importBatch(sks, pks); err != nil {
+				t.Fatalf("the batch again: %v", err)
+			}
+			e.restart()
+			all := append([]backend.Pubkey{pka, pkb}, pks...)
+			if n := len(e.signer.Keys()); n != len(all) || e.loadErr != nil {
+				t.Fatalf("start after the batch again: %d keys loaded, want %d, err %v", n, len(all), e.loadErr)
+			}
+			e.wantLoaded("start after the batch again", all, true)
+			if !e.recordOf(pkb).History {
+				t.Fatal("B lost its history")
+			}
+		})
+	}
+}

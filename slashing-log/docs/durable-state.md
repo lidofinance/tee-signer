@@ -132,7 +132,11 @@ time limit or the first read is lost too. Each read has 20 s, so a
 commit takes at most 60 s plus 60 s for the read back. If the create lands only later,
 or every read back fails, the next commit's create at that version finds
 it and the process stops changing state (`ErrLost`); a restart restores
-it.
+it. A commit that lands only after a restart read the copy (a store that
+holds the write back) is restored at the start after; for a share record
+the mark log may no longer vouch for that set, and that start loads no
+key. Only the host or the store can delay a write that long, and it
+costs availability, not safety.
 
 The local store follows the copy: `Apply` writes the local files after the
 commit. If they fail, the process refuses further changes until a restart,
