@@ -6,7 +6,9 @@
 
 prod: the GCP image config has the label tee.launch_policy.log_redirect=never
 and each Azure CCE policy sets allow_stdio_access to false. test: always and
-true. The GCP image checked is the manifest gcp.image of FINGERPRINTS, and
+true. Both variants: the GCP image config sets GOTRACEBACK=none in its Env,
+once, and each Azure policy has the env rule GOTRACEBACK=none and no other
+GOTRACEBACK rule. The GCP image checked is the manifest gcp.image of FINGERPRINTS, and
 each AZURE_POLICY (policy.rego) must hash to its azure.cce_policy, so the
 files checked are the ones measured. detect prints the variant the
 images are of, and fails when they are of neither. Only the standard library; no network.
@@ -50,7 +52,7 @@ def blob(tar, digest):
     return json.loads(data)
 
 
-def gcp_log_redirect(path, digest):
+def gcp_config(path, digest):
     with tarfile.open(path) as tar:
         try:
             index = json.load(tar.extractfile("index.json"))
@@ -59,21 +61,27 @@ def gcp_log_redirect(path, digest):
         if digest not in [m.get("digest") for m in index.get("manifests", [])]:
             die(f"{path} has no manifest {digest} (gcp.image)")
         config = blob(tar, blob(tar, digest)["config"]["digest"])
-    labels = (config.get("config") or {}).get("Labels") or {}
-    return labels.get("tee.launch_policy.log_redirect")
+    return config.get("config") or {}
 
 
 def observed(fingerprints, gcp_tar, policies):
     """The GCP log_redirect label and, per policy, the allow_stdio_access
     values found. Each policy must be the measured one."""
     v = read(fingerprints)
-    redirect = gcp_log_redirect(gcp_tar, v.get("gcp.image"))
+    config = gcp_config(gcp_tar, v.get("gcp.image"))
+    redirect = (config.get("Labels") or {}).get("tee.launch_policy.log_redirect")
+    tb = [e for e in config.get("Env") or [] if e.startswith("GOTRACEBACK=")]
+    if tb != ["GOTRACEBACK=none"]:
+        die(f"the GCP image sets GOTRACEBACK {tb or 'nowhere'}, want GOTRACEBACK=none once")
     stdio = []
     for p in policies:
         with open(p, "rb") as f:
             data = f.read()
         if hashlib.sha256(data).hexdigest() != v.get("azure.cce_policy"):
             die(f"{p} is not the measured CCE policy (azure.cce_policy)")
+        rules = {x.decode() for x in re.findall(rb'"pattern"\s*:\s*"(GOTRACEBACK[^"]*)"', data)}
+        if rules != {"GOTRACEBACK=none"}:
+            die(f"{p} has the env rule GOTRACEBACK {sorted(rules) or 'nowhere'}, want GOTRACEBACK=none only")
         stdio.append({x.decode() for x in re.findall(rb'"allow_stdio_access"\s*:\s*(true|false)', data)})
     return redirect, stdio
 
