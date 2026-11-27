@@ -43,7 +43,7 @@ func TestThresholdRecover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k, err := s.AddValidator(pk, sh.Secret, 7, nil)
+		k, err := s.AddValidator(pk, &sh.Secret, 7, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

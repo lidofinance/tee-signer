@@ -68,7 +68,7 @@ func (b *Backend) Health(context.Context) (*backend.Health, error) {
 }
 
 func (b *Backend) ImportShare(_ context.Context, req backend.ImportShareRequest) (backend.ValidatorKey, error) {
-	return b.signer.AddValidator(req.Pubkey, req.Secret, req.Index, req.Interchange)
+	return b.signer.AddValidator(req.Pubkey, &req.Secret, req.Index, req.Interchange)
 }
 
 func (b *Backend) Close() error {

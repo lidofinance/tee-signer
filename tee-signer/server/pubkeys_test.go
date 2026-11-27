@@ -48,7 +48,7 @@ func addKey(t *testing.T, s *core.Signer, index uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddValidator(pk, sk, index, nil); err != nil {
+	if _, err := s.AddValidator(pk, &sk, index, nil); err != nil {
 		t.Fatal(err)
 	}
 }

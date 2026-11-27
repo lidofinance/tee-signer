@@ -281,7 +281,7 @@ func (e *env) start() {
 		if _, err := (&Server{Signer: e.signer}).addValidator(e.pk, &sk, 7, nil, e.group); err != nil {
 			t.Fatal(err)
 		}
-	} else if _, err := e.signer.AddValidator(e.pk, e.sk, 7, nil); err != nil {
+	} else if _, err := e.signer.AddValidator(e.pk, &e.sk, 7, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.upd.Attach(e.signer)

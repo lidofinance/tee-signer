@@ -138,7 +138,7 @@ func (n *node) start(t testing.TB) error {
 		t.Fatal(err)
 	}
 	n.signer, n.hooks = s, h
-	_, err = s.AddValidator(n.pk, n.sk, 7, nil)
+	_, err = s.AddValidator(n.pk, &n.sk, 7, nil)
 	return err
 }
 
@@ -383,7 +383,7 @@ func TestPersistedMarksAndMissingRecord(t *testing.T) {
 	h.ExpectRecord(n.pk)
 	s, _ := core.NewSigner(n.cfg, 1, 0, h)
 	defer s.Close()
-	_, err := s.AddValidator(n.pk, n.sk, 7, nil)
+	_, err := s.AddValidator(n.pk, &n.sk, 7, nil)
 	if backend.StatusOf(err) != backend.StatusStorage || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("deleted record: %v", err)
 	}

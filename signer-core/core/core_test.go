@@ -61,7 +61,7 @@ func addAtGenesis(m *software.MemHooks, s *core.Signer, pk backend.Pubkey, sk [3
 	saved := m.Clock
 	m.Clock = func() (uint64, error) { return genesis, nil }
 	defer func() { m.Clock = saved }()
-	return s.AddValidator(pk, sk, index, interchange)
+	return s.AddValidator(pk, &sk, index, interchange)
 }
 
 func att(source, target uint64) *backend.AttestationData {

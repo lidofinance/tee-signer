@@ -252,7 +252,7 @@ func TestFloorStatusPersistedRecord(t *testing.T) {
 		}
 		t.Cleanup(c.Close)
 		h.UseClock(c.EpochAt)
-		if _, err := c.AddValidator(pk, sk, 5, nil); err != nil {
+		if _, err := c.AddValidator(pk, &sk, 5, nil); err != nil {
 			t.Fatal(err)
 		}
 		return &Server{Signer: c, Hooks: h, Log: quiet}

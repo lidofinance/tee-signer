@@ -47,7 +47,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 			t.Fatal(err)
 		}
 		t.Cleanup(s.Close)
-		if f.keys[i], err = s.AddValidator(pk, sh.Secret, 42, nil); err != nil {
+		if f.keys[i], err = s.AddValidator(pk, &sh.Secret, 42, nil); err != nil {
 			t.Fatal(err)
 		}
 		f.signers[i] = s

@@ -57,7 +57,7 @@ func (e *tgtEnv) proofBy(sk [32]byte, pk backend.Pubkey, sel backend.Message) ba
 		e.t.Fatal(err)
 	}
 	defer g.Close()
-	if _, err := g.AddValidator(pk, sk, 9, nil); err != nil {
+	if _, err := g.AddValidator(pk, &sk, 9, nil); err != nil {
 		e.t.Fatal(err)
 	}
 	d, _ := cfg.MessageDomain(sel)

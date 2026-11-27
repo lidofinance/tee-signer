@@ -88,7 +88,7 @@ func TestDVShareDevRunnerExit(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		if _, err := s.AddValidator(r.c.sharePub(t, 0, i), r.c.secrets[0][i], 100, nil); err != nil {
+		if _, err := s.AddValidator(r.c.sharePub(t, 0, i), &r.c.secrets[0][i], 100, nil); err != nil {
 			t.Fatal(err)
 		}
 		sig, err := s.Sign(cloud.SignRequest{Pubkey: r.c.sharePub(t, 0, i), Message: msg, Domain: domain})

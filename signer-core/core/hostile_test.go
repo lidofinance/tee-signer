@@ -146,7 +146,7 @@ func hostileSigner(t *testing.T, h *hostileHooks, device bool) *core.Signer {
 func hostileAdd(t *testing.T, s *core.Signer) (backend.Pubkey, error) {
 	t.Helper()
 	sk, pk := hostileKey(t)
-	_, err := s.AddValidator(pk, sk, 7, nil)
+	_, err := s.AddValidator(pk, &sk, 7, nil)
 	return pk, err
 }
 

@@ -23,7 +23,7 @@ const tracebackSecretEnv = "CORE_TRACEBACK_SECRET"
 
 // tracebackFuncs are the functions that take a secret, as a traceback
 // names them; the child process calls each of them.
-var tracebackFuncs = []string{"core.PubkeyOf", "software.SplitWithCommitments"}
+var tracebackFuncs = []string{"core.PubkeyOf", "core.(*Signer).AddValidator", "software.SplitWithCommitments"}
 
 // tracebackFrame matches a frame of one of tracebackFuncs, and captures
 // its name and the arguments the traceback prints.
@@ -92,6 +92,22 @@ func tracebackChild() {
 		sec := [32]byte(b)
 		for {
 			_, _ = core.PubkeyOf(&sec)
+		}
+	}()
+	go func() {
+		sec := [32]byte(b)
+		pk, err := core.PubkeyOf(&sec)
+		if err != nil {
+			os.Exit(6)
+		}
+		hooks := software.NewMemHooks()
+		hooks.Clock = clockAtEpoch(20)
+		s, err := core.NewSigner(software.DevConfig(genesis, 12, 32), 16, 16, hooks)
+		if err != nil {
+			os.Exit(7)
+		}
+		for {
+			_, _ = s.AddValidator(pk, &sec, 7, nil) // a duplicate after the first
 		}
 	}()
 	go func() {

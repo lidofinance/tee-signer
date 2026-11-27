@@ -253,7 +253,7 @@ func TestDVExitRefusals(t *testing.T) {
 			} else if v == 2 {
 				continue
 			}
-			k, err := s.AddValidator(pk, r.c.secrets[v][1], r.index[g], nil)
+			k, err := s.AddValidator(pk, &r.c.secrets[v][1], r.index[g], nil)
 			if err != nil {
 				t.Fatal(err)
 			}
