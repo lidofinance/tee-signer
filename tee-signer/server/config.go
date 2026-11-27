@@ -444,7 +444,14 @@ func (u *Updates) compute(st markstore.ConfigState, now, coarse uint64) view {
 			v.openAt = lp.EffectiveAt
 		}
 	}
-	if op := v.state.Open.Pending; op != nil && u.due(&v.state, setupwire.GroupOpen, op, now, coarse) {
+	// An open update still pending after the locked branch goes only ahead
+	// of a locked one that stays pending when it is due first: on the
+	// coarse clock a rotation due earlier waits for the NTS time, and the
+	// open update of the old set must wait for it, to be dropped then
+	// (section 8, step 4). On NTS time a locked update still pending here
+	// is due later than any open update that is due.
+	if op := v.state.Open.Pending; op != nil && (v.state.Locked.Pending == nil || op.EffectiveAt < v.state.Locked.Pending.EffectiveAt) &&
+		u.due(&v.state, setupwire.GroupOpen, op, now, coarse) {
 		v.openAt = op.EffectiveAt
 		activate(&v.state, setupwire.GroupOpen)
 		v.state.Carried = nil
