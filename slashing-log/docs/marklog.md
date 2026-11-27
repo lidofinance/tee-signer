@@ -445,10 +445,14 @@ stored), and, while a write is under way, the root of the set after it.
   With a state copy, a start that finds the current root while the
   record also has a pending one keeps both: the cut process may have a
   commit of the set after in flight, which can land late and be
-  restored at the start after. Its records carry the pending root on
-  until a share write first commits to the copy at that commit's
-  version, so the late commit finds the name taken. If that commit
-  fails, the write is refused and both roots stay.
+  restored at the start after. Right after the start loads, the runner
+  commits to the copy at the version of that commit (bounded by a time
+  limit), so the late commit finds the name taken; the next record then
+  carries the current root only. Until that commit succeeds, the cut
+  import stays unknown: the pending root stays vouched, across restarts
+  too, and the import may still show up at a later start. If the commit
+  fails, the next share write tries it again first and is refused if it
+  fails again.
 - Any other set means a replayed, hidden, changed or added record, such
   as the blob of an import whose store write failed, which the host kept
   and stored later. The runner cannot tell which record, so it loads no

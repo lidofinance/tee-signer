@@ -258,31 +258,64 @@ func TestBatchStateCopyMaybeStored(t *testing.T) {
 	}
 }
 
-// heldLog is a state copy's object store that, once armed, never answers
-// the next commit create: the process is cut with the request in flight.
-// land stores the held commit later, as a store that applies a request
-// late. When the test ends, the blocked goroutine exits without running
-// anything after the create, as a dead process does.
+// heldLog is the object store of a state copy that, once armed, never
+// answers a commit create (the skip+1-th after arming): the process is cut
+// with the request in flight. land stores the held commits later, as a
+// store that applies a request late; with landFirst set, the next commit
+// create lands them first. When the test ends, the blocked goroutine exits
+// without running anything after the create, as a dead process does.
 type heldLog struct {
 	*markstore.FileLog
-	mu      sync.Mutex
-	armed   bool
-	held    [][2][]byte
-	sent    chan struct{}
-	release chan struct{}
+	mu        sync.Mutex
+	armed     bool
+	skip      int
+	landFirst bool
+	held      [][2][]byte
+	sent      chan struct{}
+	release   chan struct{}
+	commits   int // commit creates that reached the store
+	// released: the test ended; a create from then on fails, as the
+	// process is dead.
+	released bool
+	once     sync.Once
 }
 
+// end releases the held create.
+func (l *heldLog) end() { l.once.Do(func() { close(l.release) }) }
+
 func (l *heldLog) Create(ctx context.Context, name string, data []byte) error {
+	commit := !strings.Contains(name, "/c/")
 	l.mu.Lock()
-	if l.armed && !strings.Contains(name, "/c/") {
-		l.armed = false
-		l.held = append(l.held, [2][]byte{[]byte(name), append([]byte(nil), data...)})
+	if l.released {
 		l.mu.Unlock()
-		close(l.sent)
-		<-l.release
-		runtime.Goexit()
+		return errors.New("test: the process is dead")
+	}
+	if l.armed && commit {
+		if l.skip > 0 {
+			l.skip--
+		} else {
+			l.armed = false
+			l.held = append(l.held, [2][]byte{[]byte(name), append([]byte(nil), data...)})
+			l.mu.Unlock()
+			close(l.sent)
+			<-l.release
+			l.mu.Lock()
+			l.released = true
+			l.mu.Unlock()
+			runtime.Goexit()
+		}
+	}
+	first := commit && l.landFirst && len(l.held) > 0
+	if first {
+		l.landFirst = false
+	}
+	if commit {
+		l.commits++
 	}
 	l.mu.Unlock()
+	if first {
+		l.land()
+	}
 	return l.FileLog.Create(ctx, name, data)
 }
 
@@ -299,78 +332,220 @@ func (l *heldLog) land() []error {
 	return out
 }
 
+func (l *heldLog) commitCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.commits
+}
+
+// newHeldEnv is a runner with a state copy in a heldLog and two imported
+// keys, A without history and B with it.
+func newHeldEnv(t *testing.T) (e *tgtEnv, cl *heldLog, pka, pkb backend.Pubkey) {
+	t.Helper()
+	e = newVariantEnv(t, "dev", nil)
+	e.looseLoad = true
+	fl, err := markstore.NewFileLog(filepath.Join(e.dir, "copy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl = &heldLog{FileLog: fl, sent: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(cl.end)
+	e.copyLog = cl
+	e.restart()
+	pka, pkb, _ = historyPair(t, e)
+	return e, cl, pka, pkb
+}
+
+// cutWith arms cl (after skip commits), sends payload of type typ in the
+// background and waits until its commit is held: the process is then cut.
+func (e *tgtEnv) cutWith(cl *heldLog, skip int, typ wire.MsgType, payload []byte) {
+	e.t.Helper()
+	cl.mu.Lock()
+	cl.armed, cl.skip = true, skip
+	cl.mu.Unlock()
+	srv, done := e.srv, make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.dispatch(ctx, wire.Frame{Type: typ, Payload: payload}) //nolint:errcheck
+	}()
+	// The dead process ends before the test removes its files.
+	e.t.Cleanup(func() {
+		cl.end()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	select {
+	case <-cl.sent:
+	case <-time.After(30 * time.Second):
+		e.t.Fatal("the commit never reached the store")
+	}
+}
+
 // With a state copy, the process is cut while the commit of a single
-// import (C) is in flight. The next start restores the copy without C and
-// loads A and B; then the commit lands. Whatever that life writes to the
-// mark log, the start after loads the set the copy then holds. A share
-// write in that life first commits at the version of the held commit,
-// so a commit that lands later finds the name taken.
+// import (C) is in flight. The next start restores the copy without C,
+// loads A and B, and commits to the copy at once (Settle) to close the
+// name the held commit would take.
+//
+// If the held commit lands before that (landFirst), the settle fails and
+// the log keeps vouching for the set with C, whatever that life writes to
+// the log: the start after loads A, B and C. A share write in that life
+// is refused (single import and batch alike).
+//
+// If the start settles first, the held commit finds the name taken and
+// never lands, and that life drops the pending root. Those cases are
+// controls: they pass without the settle at the start too.
 func TestShareWriteStateCopyCutInFlight(t *testing.T) {
-	for _, then := range []string{"nothing", "vote", "import", "import before landing"} {
-		t.Run(then, func(t *testing.T) {
-			e := newVariantEnv(t, "dev", nil)
-			e.looseLoad = true
-			fl, err := markstore.NewFileLog(filepath.Join(e.dir, "copy"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cl := &heldLog{FileLog: fl, sent: make(chan struct{}), release: make(chan struct{})}
-			t.Cleanup(func() { close(cl.release) })
-			e.copyLog = cl
-			e.restart()
-			pka, pkb, _ := historyPair(t, e)
+	for _, then := range []string{"vote", "import", "batch", "nothing"} {
+		t.Run("landed before the settle/"+then, func(t *testing.T) {
+			e, cl, pka, pkb := newHeldEnv(t)
 			skc, pkc := newKey(t)
+			e.cutWith(cl, 0, wireadmin.TypeImportSealed, e.sealedImportPayload(pkc, skc, 7, nil))
 			cl.mu.Lock()
-			cl.armed = true
+			cl.landFirst = true
 			cl.mu.Unlock()
-			srv, p := e.srv, e.sealedImportPayload(pkc, skc, 7, nil)
-			go srv.dispatch(ctx, wire.Frame{Type: wireadmin.TypeImportSealed, Payload: p}) //nolint:errcheck
-			select {
-			case <-cl.sent:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the commit of C never reached the store")
-			}
 			e.restart()
 			if n := len(e.signer.Keys()); n != 2 || e.loadErr != nil {
 				t.Fatalf("start after the cut: %d keys loaded, want 2, err %v", n, e.loadErr)
 			}
-			want := []backend.Pubkey{pka, pkb, pkc}
-			land := func() {
-				for _, err := range cl.land() {
-					if then == "import before landing" && !errors.Is(err, markstore.ErrExists) {
-						t.Fatalf("the held commit landed after a commit at its version: %v", err)
-					}
-					if then != "import before landing" && err != nil {
-						t.Fatalf("land: %v", err)
-					}
-				}
-			}
 			skd, pkd := newKey(t)
 			switch then {
-			case "nothing":
-				land()
 			case "vote":
-				land()
 				e.clock.add(4 * testEpoch)
 				en := e.signer.EpochAt(e.now())
 				if err := e.signMsg(pka, vote(en-1, en)); err != nil {
 					t.Fatal(err)
 				}
 			case "import":
-				land()
-				// The commit at the held version finds C's: the copy
-				// changes nothing more, the import fails.
 				if err := e.importSealed(pkd, skd, 8, nil); err == nil {
 					t.Fatal("an import over a landed commit went through")
 				}
-			case "import before landing":
-				if err := e.importSealed(pkd, skd, 8, nil); err != nil {
-					t.Fatalf("an import before the held commit lands: %v", err)
+			case "batch":
+				if _, err := e.importBatch([][32]byte{skd}, []backend.Pubkey{pkd}); err == nil {
+					t.Fatal("a batch over a landed commit went through")
 				}
-				land()
-				want = []backend.Pubkey{pka, pkb, pkd}
+			}
+			wantKeysAfterRestart(t, e, pkb, pka, pkb, pkc)
+		})
+	}
+	for _, then := range []string{"vote", "import"} {
+		t.Run("settled first/"+then, func(t *testing.T) {
+			e, cl, pka, pkb := newHeldEnv(t)
+			skc, pkc := newKey(t)
+			e.cutWith(cl, 0, wireadmin.TypeImportSealed, e.sealedImportPayload(pkc, skc, 7, nil))
+			e.restart()
+			if n := len(e.signer.Keys()); n != 2 || e.loadErr != nil {
+				t.Fatalf("start after the cut: %d keys loaded, want 2, err %v", n, e.loadErr)
+			}
+			want := []backend.Pubkey{pka, pkb}
+			switch then {
+			case "vote":
+				e.clock.add(4 * testEpoch)
+				en := e.signer.EpochAt(e.now())
+				if err := e.signMsg(pka, vote(en-1, en)); err != nil {
+					t.Fatal(err)
+				}
+			case "import":
+				skd, pkd := newKey(t)
+				if err := e.importSealed(pkd, skd, 8, nil); err != nil {
+					t.Fatalf("an import after the settle: %v", err)
+				}
+				want = append(want, pkd)
+			}
+			for _, err := range cl.land() {
+				if !errors.Is(err, markstore.ErrExists) {
+					t.Fatalf("the held commit landed after the settle: %v", err)
+				}
 			}
 			wantKeysAfterRestart(t, e, pkb, want...)
 		})
 	}
+}
+
+// The start settles at once: the record it writes next leaves the
+// pending root out, so a cut import does not stay vouched until some
+// later share write.
+func TestShareSetCarriedEndsAtStart(t *testing.T) {
+	e, cl, _, _ := newHeldEnv(t)
+	skc, pkc := newKey(t)
+	e.cutWith(cl, 0, wireadmin.TypeImportSealed, e.sealedImportPayload(pkc, skc, 7, nil))
+	e.restart()
+	if set, _ := e.hooks.ShareSet(); set == nil || set.Pending != nil {
+		t.Fatalf("after a settle at the start the share set still has a pending root: %+v", set)
+	}
+}
+
+// wantNoCarry checks that the start kept no pending root and wrote no
+// commit to the copy (cl nil: no copy).
+func (e *tgtEnv) wantNoCarry(cl *heldLog, commits int) {
+	e.t.Helper()
+	if set, _ := e.hooks.ShareSet(); set != nil && set.Pending != nil {
+		e.t.Fatalf("the start keeps a pending root: %+v", set)
+	}
+	if cl != nil && cl.commitCount() != commits {
+		e.t.Fatalf("the start wrote %d commits to the copy", cl.commitCount()-commits)
+	}
+}
+
+// The start keeps a pending root only on a store with a state copy, with
+// no cut batch, and with the stored set at the current root.
+func TestShareSetCarryConditions(t *testing.T) {
+	t.Run("no copy", func(t *testing.T) {
+		e := newVariantEnv(t, "dev", nil)
+		e.looseLoad = true
+		e.restart()
+		historyPair(t, e)
+		skc, pkc := newKey(t)
+		sent, release := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		e.store.mu.Lock()
+		e.store.failPut = func(k string) bool {
+			if k == shareKey(pkc) {
+				close(sent)
+				<-release
+				runtime.Goexit()
+			}
+			return false
+		}
+		e.store.mu.Unlock()
+		srv := e.srv
+		go srv.dispatch(ctx, wire.Frame{Type: wireadmin.TypeImportSealed, Payload: e.sealedImportPayload(pkc, skc, 7, nil)}) //nolint:errcheck
+		<-sent
+		e.store.mu.Lock()
+		e.store.failPut = nil
+		e.store.mu.Unlock()
+		if rs := e.records(); rs[len(rs)-1].Shares.Pending == nil {
+			t.Fatal("the newest log record has no pending root")
+		}
+		e.restart()
+		e.wantNoCarry(nil, 0)
+	})
+	t.Run("cut batch", func(t *testing.T) {
+		e, cl, _, _ := newHeldEnv(t)
+		sks, pks := batchKeys(t, 3)
+		e.cutWith(cl, 1, wireadmin.TypeImportBatch, e.batchPayload(sks, pks, nil))
+		n := cl.commitCount()
+		e.restart()
+		if e.srv.cut == nil {
+			t.Fatal("no cut batch at the start")
+		}
+		e.wantNoCarry(cl, n)
+	})
+	t.Run("stored set at the pending root", func(t *testing.T) {
+		e, cl, _, _ := newHeldEnv(t)
+		skc, pkc := newKey(t)
+		e.cutWith(cl, 0, wireadmin.TypeImportSealed, e.sealedImportPayload(pkc, skc, 7, nil))
+		for _, err := range cl.land() {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		n := cl.commitCount()
+		e.restart()
+		if _, err := e.signer.State(pkc); err != nil {
+			t.Fatal("C did not load from the landed commit")
+		}
+		e.wantNoCarry(cl, n)
+	})
 }

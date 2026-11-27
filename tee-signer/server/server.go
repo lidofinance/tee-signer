@@ -577,6 +577,7 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 		s.shareSetMu.Lock()
 		s.shareHash, s.cut = hashes, cut
 		s.shareSetMu.Unlock()
+		s.settleAtStart()
 	}
 	loaded := 0
 	for _, pk := range pks {
@@ -729,6 +730,27 @@ func (s *Server) settleCopy() error {
 	}
 	s.carried = false
 	return nil
+}
+
+// settleAtStart ends a carried pending root at the start instead of at
+// the first share write, which may come much later: one Settle, bounded
+// as in settleCopy. On success the next log record leaves the pending
+// root out. On failure the root stays carried and the next share write
+// tries again.
+func (s *Server) settleAtStart() {
+	s.shareSetMu.Lock()
+	defer s.shareSetMu.Unlock()
+	if !s.carried {
+		return
+	}
+	if _, ok := s.Platform.Store.(copySettler); !ok {
+		return
+	}
+	if err := s.settleCopy(); err != nil {
+		s.Log.Warn("share set: the state copy commit that ends the carried pending root failed; the root stays vouched", "err", err)
+		return
+	}
+	s.Hooks.SetShareSet(&markstore.ShareSet{Current: markstore.ShareSetRoot(s.shareHash)})
 }
 
 // landed reports whether pk's stored record has hash h, reading it up to
