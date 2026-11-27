@@ -167,6 +167,11 @@ type Updates struct {
 	// when a later reading is behind (SG-ACTIVATE-02). A coarse reading
 	// does not move it (reconcileLocked).
 	lastNow uint64
+	// lastCoarse is the latest earliest end of a coarse window a view was
+	// computed at. It counts only for the updates the coarse clock may put
+	// in force (due), so a later round with an earlier answer does not take
+	// one of them out of force again.
+	lastCoarse uint64
 	// coreLocked and coreOpen name the updates whose values the core holds.
 	coreLocked, coreOpen updateRef
 	// stuck: the core refused values of the log; nothing is signed until a
@@ -550,7 +555,8 @@ func nextDue(st markstore.ConfigState) uint64 {
 func (u *Updates) reconcileLocked(t clockTime) {
 	var coarse uint64
 	if t.coarse {
-		coarse = max(t.at, u.lastNow)
+		u.lastCoarse = max(t.at, u.lastCoarse)
+		coarse = max(u.lastCoarse, u.lastNow)
 	} else {
 		u.lastNow = max(t.at, u.lastNow)
 	}
