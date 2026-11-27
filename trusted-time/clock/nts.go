@@ -946,7 +946,9 @@ func (n *NTS) CoarseNow() (time.Time, error) {
 // (Anchored.Window), also while Now fails. The runner checks client
 // certificate dates against both ends while it has no NTS time, for the
 // messages a corrective config update needs (tee-signer/server,
-// stillValid). It fails when Coarse cannot bound its error.
+// stillValid). It fails when Coarse cannot bound its error, or its last
+// reading does not qualify (every source answered and agreed, and one of
+// them is independent of the cloud).
 func (n *NTS) CoarseWindow() (earliest, latest time.Time, err error) {
 	w, ok := n.Coarse.(interface {
 		Window() (time.Time, time.Time, error)

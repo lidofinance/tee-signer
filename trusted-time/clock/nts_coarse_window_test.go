@@ -3,7 +3,6 @@
 package clock
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -11,17 +10,16 @@ import (
 // CoarseWindow is the coarse clock's Window, also while the NTS clock has
 // no quorum; a coarse clock without an error bound, or none, gives none.
 func TestNTSCoarseWindow(t *testing.T) {
-	lc := &localClock{t: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
-	a := &Anchored{Src: &fakeSource{name: "f", t: base}, Interval: DefaultInterval, TrustedSrc: true, Local: lc.now}
-	if err := a.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	lc := newLocal()
+	a := windowClock(t, lc, nil,
+		&roundSource{fakeSource: fakeSource{name: "a", t: base}, independent: true},
+		&roundSource{fakeSource: fakeSource{name: "b", t: base}})
 	n := &NTS{Coarse: a}
 	early, late, err := n.CoarseWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !early.Equal(base.Add(-75*time.Second)) || !late.Equal(base.Add(DateResolution)) {
+	if !early.Equal(base) || !late.Equal(base.Add(DateResolution)) {
 		t.Fatalf("window [%v, %v] around %v", early, late, base)
 	}
 	if _, err := n.Now(); err == nil {
