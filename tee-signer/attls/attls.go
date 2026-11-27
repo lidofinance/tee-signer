@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -341,9 +342,10 @@ func WithRevoked(r *Revoked) Option {
 
 // Revoked is the set of client certificates the runner refuses (the
 // setup's revoked_client_certs). An entry is the SHA-256 of the DER of a
-// leaf, intermediate or CA certificate, which revokes that certificate, or
-// the SHA-256 of a DER SubjectPublicKeyInfo, which revokes every
-// certificate of that key. A config update can change it while the
+// leaf, intermediate or CA certificate, which revokes that certificate in
+// every DER crypto/x509 takes for it (EncodingHashes), or the SHA-256 of a
+// DER SubjectPublicKeyInfo, which revokes every certificate of that key.
+// A config update can change it while the
 // runner runs, so Update and Check may run at the same time. A nil or zero
 // Revoked refuses nothing.
 type Revoked struct {
@@ -424,22 +426,25 @@ func (r *Revoked) CheckHashes(hs []CertHash) error {
 		return nil
 	}
 	for _, h := range hs {
-		switch {
-		case s.m[h.Cert]:
-			return fmt.Errorf("attls: certificate %q (sha256 %x) is revoked (revoked_client_certs)", h.Name, h.Cert[:8])
-		case s.m[h.Key]:
+		for _, c := range h.Certs {
+			if s.m[c] {
+				return fmt.Errorf("attls: certificate %q (sha256 %x) is revoked (revoked_client_certs)", h.Name, c[:8])
+			}
+		}
+		if s.m[h.Key] {
 			return fmt.Errorf("attls: the key of certificate %q (public key sha256 %x) is revoked (revoked_client_certs)", h.Name, h.Key[:8])
 		}
 	}
 	return nil
 }
 
-// CertHash names one certificate for the revocation check: Cert is the
-// SHA-256 of its DER, Key that of its DER SubjectPublicKeyInfo, Name its
-// common name for errors.
+// CertHash names one certificate for the revocation check: Certs are the
+// SHA-256 of each DER crypto/x509 takes for it (EncodingHashes), Key that
+// of its DER SubjectPublicKeyInfo, Name its common name for errors.
 type CertHash struct {
-	Cert, Key [32]byte
-	Name      string
+	Certs [][32]byte
+	Key   [32]byte
+	Name  string
 }
 
 // CertHashes are the hashes of every certificate of chains, each
@@ -455,10 +460,87 @@ func CertHashes(chains [][]*x509.Certificate) []CertHash {
 				continue
 			}
 			seen[h] = true
-			out = append(out, CertHash{Cert: h, Key: sha256.Sum256(c.RawSubjectPublicKeyInfo), Name: c.Subject.CommonName})
+			out = append(out, CertHash{Certs: EncodingHashes(c), Key: sha256.Sum256(c.RawSubjectPublicKeyInfo), Name: c.Subject.CommonName})
 		}
 	}
 	return out
+}
+
+// EncodingHashes are the SHA-256 of c.Raw and of each DER that crypto/x509
+// takes as the same certificate, signed by the same issuer, written in its
+// shortest form. A revocation lists the hash of the DER the issuer wrote;
+// the holder of the certificate can write another DER of it without any
+// key, and crypto/x509 (Go 1.26) takes these:
+//
+//   - bytes after the signature inside the outer SEQUENCE, which the
+//     parser does not read;
+//   - the signature BIT STRING with 1 to 7 unused bits and its contents
+//     shifted left, which the parser shifts back (BitString.RightAlign);
+//   - an ECDSA signature (r, s) as (r, n-s), n the order of the issuer's
+//     curve, which verifies too.
+//
+// The rest of the DER is fixed: the issuer signs RawTBSCertificate as it
+// is, the outer AlgorithmIdentifier must equal the one inside it byte for
+// byte, lengths must be minimal, and the RSA, Ed25519 and ECDSA verifiers
+// take one signature value each (ECDSA: one per sign of s), in strict DER.
+// So the shortest form is SEQUENCE { RawTBSCertificate, that
+// AlgorithmIdentifier, BIT STRING with no unused bits of c.Signature },
+// and for ECDSA also that form with n-s for each curve crypto/x509 parses.
+// A revocation listed by the hash of any of these forms holds against all
+// of them. TestRevokedCertificateEveryEncoding checks each form and the
+// ones crypto/x509 refuses.
+func EncodingHashes(c *x509.Certificate) [][32]byte {
+	out := [][32]byte{sha256.Sum256(c.Raw)}
+	add := func(sig []byte) {
+		if der, ok := shortestDER(c, sig); ok {
+			if h := sha256.Sum256(der); !slices.Contains(out, h) {
+				out = append(out, h)
+			}
+		}
+	}
+	add(c.Signature)
+	switch c.SignatureAlgorithm {
+	case x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		var sig struct{ R, S *big.Int }
+		if rest, err := asn1.Unmarshal(c.Signature, &sig); err != nil || len(rest) > 0 || sig.S.Sign() <= 0 {
+			break
+		}
+		// The issuer's curve is not known here (a chain of a handshake
+		// without trusted time is the list the client sent), so every
+		// curve crypto/x509 parses. A form of another curve fails to
+		// verify and matches no entry.
+		for _, curve := range []elliptic.Curve{elliptic.P224(), elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+			n := curve.Params().N
+			if sig.S.Cmp(n) >= 0 {
+				continue
+			}
+			neg := sig
+			neg.S = new(big.Int).Sub(n, sig.S)
+			if b, err := asn1.Marshal(neg); err == nil {
+				add(b)
+			}
+		}
+	}
+	return out
+}
+
+// shortestDER is c with the signature sig in its shortest DER: SEQUENCE {
+// RawTBSCertificate, the outer AlgorithmIdentifier of c.Raw, BIT STRING
+// with no unused bits of sig }.
+func shortestDER(c *x509.Certificate, sig []byte) ([]byte, bool) {
+	var outer asn1.RawValue
+	if _, err := asn1.Unmarshal(c.Raw, &outer); err != nil || !bytes.HasPrefix(outer.Bytes, c.RawTBSCertificate) {
+		return nil, false
+	}
+	var alg asn1.RawValue
+	if _, err := asn1.Unmarshal(outer.Bytes[len(c.RawTBSCertificate):], &alg); err != nil {
+		return nil, false
+	}
+	der, err := asn1.Marshal(struct {
+		TBS, Alg asn1.RawValue
+		Sig      asn1.BitString
+	}{asn1.RawValue{FullBytes: c.RawTBSCertificate}, asn1.RawValue{FullBytes: alg.FullBytes}, asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}})
+	return der, err == nil
 }
 
 // WithChain names the chain the runner signs for in its TLS certificate:

@@ -1315,6 +1315,20 @@ two hashes:
 - the SHA-256 of a DER SubjectPublicKeyInfo, which revokes every
   certificate of that key.
 
+A certificate hash is the SHA-256 of the certificate as issued, the
+fingerprint `openssl x509 -fingerprint -sha256` prints. Go's crypto/x509
+takes more than one DER of the same certificate with the issuer's
+signature valid, and the holder can write them without any key: bytes
+after the signature inside the outer SEQUENCE, the signature BIT STRING
+with unused bits, and an ECDSA signature (r, s) as (r, n-s). So the
+runner matches an entry against the hash of the DER the client sent and
+against the hashes of the shortest DER of the same certificate:
+SEQUENCE { the TBSCertificate as signed, its signature
+AlgorithmIdentifier, the signature in a BIT STRING with no unused bits },
+and for ECDSA that DER with s and with n-s. An entry of either ECDSA form
+revokes the certificate in every DER. The rest of a certificate DER has
+one form that crypto/x509 takes (tee-signer/attls `EncodingHashes`).
+
 An entry may name a leaf, an intermediate or a CA, and a revoked CA
 refuses every certificate below it. A certificate hash is per
 certificate: a second certificate for the same key, such as a reissued
