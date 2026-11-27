@@ -76,8 +76,11 @@ body  = version:u8  type:u8  id:u32  payload
   batch may come in parts, each its own IMPORT_SHARES_SEALED under its
   own order: a part that holds a listed name but not all of them is
   checked, held in memory and answered with its keys, which load only
-  when the parts hold every listed name (`marklog.md`, "Share set"). A
-  batch that holds no listed name is refused. A store that lists
+  when the parts hold every listed name (`marklog.md`, "Share set").
+  While it holds parts, HEALTH `load_failed` ends in "(exit: N of M
+  listed held)"; signer-admin reads that after each batch to tell a
+  held part from a stored one. A batch that holds no listed name is
+  refused. A store that lists
   share records but gives none the runner can read, under a vouched set
   that is not empty or under a log with no share set yet, reports the
   same and refuses imports the same way, but that batch: put the records
