@@ -339,9 +339,10 @@ type Anchored struct {
 	Local func() time.Time
 
 	mu      sync.Mutex
-	reading time.Time // the last trusted reading
-	fetched time.Time // local time when it arrived
-	highest time.Time // the highest value Now has returned
+	reading time.Time     // the last trusted reading
+	fetched time.Time     // local time when it arrived
+	rtt     time.Duration // local time from the request of that reading to its answer
+	highest time.Time     // the highest value Now has returned
 	lastErr error
 }
 
@@ -382,6 +383,7 @@ func (a *Anchored) MaxAdvanceOrDefault() time.Duration {
 
 // Refresh takes one reading.
 func (a *Anchored) Refresh(ctx context.Context) error {
+	sent := a.localNow()
 	t, err := a.Src.Fetch(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -391,6 +393,7 @@ func (a *Anchored) Refresh(ctx context.Context) error {
 	}
 	a.reading = t
 	a.fetched = a.localNow()
+	a.rtt = max(a.fetched.Sub(sent), 0)
 	a.lastErr = nil
 	return nil
 }
@@ -414,6 +417,40 @@ func (a *Anchored) Run(ctx context.Context) {
 func (a *Anchored) Now() (time.Time, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.nowLocked()
+}
+
+// DateResolution is how far an HTTP Date may lie before the moment the
+// server made it: the header names whole seconds.
+const DateResolution = time.Second
+
+// Window returns the interval real time lies in when Now reads the time
+// in the middle (not returned). The reading was made between the request
+// and the answer, and HTTP Date truncates it to the second, so Now is
+// behind real time by at most the last fetch's round trip plus
+// DateResolution. It is never ahead on a local clock the host cannot set;
+// where the host sets it, Now runs at most MaxAdvance ahead of the
+// reading. So the interval is [Now - MaxAdvance, Now + round trip +
+// DateResolution]. A host that slows the local clock keeps Now further
+// behind, without a limit, as for every clock aged on that counter
+// (docs/nts.md, "Plain NTP"). A caller that must hold for all of real
+// time checks both ends. It fails where Now fails, and for a source the
+// host can set (TrustedSrc false).
+func (a *Anchored) Window() (earliest, latest time.Time, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.TrustedSrc {
+		return time.Time{}, time.Time{}, fmt.Errorf("clock: %s is not a trusted source", a.Src.Name())
+	}
+	t, err := a.nowLocked()
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return t.Add(-a.MaxAdvanceOrDefault()), t.Add(a.rtt + DateResolution), nil
+}
+
+// nowLocked is Now with mu held.
+func (a *Anchored) nowLocked() (time.Time, error) {
 	if a.reading.IsZero() {
 		return time.Time{}, fmt.Errorf("clock: no reading yet: %v", a.lastErr)
 	}
