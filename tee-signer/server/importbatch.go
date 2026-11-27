@@ -138,6 +138,20 @@ func (s *Server) importBatch(p []byte) ([]byte, error) {
 			return nil, backend.Refused(backend.StatusOf(err), "share %d, validator %s: %s", i, pks[i].String()[:18], detail)
 		}
 	}
+	// A latch exit in parts (exitparts.go): the part is held, or the
+	// parts held so far complete it and the union is stored here.
+	x, err := s.exitPart(reqs, pks, groups, secrets)
+	if err != nil {
+		return nil, err
+	}
+	if x != nil {
+		if x.held {
+			return x.answer, nil
+		}
+		defer clear(x.secrets)
+		defer func() { x.done(stored) }()
+		reqs, pks, groups, secrets = x.reqs, x.pks, x.groups, x.secrets
+	}
 	floor, floorOn, err := s.Hooks.ImportFloor()
 	if err != nil {
 		return nil, backend.Refused(backend.StatusPlatform, "%v", err)

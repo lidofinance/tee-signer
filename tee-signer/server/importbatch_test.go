@@ -285,9 +285,15 @@ func TestBatchWriteFails(t *testing.T) {
 			e.restart()
 			e.wantBefore("start "+strconv.Itoa(i), pka, pkb, floor, puts, pks)
 		}
-		// A batch without every key of the failed one is refused.
-		if _, err := e.importBatch(sks[:2], pks[:2]); err == nil {
-			t.Fatal("a batch without every key of the failed batch was taken")
+		// A batch without every key of the failed one is held as a part
+		// of the exit (exitparts.go): it writes nothing and loads no key.
+		n, p0 := len(e.records()), e.store.putsOf(shareKey(pks[0]))
+		if _, err := e.importBatch(sks[:2], pks[:2]); err != nil {
+			t.Fatalf("a part of the failed batch: %v", err)
+		}
+		e.wantLoaded("after a part", pks, false)
+		if len(e.records()) != n || e.store.putsOf(shareKey(pks[0])) != p0 {
+			t.Fatal("a held part wrote")
 		}
 		// The same batch again lands all.
 		if _, err := e.importBatch(sks, pks); err != nil {
