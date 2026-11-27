@@ -494,7 +494,16 @@ stored), and, while a write is under way, the root of the set after it.
   vouched for. If that record fails too, the runner takes no share write
   until a restart. With a state copy (`-state-store`) the copy reads its
   commit back itself (`durable-state.md`, "All or nothing"), and a write
-  whose commit it finds there succeeds.
+  whose commit it finds there succeeds. A single import's write that the
+  copy may hold although it failed is the exception: the commit landed
+  and the local write failed, or the commit's outcome is unknown (its
+  reply and every read back failed, or the store may apply it after the
+  client gave up). The next start restores whatever the copy holds, and
+  a read of the local store cannot tell. So the runner writes no record
+  that drops the set after: the log keeps vouching for the set before
+  and the set after, the import fails, the key does not load in that
+  life, and the runner takes no share write until a restart. The next
+  start loads the set the copy restored, with or without the record.
 - A batch import (IMPORT_SHARES_SEALED) writes one log record whose
   current root is the set before and whose pending root is the set after
   all its records, then the records, 16 at once. A batch adds keys only,

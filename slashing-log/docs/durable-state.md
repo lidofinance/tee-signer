@@ -138,6 +138,14 @@ The local store follows the copy: `Apply` writes the local files after the
 commit. If they fail, the process refuses further changes until a restart,
 which writes them from the copy.
 
+So a failed `Apply` does not always mean the change is absent. Its error
+says which case it is: `ErrCommitted` (the copy holds the change, the
+local store does not), `ErrUnknown` (the commit was sent and no answer
+says whether it is there; it may also land later), or neither (the copy
+does not hold it). Both marks match `platform.ErrMaybeStored`. A caller
+that vouches for what a restart finds, as the share set does
+(`marklog.md`, "Share set"), counts such a write as possibly made.
+
 ### Segments and compaction
 
 A commit carries its changes when they take at most 128 KiB, the changes
