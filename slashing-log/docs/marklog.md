@@ -442,6 +442,13 @@ stored), and, while a write is under way, the root of the set after it.
   pending root, the runner loads the records as they are. A cut between
   the two writes leaves one of the two sets, and the set before holds the
   key's earlier record or none: never more history than the set after.
+  With a state copy, a start that finds the current root while the
+  record also has a pending one keeps both: the cut process may have a
+  commit of the set after in flight, which can land late and be
+  restored at the start after. Its records carry the pending root on
+  until a share write first commits to the copy at that commit's
+  version, so the late commit finds the name taken. If that commit
+  fails, the write is refused and both roots stay.
 - Any other set means a replayed, hidden, changed or added record, such
   as the blob of an import whose store write failed, which the host kept
   and stored later. The runner cannot tell which record, so it loads no

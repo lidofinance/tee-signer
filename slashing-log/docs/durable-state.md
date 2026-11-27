@@ -136,7 +136,10 @@ it. A commit that lands only after a restart read the copy (a store that
 holds the write back) is restored at the start after; for a share record
 the mark log may no longer vouch for that set, and that start loads no
 key. Only the host or the store can delay a write that long, and it
-costs availability, not safety.
+costs availability, not safety. The runner rules this out for share
+records: the mark log keeps vouching for the set such a commit would
+restore until `Settle` commits at its version (`marklog.md`, "Share
+set").
 
 The local store follows the copy: `Apply` writes the local files after the
 commit. If they fail, the process refuses further changes until a restart,
