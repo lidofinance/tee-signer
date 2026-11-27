@@ -95,8 +95,9 @@ func (l *attestLimit) pruneLocked(now time.Time) {
 
 // begin returns the answer the certificate already had for this request,
 // or takes one of its fresh attestations (e, to finish), or refuses with
-// RATE_LIMITED. perCert is the certificate's limit, total the limit over
-// every certificate of the role, and role names it in the refusal.
+// RATE_LIMITED. cert names the certificate (client.signed), perCert is
+// its limit, total the limit over every certificate of the role, and role
+// names it in the refusal.
 func (l *attestLimit) begin(cert [32]byte, role string, perCert, total int, t wire.MsgType, nonce, userData []byte, now time.Time) (body []byte, e *freshAttest, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -189,7 +190,7 @@ func (s *Server) limitedAttestation(ctx context.Context, f wire.Frame, cl *clien
 	if cl.role == attls.RoleSigning {
 		limit, perCert, total = &s.signingLimit, SigningIdentityPerMinute, SigningFreshPerMinute
 	}
-	body, e, err := limit.begin(cl.cert, cl.role.String(), perCert, total, f.Type, nonce, a.userData, now())
+	body, e, err := limit.begin(cl.signed, cl.role.String(), perCert, total, f.Type, nonce, a.userData, now())
 	if err != nil {
 		s.Log.Warn("refused: attestation limit", "type", f.Type.String(), "role", cl.role.String(), "err", err)
 		return nil, err

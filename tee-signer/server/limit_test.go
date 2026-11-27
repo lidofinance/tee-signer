@@ -53,7 +53,7 @@ func attestFrame(t wire.MsgType, nonce byte) wire.Frame {
 func TestAttestOnlyLimit(t *testing.T) {
 	s, att, now := limitServer(t)
 	ctx := context.Background()
-	prover := &client{role: attls.RoleAttestOnly, cert: [32]byte{1}}
+	prover := &client{role: attls.RoleAttestOnly, signed: [32]byte{1}}
 	answers := map[byte][]byte{}
 	for n := byte(1); n <= backend.AttestOnlyPerMinute; n++ {
 		body, err := s.dispatchFor(ctx, attestFrame(wire.TypeAttest, n), prover)
@@ -80,7 +80,7 @@ func TestAttestOnlyLimit(t *testing.T) {
 	if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, 2), prover); refusedWith(err) != backend.StatusRateLimited {
 		t.Fatalf("IDENTITY with an ATTEST nonce is a fresh attestation: %v", err)
 	}
-	other := &client{role: attls.RoleAttestOnly, cert: [32]byte{2}}
+	other := &client{role: attls.RoleAttestOnly, signed: [32]byte{2}}
 	if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeAttest, 9), other); err != nil {
 		t.Fatalf("another certificate: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestAttestOnlyLimit(t *testing.T) {
 func TestAttestOnlyLimitCountsFailures(t *testing.T) {
 	s, att, _ := limitServer(t)
 	ctx := context.Background()
-	prover := &client{role: attls.RoleAttestOnly, cert: [32]byte{3}}
+	prover := &client{role: attls.RoleAttestOnly, signed: [32]byte{3}}
 	att.fail.Store(true)
 	for i := 0; i < backend.AttestOnlyPerMinute; i++ {
 		if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeAttest, 1), prover); refusedWith(err) != backend.StatusPlatform {
@@ -135,17 +135,17 @@ func TestAttestOnlyFloodLeavesSigningAlone(t *testing.T) {
 	s, _, now := limitServer(t)
 	ctx := context.Background()
 	for i := 0; i < AttestOnlyFreshPerMinute; i++ {
-		cl := &client{role: attls.RoleAttestOnly, cert: [32]byte{0x80, byte(i / backend.AttestOnlyPerMinute)}}
+		cl := &client{role: attls.RoleAttestOnly, signed: [32]byte{0x80, byte(i / backend.AttestOnlyPerMinute)}}
 		if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, byte(1+i%backend.AttestOnlyPerMinute)), cl); err != nil {
 			t.Fatalf("attest-only attestation %d: %v", i+1, err)
 		}
 	}
-	extra := &client{role: attls.RoleAttestOnly, cert: [32]byte{0x82}}
+	extra := &client{role: attls.RoleAttestOnly, signed: [32]byte{0x82}}
 	_, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, 1), extra)
 	if refusedWith(err) != backend.StatusRateLimited || !strings.Contains(err.Error(), "attest-only client certificates had 128") {
 		t.Fatalf("attest-only certificate %d: %v", AttestOnlyFreshPerMinute/backend.AttestOnlyPerMinute+1, err)
 	}
-	signing := &client{role: attls.RoleSigning, cert: [32]byte{0x81}}
+	signing := &client{role: attls.RoleSigning, signed: [32]byte{0x81}}
 	for n := 1; n <= 16; n++ {
 		if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, byte(n)), signing); err != nil {
 			t.Fatalf("signing IDENTITY %d while the attest-only total is full: %v", n, err)
@@ -168,17 +168,17 @@ func TestSigningLimitOverAllCertificates(t *testing.T) {
 	s, _, now := limitServer(t)
 	ctx := context.Background()
 	for i := 0; i < SigningFreshPerMinute; i++ {
-		cl := &client{role: attls.RoleSigning, cert: [32]byte{0x90, byte(i / SigningIdentityPerMinute)}}
+		cl := &client{role: attls.RoleSigning, signed: [32]byte{0x90, byte(i / SigningIdentityPerMinute)}}
 		if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, byte(1+i%SigningIdentityPerMinute)), cl); err != nil {
 			t.Fatalf("signing IDENTITY %d: %v", i+1, err)
 		}
 	}
-	extra := &client{role: attls.RoleSigning, cert: [32]byte{0x91}}
+	extra := &client{role: attls.RoleSigning, signed: [32]byte{0x91}}
 	_, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, 1), extra)
 	if refusedWith(err) != backend.StatusRateLimited || !strings.Contains(err.Error(), "signing client certificates had 768") {
 		t.Fatalf("signing certificate %d: %v", SigningFreshPerMinute/SigningIdentityPerMinute+1, err)
 	}
-	if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeAttest, 1), &client{role: attls.RoleAttestOnly, cert: [32]byte{0x92}}); err != nil {
+	if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeAttest, 1), &client{role: attls.RoleAttestOnly, signed: [32]byte{0x92}}); err != nil {
 		t.Fatalf("attest-only while the signing total is full: %v", err)
 	}
 	*now = now.Add(attestWindow)
@@ -193,7 +193,7 @@ func TestSigningLimitOverAllCertificates(t *testing.T) {
 func TestSigningIdentityLimit(t *testing.T) {
 	s, att, now := limitServer(t)
 	ctx := context.Background()
-	fork := &client{role: attls.RoleSigning, cert: [32]byte{9}}
+	fork := &client{role: attls.RoleSigning, signed: [32]byte{9}}
 	for n := 1; n <= SigningIdentityPerMinute; n++ {
 		if _, err := s.dispatchFor(ctx, attestFrame(wire.TypeIdentity, byte(n)), fork); err != nil {
 			t.Fatalf("IDENTITY %d: %v", n, err)

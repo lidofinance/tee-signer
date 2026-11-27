@@ -34,8 +34,13 @@ type client struct {
 	role attls.Role
 	// local: a connection without TLS, which has no certificate.
 	local bool
-	// cert is the SHA-256 of the leaf certificate's DER.
+	// cert is the SHA-256 of the leaf certificate's DER, for logs.
 	cert [32]byte
+	// signed is the SHA-256 of the leaf's RawTBSCertificate, the part its
+	// issuer signs. The attestation limits key on it: the client can send
+	// the same certificate in another DER (attls.EncodingHashes), which
+	// changes cert but not signed.
+	signed [32]byte
 	// notAfter is the earliest NotAfter of the verified chains: from then
 	// on the client has no valid certificate, and its connection serves
 	// nothing more (ATTEST-ROLES-01). Zero for a local client.
@@ -82,6 +87,7 @@ func (s *Server) clientOf(cs *tls.ConnectionState) *client {
 	chains := cs.VerifiedChains
 	if len(cs.PeerCertificates) > 0 {
 		cl.cert = sha256.Sum256(cs.PeerCertificates[0].Raw)
+		cl.signed = sha256.Sum256(cs.PeerCertificates[0].RawTBSCertificate)
 		if len(cs.VerifiedChains) == 0 {
 			cl.undated, cl.peer = true, cs.PeerCertificates
 			chains = [][]*x509.Certificate{cs.PeerCertificates}

@@ -189,3 +189,37 @@ func TestRevokedReencodedCertificate(t *testing.T) {
 		}
 	}
 }
+
+// The attestation limits key on the certificate the issuer signed, so
+// another DER of one certificate shares its limit: one certificate cannot
+// take its role's whole minute by sending more DERs.
+func TestAttestLimitKeysOnTheSignedCertificate(t *testing.T) {
+	root := newTestCA(t, nil, nil, nil)
+	for _, c := range []struct {
+		name  string
+		marks []asn1.ObjectIdentifier
+		typ   wire.MsgType
+		limit int
+	}{{"attest-only", attestOnly, wire.TypeAttest, backend.AttestOnlyPerMinute}, {"signing", nil, wire.TypeIdentity, SigningIdentityPerMinute}} {
+		s, _, _ := limitServer(t)
+		der := root.leaf(t, clientAuth, c.marks).Certificate[0]
+		ders := [][]byte{der, reencoded(t, der, nil), reencoded(t, der, []byte{0x05, 0x00})}
+		clientFor := func(d []byte) *client {
+			x, err := x509.ParseCertificate(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.clientOf(&tls.ConnectionState{PeerCertificates: []*x509.Certificate{x}, VerifiedChains: [][]*x509.Certificate{{x, root.cert}}})
+		}
+		for n := 1; n <= c.limit; n++ {
+			if _, err := s.dispatchFor(context.Background(), attestFrame(c.typ, byte(n)), clientFor(ders[n%len(ders)])); err != nil {
+				t.Fatalf("%s: fresh attestation %d: %v", c.name, n, err)
+			}
+		}
+		for i, d := range ders {
+			if _, err := s.dispatchFor(context.Background(), attestFrame(c.typ, 200), clientFor(d)); refusedWith(err) != backend.StatusRateLimited {
+				t.Errorf("%s: DER %d over the certificate's limit: %v, want RATE_LIMITED", c.name, i, err)
+			}
+		}
+	}
+}
