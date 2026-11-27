@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
@@ -57,6 +59,10 @@ type client struct {
 	// chains, or while undated the chains the handshake checked without
 	// their dates (attls.UndatedChains), CA certificates included.
 	revocable []attls.CertHash
+	// coarse: the client of one frame that the coarse clock let in while
+	// there was no trusted reading (coarseClient). It may send coarseAllows
+	// only.
+	coarse bool
 }
 
 // localAdmin is the client of a connection without TLS.
@@ -75,6 +81,24 @@ var localAllows = func() map[wire.MsgType]grant {
 // set is incomplete (stillValid). The role table still applies on top.
 var incompleteAllows = map[wire.MsgType]bool{
 	wire.TypeHealth: true, wire.TypeIdentity: true, wire.TypeAttest: true, wireadmin.TypeConfigUpdate: true,
+}
+
+// coarseAllows are the types a TLS client may send while the trusted
+// clock has no reading, its certificate checked on the coarse clock
+// (coarseClient): what a corrective config update needs. CONFIG_UPDATE
+// carries the update, and IDENTITY comes first on every new connection of
+// a signer-protocol/remote client. The role table still applies on top,
+// for coarseRoles only.
+var coarseAllows = map[wire.MsgType]bool{wire.TypeIdentity: true, wireadmin.TypeConfigUpdate: true}
+
+// coarseRoles are the roles coarseClient lets in: admin, and
+// admin-root-direct in a non-prod build only, as in allows.
+var coarseRoles = map[attls.Role]bool{attls.RoleAdmin: true, attls.RoleAdminRootDirect: buildchain.AdminRootDirect}
+
+// coarseWindow is a trusted clock that bounds its coarse reading
+// (clock.NTS, CoarseWindow): real time lies between earliest and latest.
+type coarseWindow interface {
+	CoarseWindow() (earliest, latest time.Time, err error)
 }
 
 // clientOf is the client of a TLS connection after its handshake. For a
@@ -104,7 +128,10 @@ func (s *Server) clientOf(cs *tls.ConnectionState) *client {
 
 // stillValid refuses a request of type t of a TLS client whose
 // certificate chain has expired by the trusted clock, or, unless t is
-// HEALTH, when there is no trusted reading to check it against. The
+// HEALTH, when there is no trusted reading to check it against. It
+// returns the client the request is served for: cl, or for IDENTITY and
+// CONFIG_UPDATE without a trusted reading the client coarseClient checked
+// on the coarse clock, which may send those two only. The
 // handshake checked the chain once; a connection may stay open for days,
 // so every frame checks the dates again (ATTEST-ROLES-01). HEALTH goes
 // through without a reading so a watchdog or a client can see the clock
@@ -124,34 +151,104 @@ func (s *Server) clientOf(cs *tls.ConnectionState) *client {
 // because every client of signer-protocol/remote sends it first on a new
 // connection, so without it the fixing CONFIG_UPDATE could not be sent;
 // ATTEST, like IDENTITY, signs nothing and changes nothing.
-func (s *Server) stillValid(cl *client, t wire.MsgType) error {
+//
+// Without a trusted reading the updates still take a config update on the
+// coarse clock (Updates.readNow), so that one the NTS clock cannot meet
+// can be undone (rv-pb4.2). Its sender must get through here too, or
+// approvers who put in force a time_policy the NTS servers cannot meet
+// could not send the correction over TLS at all (rv-7q3.15). So IDENTITY
+// and CONFIG_UPDATE of an admin client go through on the coarse clock
+// (coarseClient), and nothing else does: signatures, imports and keys
+// wait for the trusted clock.
+func (s *Server) stillValid(cl *client, t wire.MsgType) (*client, error) {
 	if cl == nil || cl.local {
-		return nil
+		return cl, nil
 	}
 	if err := s.Revoked.CheckHashes(cl.revocable); err != nil {
-		return backend.Refused(backend.StatusForbidden, "%v", err)
+		return nil, backend.Refused(backend.StatusForbidden, "%v", err)
 	}
 	if s.Revoked.Incomplete() && !incompleteAllows[t] {
-		return backend.Refused(backend.StatusForbidden,
+		return nil, backend.Refused(backend.StatusForbidden,
 			"an open config update body is unreadable, so the revoked client certificates in force are unknown; send that update again to restore its body")
 	}
 	now, err := s.certNow()
 	if err != nil {
 		if t == wire.TypeHealth {
-			return nil
+			return cl, nil
 		}
-		return backend.Refused(backend.StatusForbidden, "no trusted time to check the client certificate: %v", err)
+		if coarseAllows[t] {
+			c, cerr := s.coarseClient(cl)
+			if cerr == nil {
+				return c, nil
+			}
+			err = fmt.Errorf("%w; coarse clock: %w", err, cerr)
+		}
+		return nil, backend.Refused(backend.StatusForbidden, "no trusted time to check the client certificate: %v", err)
 	}
 	if cl.undated {
 		if err := s.checkUndated(cl, now); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if cl.notAfter.IsZero() || now.After(cl.notAfter) {
-		return backend.Refused(backend.StatusForbidden, "the client certificate chain expired at %s (trusted time %s); connect again with a valid certificate",
+		return nil, backend.Refused(backend.StatusForbidden, "the client certificate chain expired at %s (trusted time %s); connect again with a valid certificate",
 			cl.notAfter.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
-	return nil
+	return cl, nil
+}
+
+// coarseClient checks cl on the coarse clock, for a request of
+// coarseAllows while the trusted clock has no reading. The coarse clock
+// gives the interval real time lies in (coarseWindow), and the chain must
+// hold at every time of it: a chain checked without dates at the handshake
+// is checked again at both ends, so each of its certificates is valid
+// from before the earliest to after the latest time; a chain the handshake
+// checked with trusted time needs its NotAfter after the latest time. Its
+// role must be in coarseRoles, and no certificate of the chains may be
+// revoked. The client it returns serves this one frame and may send
+// coarseAllows only; cl stays as it was, so the next frame with a trusted
+// reading gets the full check (checkUndated).
+func (s *Server) coarseClient(cl *client) (*client, error) {
+	if s.Platform == nil || s.Platform.Clock == nil {
+		return nil, errors.New("no coarse clock")
+	}
+	w, ok := s.Platform.Clock.(coarseWindow)
+	if !ok {
+		return nil, fmt.Errorf("the clock %s has no coarse reading with an error bound", s.Platform.Clock.Source())
+	}
+	early, late, err := w.CoarseWindow()
+	if err != nil {
+		return nil, err
+	}
+	role := cl.role
+	if cl.undated {
+		var chains [][]*x509.Certificate
+		for _, at := range []time.Time{early, late} {
+			c, err := attls.VerifyAt(s.ClientCAs, cl.peer, at)
+			if err != nil {
+				return nil, fmt.Errorf("the client certificate chain does not hold over the coarse clock interval %s to %s: %w",
+					early.UTC().Format(time.RFC3339), late.UTC().Format(time.RFC3339), err)
+			}
+			if role = attls.RoleOf(&tls.ConnectionState{PeerCertificates: cl.peer, VerifiedChains: c}); !coarseRoles[role] {
+				return nil, fmt.Errorf("a client certificate of the %v role gets nothing without trusted time", role)
+			}
+			chains = append(chains, c...)
+		}
+		if err := s.Revoked.CheckHashes(attls.CertHashes(chains)); err != nil {
+			return nil, err
+		}
+	} else {
+		if !coarseRoles[role] {
+			return nil, fmt.Errorf("a client certificate of the %v role gets nothing without trusted time", role)
+		}
+		if cl.notAfter.IsZero() || late.After(cl.notAfter) {
+			return nil, fmt.Errorf("the client certificate chain expires at %s, within the coarse clock interval that ends %s",
+				cl.notAfter.UTC().Format(time.RFC3339), late.UTC().Format(time.RFC3339))
+		}
+	}
+	s.Log.Warn("no trusted time: client certificate checked on the coarse clock, for IDENTITY and CONFIG_UPDATE only", "role", role.String(),
+		"cert_sha256", hex.EncodeToString(cl.cert[:8]), "earliest", early.UTC().Format(time.RFC3339), "latest", late.UTC().Format(time.RFC3339))
+	return &client{role: role, cert: cl.cert, coarse: true}, nil
 }
 
 // checkUndated checks the chain of a connection whose handshake had no
@@ -234,6 +331,13 @@ func grantFor(cl *client, t wire.MsgType) grant {
 	if cl.local {
 		return localAllows[t]
 	}
+	if cl.coarse {
+		// Checked on the coarse clock (coarseClient): coarseAllows only.
+		if coarseAllows[t] {
+			return allows[cl.role][t]
+		}
+		return deny
+	}
 	if cl.undated {
 		// No chain checked with its dates yet (stillValid): HEALTH only.
 		if t == wire.TypeHealth {
@@ -252,7 +356,7 @@ var exitRoles = map[attls.Role]bool{attls.RoleAdmin: true, attls.RoleAdminRootDi
 // (pubkey[48] kind:u8 ..., wire.DecodeSign): an exit for the exit roles
 // only, every other kind for the roles of the table.
 func signGrant(cl *client, p []byte) grant {
-	if cl == nil || cl.local || cl.undated {
+	if cl == nil || cl.local || cl.undated || cl.coarse {
 		return grantFor(cl, wire.TypeSign)
 	}
 	if len(p) > 48 && backend.Kind(p[48]) == backend.KindVoluntaryExit {

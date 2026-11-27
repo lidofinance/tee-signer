@@ -55,7 +55,13 @@ func dialClock(t *testing.T, s *Server, rootPEM []byte, cert tls.Certificate, cl
 // dialClockErr is dialClock that returns a failed client handshake.
 func dialClockErr(t *testing.T, s *Server, rootPEM []byte, cert tls.Certificate, clk *movingClock) (*conn, error) {
 	t.Helper()
-	cfg, _, err := attls.ServerConfig(rootPEM, clk.Now)
+	return dialNowErr(t, s, rootPEM, cert, clk.Now)
+}
+
+// dialNowErr is dialClockErr on the trusted clock now.
+func dialNowErr(t *testing.T, s *Server, rootPEM []byte, cert tls.Certificate, now func() (time.Time, error)) (*conn, error) {
+	t.Helper()
+	cfg, _, err := attls.ServerConfig(rootPEM, now)
 	if err != nil {
 		t.Fatal(err)
 	}

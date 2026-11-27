@@ -884,7 +884,8 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 			}
 			return
 		}
-		if err := s.stillValid(cl, f.Type); err != nil {
+		fcl, err := s.stillValid(cl, f.Type)
+		if err != nil {
 			if f.Type == wireadmin.TypeImportShare || f.Type == wireadmin.TypeImportSealed || f.Type == wireadmin.TypeImportBatch {
 				clear(f.Payload)
 			}
@@ -894,7 +895,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 			_ = wire.WriteFrame(c, wire.Frame{Type: f.Type | wire.ResponseFlag, ID: f.ID, Payload: wire.EncodeError(err)})
 			return
 		}
-		payload, ok := s.answer(ctx, f, cl)
+		payload, ok := s.answer(ctx, f, fcl)
 		if !ok {
 			return
 		}
