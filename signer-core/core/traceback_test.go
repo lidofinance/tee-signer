@@ -3,10 +3,10 @@
 package core_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,34 +15,71 @@ import (
 
 	"github.com/lidofinance/tee-signer/signer-core/core"
 	"github.com/lidofinance/tee-signer/signer-core/software"
+	"github.com/lidofinance/tee-signer/signer-protocol"
 )
 
 // tracebackSecretEnv holds the secret, in hex, of the child process of
 // TestTracebackHidesSecret.
 const tracebackSecretEnv = "CORE_TRACEBACK_SECRET"
 
-// tracebackFuncs are the functions that take a secret, as a traceback
-// names them; the child process calls each of them.
-var tracebackFuncs = []string{"core.PubkeyOf", "core.(*Signer).AddValidator", "software.SplitWithCommitments"}
+// tracebackWorker calls one function that takes a secret in a loop, in the
+// child process. name is how a traceback names the function.
+type tracebackWorker struct {
+	name string
+	run  func(sec *[32]byte)
+}
 
-// tracebackFrame matches a frame of one of tracebackFuncs, and captures
-// its name and the arguments the traceback prints.
-var tracebackFrame = regexp.MustCompile(`(` + quoteAll(tracebackFuncs) + `)\((.*)\)\s*$`)
+// tracebackWorkers run on a goroutine each in the child process.
+// traceback_dvt_test.go adds AddValidatorGroup.
+//
+// The AddValidator frame cannot show the secret even by value: a frame
+// prints at most ten argument words, and the receiver and the 48-byte
+// pubkey come first. Its worker stays for the other frames of the call,
+// which the test reads like every frame.
+var tracebackWorkers = []tracebackWorker{
+	{"core.PubkeyOf", func(sec *[32]byte) {
+		for {
+			_, _ = core.PubkeyOf(sec)
+		}
+	}},
+	{"core.(*Signer).AddValidator", func(sec *[32]byte) {
+		s, pk := tracebackSigner(sec)
+		for {
+			_, _ = s.AddValidator(pk, sec, 7, nil) // a duplicate after the first
+		}
+	}},
+	{"software.SplitWithCommitments", func(sec *[32]byte) {
+		for {
+			shares, _, _ := software.SplitWithCommitments(sec, 2, 3)
+			for i := range shares {
+				clear(shares[i].Secret[:])
+			}
+		}
+	}},
+}
 
-func quoteAll(names []string) string {
-	q := make([]string, len(names))
-	for i, n := range names {
-		q[i] = regexp.QuoteMeta(n)
+// tracebackSigner is a signer for the child process, and the public key
+// of sec.
+func tracebackSigner(sec *[32]byte) (*core.Signer, backend.Pubkey) {
+	pk, err := core.PubkeyOf(sec)
+	if err != nil {
+		os.Exit(6)
 	}
-	return strings.Join(q, "|")
+	hooks := software.NewMemHooks()
+	hooks.Clock = clockAtEpoch(20)
+	s, err := core.NewSigner(software.DevConfig(genesis, 12, 32), 16, 16, hooks)
+	if err != nil {
+		os.Exit(7)
+	}
+	return s, pk
 }
 
 // A dump of all goroutines (SIGQUIT, or a fatal runtime error) prints up
 // to ten argument words of every frame, array elements included. The
-// functions that take a secret take it by pointer, so the dump shows an
-// address there and no byte of the secret. A child process calls each of
-// them in a loop on its own goroutine and quits on SIGQUIT; the test reads
-// the dump on its stderr.
+// functions that take a secret take it by pointer, so no frame shows its
+// bytes. A child process runs tracebackWorkers and quits on SIGQUIT; the
+// test reads every line of the dump on its stderr for four bytes in a row
+// of the secret, and checks that each worker's function was in a dump.
 func TestTracebackHidesSecret(t *testing.T) {
 	if os.Getenv(tracebackSecretEnv) != "" {
 		tracebackChild()
@@ -52,7 +89,8 @@ func TestTracebackHidesSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen, leaks := map[string]int{}, map[string]string{}
+	seen := map[string]int{}
+	leaks := 0
 	for run := 0; run < 5; run++ {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestTracebackHidesSecret$")
 		cmd.Env = append(os.Environ(), tracebackSecretEnv+"="+hex.EncodeToString(sk[:]), "GOTRACEBACK=all")
@@ -61,88 +99,60 @@ func TestTracebackHidesSecret(t *testing.T) {
 			t.Fatalf("the child did not quit on SIGQUIT:\n%s", out)
 		}
 		for _, l := range strings.Split(string(out), "\n") {
-			m := tracebackFrame.FindStringSubmatch(l)
-			if m == nil {
-				continue
+			for _, w := range tracebackWorkers {
+				if strings.Contains(l, w.name+"(") {
+					if seen[w.name]++; seen[w.name] == 1 {
+						t.Logf("first frame of %s: %s", w.name, strings.TrimSpace(l))
+					}
+				}
 			}
-			if seen[m[1]]++; seen[m[1]] == 1 {
-				t.Logf("first frame of %s: %s", m[1], strings.TrimSpace(l))
-			}
-			if off := secretRun(m[2], &sk); off >= 0 && leaks[m[1]] == "" {
-				leaks[m[1]] = strings.TrimSpace(l)
-				t.Errorf("the dump shows the secret from byte %d in a frame of %s: %s", off, m[1], leaks[m[1]])
+			if off := secretRun(l, &sk); off >= 0 {
+				if leaks++; leaks <= 5 {
+					t.Errorf("the dump shows the secret from byte %d: %s", off, strings.TrimSpace(l))
+				}
 			}
 		}
 	}
-	for _, f := range tracebackFuncs {
-		if seen[f] == 0 {
-			t.Errorf("no dump had a frame of %s, so the test checked nothing for it (frames seen: %v)", f, seen)
+	for _, w := range tracebackWorkers {
+		if seen[w.name] == 0 {
+			t.Errorf("no dump had a frame of %s, so the test checked nothing for it (frames seen: %v)", w.name, seen)
 		}
 	}
 }
 
-// tracebackChild calls each function that takes a secret in a loop, on
-// its own goroutine, and sends itself SIGQUIT.
+// tracebackChild runs each of tracebackWorkers on its own goroutine, with
+// its own copy of the secret, and sends itself SIGQUIT.
 func tracebackChild() {
 	b, err := hex.DecodeString(os.Getenv(tracebackSecretEnv))
 	if err != nil || len(b) != 32 {
 		os.Exit(5)
 	}
-	go func() {
+	for _, w := range tracebackWorkers {
 		sec := [32]byte(b)
-		for {
-			_, _ = core.PubkeyOf(&sec)
-		}
-	}()
-	go func() {
-		sec := [32]byte(b)
-		pk, err := core.PubkeyOf(&sec)
-		if err != nil {
-			os.Exit(6)
-		}
-		hooks := software.NewMemHooks()
-		hooks.Clock = clockAtEpoch(20)
-		s, err := core.NewSigner(software.DevConfig(genesis, 12, 32), 16, 16, hooks)
-		if err != nil {
-			os.Exit(7)
-		}
-		for {
-			_, _ = s.AddValidator(pk, &sec, 7, nil) // a duplicate after the first
-		}
-	}()
-	go func() {
-		sec := [32]byte(b)
-		for {
-			shares, _, _ := software.SplitWithCommitments(&sec, 2, 3)
-			for i := range shares {
-				clear(shares[i].Secret[:])
-			}
-		}
-	}()
+		go w.run(&sec)
+	}
 	time.Sleep(100 * time.Millisecond)
 	_ = syscall.Kill(os.Getpid(), syscall.SIGQUIT)
 	time.Sleep(10 * time.Second)
 	os.Exit(3) // SIGQUIT did not end the process
 }
 
-// secretRun returns the offset in sk at which a run of four or more bytes
-// printed in args starts, or -1. A traceback prints an array argument as
-// {0x1, 0x2, ...}; a run is a sequence of such elements without a gap.
-func secretRun(args string, sk *[32]byte) int {
+// secretRun returns the offset in sk of four bytes of sk that line prints
+// in a row, or -1. A traceback prints an array argument as {0x1, 0x2, ...}
+// and a byte-sized scalar as 0x1; a run is a sequence of such values, with
+// any braces between them, and any four in a row of it count.
+func secretRun(line string, sk *[32]byte) int {
 	var run []byte
 	check := func() int {
 		defer func() { run = run[:0] }()
-		if len(run) < 4 {
-			return -1
-		}
-		for o := 0; o+len(run) <= len(sk); o++ {
-			if string(sk[o:o+len(run)]) == string(run) {
-				return o
+		for i := 0; i+4 <= len(run); i++ {
+			if off := bytes.Index(sk[:], run[i:i+4]); off >= 0 {
+				return off
 			}
 		}
 		return -1
 	}
-	for _, f := range strings.FieldsFunc(args, func(r rune) bool { return r == ',' || r == '{' || r == '}' || r == ' ' }) {
+	for _, f := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(",{}() \t", r) }) {
 		v, err := strconv.ParseUint(strings.TrimSuffix(f, "?"), 0, 64)
 		if err == nil && v <= 0xff {
 			run = append(run, byte(v))
@@ -153,4 +163,30 @@ func secretRun(args string, sk *[32]byte) int {
 		}
 	}
 	return check()
+}
+
+func TestSecretRun(t *testing.T) {
+	var sk [32]byte
+	for i := range sk {
+		sk[i] = byte(0xa0 + i)
+	}
+	for _, c := range []struct {
+		line string
+		want int
+	}{
+		{"core.PubkeyOf({0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, ...})", 0},
+		{"core.PubkeyOf(0xc000012345)", -1},
+		{"f(0x1, {0xa0, 0xa1, 0xa2, 0xa3, ...})", 0},
+		{"f({0xaa, 0xbb}, {0xa5, 0xa6, 0xa7, 0xa8, ...})", 5},
+		{"f({0x1, 0x2}, 0x3, {0xb0, 0xb1, 0xb2, 0xb3})", 16},
+		{"f(0xa0?, 0xa1?, 0xa2?, 0xa3?)", 0},
+		{"f({0xa0, 0xa1, 0xa2}, 0xc000012345, 0xa3)", -1},
+		{"f({0xa0, 0xa1, 0xa2, ...}, ...)", -1},
+		{"f({0xa3, 0xa2, 0xa1, 0xa0})", -1},
+		{"goroutine 7 [running]:", -1},
+	} {
+		if got := secretRun(c.line, &sk); got != c.want {
+			t.Errorf("secretRun(%q) = %d, want %d", c.line, got, c.want)
+		}
+	}
 }
