@@ -36,15 +36,6 @@ const (
 	coarseBehind = 16 * time.Second
 )
 
-func (c *coarseFake) CoarseWindow() (time.Time, time.Time, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.off {
-		return time.Time{}, time.Time{}, errClockDown
-	}
-	return c.t.Add(-coarseAhead), c.t.Add(coarseBehind), nil
-}
-
 // coarsePKI is a root with an admin intermediate under it. Admin leaves
 // come from the intermediate, signing and attest-only leaves from the
 // root, each with the dates a test picks.
@@ -116,7 +107,7 @@ func (p *coarsePKI) leaf(t *testing.T, role string, nb, na time.Time) tls.Certif
 func coarseEnv(t *testing.T) (*env, *coarsePKI) {
 	t.Helper()
 	e, _ := newTimeEnv(t, u64(3600))
-	e.coarse = &coarseFake{fakeClock: e.clock}
+	e.coarse = &coarseFake{fakeClock: e.clock, ahead: coarseAhead, behind: coarseBehind}
 	e.restart()
 	e.srv.Platform.Clock = e.coarse
 	useRevoked(e)
@@ -330,9 +321,16 @@ func TestCorrectionOnCoarseTimeThroughAdminTLS(t *testing.T) {
 	}
 	e.clock.set(func(*fakeClock) { e.coarse.off = false })
 
+	// Taken, and pending until the earliest end of the coarse window
+	// passes the latest end at its arrival.
 	o, st, err := remoteadmin.Wrap(before.Client).ConfigUpdate(ctx, raw)
-	if err != nil || o != wireadmin.ConfigAccepted || st.Locked != (backend.ConfigGroup{Version: 2, Hash: hashOf(t, undo)}) {
+	if err != nil || o != wireadmin.ConfigAccepted || st.Locked.Pending != pending(2, hashOf(t, undo), e.now()+uint64(coarseBehind/time.Second)) {
 		t.Fatalf("the correction on the admin connection opened before: outcome %d, %+v, %v", o, st, err)
+	}
+	e.clock.add(uint64((coarseAhead+coarseBehind)/time.Second) + 1)
+	e.upd.reconcile()
+	if st := e.upd.SetupState(); st.Locked != (backend.ConfigGroup{Version: 2, Hash: hashOf(t, undo)}) {
+		t.Fatalf("the correction once the coarse window passed its effective time: %+v", st.Locked)
 	}
 	if o, _, err := remoteadmin.Wrap(clients().Client).ConfigUpdate(ctx, raw); err != nil || o != wireadmin.ConfigKnown {
 		t.Fatalf("the correction on a new admin client: outcome %d, %v; want known", o, err)

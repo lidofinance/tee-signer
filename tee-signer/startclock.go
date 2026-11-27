@@ -16,7 +16,7 @@ import (
 // blocked, time_servers without the ones a quorum needs), no restart ever
 // gets that time, and a runner that exits there never takes the update
 // that undoes the values (rv-7q3.15). The config updates take that update
-// on the coarse clock (server.Updates.readNow), and the server lets its
+// on the coarse clock (server.Updates.readTime), and the server lets its
 // sender in on the coarse clock (server.stillValid). So a runner whose
 // coarse clock bounds its error starts without its shares: it serves
 // HEALTH, IDENTITY, ATTEST, PUBLIC_KEYS and CONFIG_UPDATE, signs and

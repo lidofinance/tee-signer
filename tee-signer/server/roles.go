@@ -153,7 +153,7 @@ func (s *Server) clientOf(cs *tls.ConnectionState) *client {
 // ATTEST, like IDENTITY, signs nothing and changes nothing.
 //
 // Without a trusted reading the updates still take a config update on the
-// coarse clock (Updates.readNow), so that one the NTS clock cannot meet
+// coarse clock (Updates.readTime), so that one the NTS clock cannot meet
 // can be undone (rv-pb4.2). Its sender must get through here too, or
 // approvers who put in force a time_policy the NTS servers cannot meet
 // could not send the correction over TLS at all (rv-7q3.15). So IDENTITY

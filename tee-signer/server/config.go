@@ -162,9 +162,10 @@ type Updates struct {
 	view   view
 	// next is the earliest effective time of a pending update in the view.
 	next uint64
-	// lastNow is the latest time a view was computed at. A view is never
-	// computed at an earlier time, so updates in force stay in force when
-	// a later reading is behind (SG-ACTIVATE-02).
+	// lastNow is the latest NTS time a view was computed at. A view is
+	// never computed at an earlier time, so updates in force stay in force
+	// when a later reading is behind (SG-ACTIVATE-02). A coarse reading
+	// does not move it (reconcileLocked).
 	lastNow uint64
 	// coreLocked and coreOpen name the updates whose values the core holds.
 	coreLocked, coreOpen updateRef
@@ -267,7 +268,7 @@ func sameSchedule(a, b core.Schedule) bool {
 // force at once. The clock, which runs on the setup's time values, switches
 // to those in force before StartConfig returns.
 func (u *Updates) StartConfig(base core.Config) (core.Config, error) {
-	now, err := u.readNow()
+	now, err := u.readTime()
 	if err != nil {
 		u.opt.Logger.Warn("config: no clock at start; the updates due by now come into force once it answers", "err", err)
 	}
@@ -398,16 +399,23 @@ func activate(st *markstore.ConfigState, g setupwire.Group) {
 // approver set (ApproversAt), and the revocations of a pending open
 // update that a rotation dropped (Carried), which stay enforced until the
 // next open update comes into force (revoked.go).
-func (u *Updates) compute(st markstore.ConfigState, now uint64) view {
+//
+// A pending update comes into force once the NTS time now has passed its
+// effective time. Without NTS time, coarse (0: none) is the earliest end
+// of the coarse window, and only an update that changes nothing but
+// time_policy or time_servers comes into force by it (due): the one that
+// undoes time values the NTS clock cannot meet. Every other update waits
+// for the NTS time.
+func (u *Updates) compute(st markstore.ConfigState, now, coarse uint64) view {
 	v := view{state: st.Clone()}
 	var errs []error
 	lp, op := v.state.Locked.Pending, v.state.Open.Pending
-	if op != nil && op.EffectiveAt <= now && (lp == nil || op.EffectiveAt < lp.EffectiveAt) {
+	if op != nil && u.due(&v.state, setupwire.GroupOpen, op, now, coarse) && (lp == nil || op.EffectiveAt < lp.EffectiveAt) {
 		v.openAt = op.EffectiveAt
 		activate(&v.state, setupwire.GroupOpen)
 		v.state.Carried = nil
 	}
-	if lp != nil && lp.EffectiveAt <= now {
+	if lp != nil && u.due(&v.state, setupwire.GroupLocked, lp, now, coarse) {
 		rotation, removal, err := u.isRotation(v.state.Locked)
 		if err != nil {
 			errs = append(errs, err)
@@ -436,7 +444,7 @@ func (u *Updates) compute(st markstore.ConfigState, now uint64) view {
 			v.openAt = lp.EffectiveAt
 		}
 	}
-	if op := v.state.Open.Pending; op != nil && op.EffectiveAt <= now {
+	if op := v.state.Open.Pending; op != nil && u.due(&v.state, setupwire.GroupOpen, op, now, coarse) {
 		v.openAt = op.EffectiveAt
 		activate(&v.state, setupwire.GroupOpen)
 		v.state.Carried = nil
@@ -474,6 +482,44 @@ func (u *Updates) compute(st markstore.ConfigState, now uint64) view {
 	return v
 }
 
+// due reports whether the pending update p of group g comes into force on
+// the state st (compute): by the NTS time now, or by the earliest end of
+// the coarse window coarse (0: none) when it changes nothing but the time
+// values. A body that is not readable does not count as a time update.
+func (u *Updates) due(st *markstore.ConfigState, g setupwire.Group, p *markstore.Pending, now, coarse uint64) bool {
+	if p.EffectiveAt <= now {
+		return true
+	}
+	if coarse == 0 || p.EffectiveAt > coarse {
+		return false
+	}
+	b, err := u.body(g, updateRef{p.Version, p.Hash})
+	if err != nil {
+		return false
+	}
+	gs, _ := st.Group(g)
+	switch g {
+	case setupwire.GroupLocked:
+		a, err := u.lockedValues(*gs)
+		return err == nil && b.Body.Locked != nil && timeOnly(setupwire.ClassifyLocked(a, b.Body.Locked))
+	case setupwire.GroupOpen:
+		a, err := u.openValues(*gs)
+		return err == nil && b.Body.Open != nil && timeOnly(setupwire.ClassifyOpen(a, b.Body.Open))
+	}
+	return false
+}
+
+// timeOnly reports whether every change is of time_policy or
+// time_servers: what the coarse clock may take and put in force.
+func timeOnly(cs []setupwire.FieldChange) bool {
+	for _, c := range cs {
+		if c.Field != "time_policy" && c.Field != "time_servers" {
+			return false
+		}
+	}
+	return true
+}
+
 // KnownFeatures are the required_features (setupwire.Locked) this build
 // runs with: none yet. The runner refuses to start from a setup that
 // requires another feature, refuses a locked update that does, and signs
@@ -494,11 +540,16 @@ func nextDue(st markstore.ConfigState) uint64 {
 // reconcileLocked computes the view at now from the log's state and gives
 // the core the values in force: the locked values of the active update,
 // the newest readable open schedule.
-func (u *Updates) reconcileLocked(now uint64) {
-	now = max(now, u.lastNow)
-	u.lastNow = now
+func (u *Updates) reconcileLocked(t clockTime) {
+	var coarse uint64
+	if t.coarse {
+		coarse = max(t.at, u.lastNow)
+	} else {
+		u.lastNow = max(t.at, u.lastNow)
+	}
+	now := max(u.lastNow, coarse)
 	u.logSt = u.opt.Log.State()
-	u.view = u.compute(u.logSt, now)
+	u.view = u.compute(u.logSt, u.lastNow, coarse)
 	u.publishRevokedLocked()
 	next := nextDue(u.view.state)
 	if next < u.next && u.signer != nil {
@@ -611,7 +662,7 @@ func (u *Updates) beforeSign() (core.Guard, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if now >= u.next {
-		u.reconcileLocked(now)
+		u.reconcileLocked(ntsTime(now))
 	}
 	g := core.Guard{Until: u.next}
 	if u.signer != nil {
@@ -633,10 +684,10 @@ func (u *Updates) signErr() error {
 // unreadable). An update past its effective time shows as active before a
 // record says so.
 func (u *Updates) SetupState() backend.SetupState {
-	now, err := u.readNow()
+	now, err := u.readTime()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if err == nil && now >= u.next {
+	if err == nil && now.at >= u.next {
 		u.reconcileLocked(now)
 	}
 	return u.stateLocked()
@@ -661,13 +712,13 @@ func groupOf(g markstore.GroupState) backend.ConfigGroup {
 
 // reconcile brings the core to the config in force now.
 func (u *Updates) reconcile() {
-	now, err := u.readNow()
+	now, err := u.readTime()
 	if err != nil {
 		return
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if now >= u.next {
+	if now.at >= u.next {
 		u.reconcileLocked(now)
 	}
 }
@@ -676,7 +727,7 @@ func (u *Updates) reconcile() {
 // every body it needs is readable, writes a record that shows it: the
 // updates that came into force and what a rotation dropped.
 func (u *Updates) Sync(ctx context.Context) error {
-	now, err := u.readNow()
+	now, err := u.readTime()
 	if err != nil {
 		return fmt.Errorf("config: clock: %w", err)
 	}
@@ -686,7 +737,7 @@ func (u *Updates) Sync(ctx context.Context) error {
 	// Only this runner's writes change the log's state, and each one
 	// reconciles, so logSt is current; the view changes only when an update
 	// comes due.
-	if now >= u.next {
+	if now.at >= u.next {
 		u.reconcileLocked(now)
 	}
 	st, old := u.view.state.Clone(), u.logSt
@@ -746,10 +797,10 @@ func (u *Updates) SetupWire() *setupwire.Setup { return u.opt.Setup }
 // check (imagegate.go), which reports its allowed list in HEALTH too: on a
 // failed clock read it keeps the last view.
 func (u *Updates) lockedInForce() (*setupwire.Locked, uint64, error) {
-	now, err := u.readNow()
+	now, err := u.readTime()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if err == nil && now >= u.next {
+	if err == nil && now.at >= u.next {
 		u.reconcileLocked(now)
 	}
 	if u.view.locked == nil {
@@ -770,7 +821,7 @@ func (u *Updates) lockedNow() (*setupwire.Locked, uint64, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if now >= u.next {
-		u.reconcileLocked(now)
+		u.reconcileLocked(ntsTime(now))
 	}
 	if u.view.locked == nil {
 		return nil, 0, backend.Refused(backend.StatusStorage, "config: the locked values in force are unknown: %v", u.view.missing)
@@ -778,17 +829,19 @@ func (u *Updates) lockedNow() (*setupwire.Locked, uint64, error) {
 	return u.view.locked, now, nil
 }
 
-// coarseClock is a clock with a coarse reading to fall back on: clock.NTS,
-// whose CoarseNow is its HTTPS-date quorum.
+// coarseClock is a clock with a coarse window to fall back on:
+// clock.NTS, whose CoarseWindow is the interval real time lies in by its
+// HTTPS-date quorum, given only when every source answered and agreed and
+// one of them is independent of the image's cloud.
 type coarseClock interface {
-	CoarseNow() (time.Time, error)
+	CoarseWindow() (earliest, latest time.Time, err error)
 }
 
-// ConfigTime is c's time, or while c has none its coarse reading
-// (coarseClock), as readNow reads it. main gives it to the mark log, whose
-// record times and body copies the config updates write, so an update the
-// coarse clock checked can also be stored. Every signature needs the NTS
-// time anyway (beforeSign).
+// ConfigTime is c's time, or while c has none the earliest end of its
+// coarse window (coarseClock), as readTime reads it. main gives it to the
+// mark log, whose record times and body copies the config updates write,
+// so an update the coarse clock checked can also be stored. Every
+// signature needs the NTS time anyway (beforeSign).
 func ConfigTime(c platform.Clock) func() (time.Time, error) {
 	return func() (time.Time, error) {
 		t, err := c.Now()
@@ -796,54 +849,71 @@ func ConfigTime(c platform.Clock) func() (time.Time, error) {
 			return t, nil
 		}
 		if cc, ok := c.(coarseClock); ok {
-			if ct, cerr := cc.CoarseNow(); cerr == nil {
-				return ct, nil
+			if early, _, cerr := cc.CoarseWindow(); cerr == nil {
+				return early, nil
 			}
 		}
 		return time.Time{}, err
 	}
 }
 
-// readNow is the time the config updates are checked and come into force
+// clockTime is a time the config updates read (readTime). On the NTS
+// clock at and late are its time. On the coarse clock (coarse) they are
+// the ends of the coarse window: real time lies between them.
+type clockTime struct {
+	at, late uint64
+	coarse   bool
+}
+
+// ntsTime is the clockTime of the NTS time t.
+func ntsTime(t uint64) clockTime { return clockTime{at: t, late: t} }
+
+// readTime is the time the config updates are checked and come into force
 // at: activate_at, the waits, the effective times (section 6, step 6). It
 // is the NTS clock's time while that has a quorum, and otherwise the
-// coarse clock's (coarseClock): an HTTPS-date quorum over pinned TLS,
-// within about 30 s of the true time (clock.NTSMaxCoarseDiff, 1 s
-// resolution). That error is small against change delays of days, and an
-// update may come into force up to that much early. Without the fallback a
-// time update the NTS clock cannot meet (a bound below what its servers
-// give, NTS where NTS-KE is blocked) would stop every later update for
-// good, the one that undoes it included (rv-pb4.2). Signing still needs the
-// NTS quorum (beforeSign), and so do the checks of lockedNow. Accept takes
-// it only from a trusted clock (configNow).
-func (u *Updates) readNow() (uint64, error) {
+// coarse window (coarseClock). That window is wide: up to the coarse
+// clock's MaxAdvance (75 s) and the age of its reading. So it serves one
+// purpose only: without it a time update the NTS clock cannot meet (a
+// bound below what its servers give, NTS where NTS-KE is blocked) would
+// stop every later update for good, the one that undoes it included
+// (rv-pb4.2). On it Accept takes only updates that change nothing but
+// time_policy or time_servers, their waits run from the latest end, and
+// only such updates come into force, by the earliest end (compute); every
+// other update waits for the NTS time. Signing needs the NTS quorum
+// (beforeSign), and so do the checks of lockedNow. Accept takes it only
+// from a trusted clock (configNow).
+func (u *Updates) readTime() (clockTime, error) {
 	t, err := u.opt.Clock.Now()
 	if err == nil {
 		if u.onCoarse.Swap(false) {
 			u.opt.Logger.Info("config: the NTS clock has a quorum again; config updates are checked on it")
 		}
-		return unix(t), nil
+		return ntsTime(unix(t)), nil
 	}
 	if c, ok := u.opt.Clock.(coarseClock); ok {
-		ct, cerr := c.CoarseNow()
+		early, late, cerr := c.CoarseWindow()
 		if cerr == nil {
 			if !u.onCoarse.Swap(true) {
-				u.opt.Logger.Warn("config: no NTS quorum; config updates are checked on the coarse clock (about 30 s error) until it is back", "err", err)
+				u.opt.Logger.Warn("config: no NTS quorum; config updates are checked on the coarse window until it is back, and only time_policy and time_servers updates are taken and come into force", "err", err)
 			}
-			return unix(ct), nil
+			hi := unix(late)
+			if late.After(time.Unix(int64(hi), 0)) {
+				hi++
+			}
+			return clockTime{at: unix(early), late: hi, coarse: true}, nil
 		}
 		err = fmt.Errorf("%w; coarse clock: %w", err, cerr)
 	}
-	return 0, backend.Refused(backend.StatusClock, "config update: no trusted time (the NTS clock needs a quorum, or the coarse clock a reading): %v", err)
+	return clockTime{}, backend.Refused(backend.StatusClock, "config update: no trusted time (the NTS clock needs a quorum, or the coarse clock a window): %v", err)
 }
 
-// configNow is readNow of a trusted clock, the time a CONFIG_UPDATE is
+// configNow is readTime of a trusted clock, the time a CONFIG_UPDATE is
 // checked against.
-func (u *Updates) configNow() (uint64, error) {
+func (u *Updates) configNow() (clockTime, error) {
 	if !u.opt.Clock.Trusted() && !u.opt.AnyClock {
-		return 0, backend.Refused(backend.StatusClock, "config update: the clock %s is not trusted; an update needs the NTS clock", u.opt.Clock.Source())
+		return clockTime{}, backend.Refused(backend.StatusClock, "config update: the clock %s is not trusted; an update needs the NTS clock", u.opt.Clock.Source())
 	}
-	return u.readNow()
+	return u.readTime()
 }
 
 // trustedNow is the NTS clock's time, for the checks of lockedNow.
@@ -919,13 +989,21 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 	// the old set's signatures would still count (SG-ACTIVATE-02).
 	u.writeMu.Lock()
 	defer u.writeMu.Unlock()
-	now, err := u.configNow()
+	ct, err := u.configNow()
 	if err != nil {
 		return 0, none, err
 	}
 	u.mu.Lock()
-	u.reconcileLocked(now)
-	now = u.lastNow
+	u.reconcileLocked(ct)
+	// now is the time the checks read, arrival the time the wait runs
+	// from. On the coarse clock: the earliest and the latest end of its
+	// window, so a wrong coarse time neither shortens a wait nor lets a
+	// far activate_at through.
+	now, arrival := u.lastNow, u.lastNow
+	if ct.coarse {
+		now = max(ct.at, u.lastNow)
+		arrival = max(ct.late, now)
+	}
 	v, stuck, retry, signer, logSt := u.view, u.stuck, u.retry, u.signer, u.logSt
 	u.mu.Unlock()
 	if signer == nil {
@@ -942,18 +1020,18 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 		if err := upd.Verify(&v.locked.Approvers); err != nil {
 			return 0, none, backend.Refused(backend.StatusBadRequest, "config update: %v", err)
 		}
-		return u.again(ctx, raw, upd, ref, now)
+		return u.again(ctx, raw, upd, ref, ct)
 	}
 	if ref == refOf(*gs) {
 		// The update in force again. The record that named it was written
 		// after every check, so its hash is enough.
-		return u.again(ctx, raw, upd, ref, now)
+		return u.again(ctx, raw, upd, ref, ct)
 	}
 	if lg, _ := logSt.Group(b.Group); ref == refOf(*lg) {
 		// The update the record names as in force, which a pending update
 		// has replaced in the view: the view still needs its body to tell
 		// whether that one is a rotation.
-		return u.again(ctx, raw, upd, ref, now)
+		return u.again(ctx, raw, upd, ref, ct)
 	}
 	// A new locked update takes no change delay below the chain's floor.
 	// After the again paths: an update from before the floor that is in
@@ -992,6 +1070,15 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 	if err := checkPendingRevocations(upd, &v, &d, h, &u.opt.Setup.Chain); err != nil {
 		return 0, none, err
 	}
+	if ct.coarse && !timeOnly(d.Changes) {
+		var fields []string
+		for _, c := range d.Changes {
+			fields = append(fields, c.Field)
+		}
+		return 0, none, backend.Refused(backend.StatusClock,
+			"config update: no NTS time; on the coarse clock only an update that changes nothing but time_policy or time_servers is taken (this one changes %s); send it again once the NTS clock has time",
+			strings.Join(fields, ", "))
+	}
 	if b.Group == setupwire.GroupOpen && !slices.Equal(b.Open.TimeServers, v.open.TimeServers) {
 		// The clock must take the list when the update comes into force.
 		if err := CheckTimeServers(b.Open.TimeServers); err != nil {
@@ -1002,7 +1089,7 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 	if err := setupwire.CheckActivateAt(b.ActivateAt, now, wait); err != nil {
 		return 0, none, backend.Refused(backend.StatusBadRequest, "config update: %v", err)
 	}
-	at := setupwire.EffectiveActivation(b.ActivateAt, now, wait)
+	at := setupwire.EffectiveActivation(b.ActivateAt, arrival, wait)
 	// The core checks below run against the values the core holds, which
 	// lag the view while the core refused them.
 	if stuck != nil {
@@ -1018,7 +1105,7 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 		}
 		// The core's rules read the NTS clock. An update that keeps the
 		// slot times or the fork schedule passes them as it is, so it is
-		// taken also while only the coarse clock reads (readNow); one that
+		// taken also while only the coarse clock reads (readTime); one that
 		// changes them waits for the NTS quorum.
 		st := slotTimesOf(b.Locked)
 		if !slices.Equal(st, slotTimesOf(v.locked)) {
@@ -1071,23 +1158,23 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 	// which every reconcile takes, refuse if an update came into force since,
 	// and hold mu until the record is written, so none can come into force
 	// in between and be undone by it.
-	if now, err = u.configNow(); err != nil {
+	if ct, err = u.configNow(); err != nil {
 		return 0, none, err
 	}
 	u.mu.Lock()
-	u.reconcileLocked(now)
+	u.reconcileLocked(ct)
 	if !u.view.state.Equal(v.state) {
 		u.mu.Unlock()
 		return 0, none, backend.Refused(backend.StatusBadRequest, "config update: an update came into force while it was checked; send it again")
 	}
 	if err := u.opt.Log.SetState(wctx, next); err != nil {
 		// The record may have landed: follow the log's state (SETUP-STATE-01).
-		u.reconcileLocked(now)
+		u.reconcileLocked(ct)
 		u.mu.Unlock()
 		return 0, none, backend.Refused(backend.StatusStorage, "config update: record not written to the mark log: %v", err)
 	}
 	u.bodies[bodyID{b.Group, ref}] = upd
-	u.reconcileLocked(now)
+	u.reconcileLocked(ct)
 	st := u.stateLocked()
 	u.mu.Unlock()
 	var changed []string
@@ -1116,7 +1203,7 @@ func (u *Updates) Accept(ctx context.Context, raw []byte) (uint8, backend.SetupS
 // without a signature check, so its copy must not replace the envelope
 // verified at arrival (SG-RECOVERY-01). Decisions read only the hashed
 // body anyway.
-func (u *Updates) again(ctx context.Context, raw []byte, upd *setupwire.Update, ref updateRef, now uint64) (uint8, backend.SetupState, error) {
+func (u *Updates) again(ctx context.Context, raw []byte, upd *setupwire.Update, ref updateRef, now clockTime) (uint8, backend.SetupState, error) {
 	wctx, cancel := context.WithTimeout(ctx, logTimeout)
 	defer cancel()
 	if _, _, _, err := u.opt.Log.PutBody(wctx, raw); err != nil {
