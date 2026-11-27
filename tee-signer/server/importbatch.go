@@ -191,8 +191,7 @@ func (s *Server) checkBatchShare(req *backend.SealedImportRequest, pk backend.Pu
 			return err
 		}
 	}
-	var err error
-	if *secret, err = s.ImportKey.Open(req); err != nil {
+	if err := s.ImportKey.OpenInto(secret, req); err != nil {
 		return backend.Refused(backend.StatusBadKey, "%v", err)
 	}
 	if got, err := core.PubkeyOf(secret); err != nil || got != req.SharePubkey {

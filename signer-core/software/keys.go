@@ -30,11 +30,11 @@ type Share struct {
 // scalars in fixed buffers, which wipe clears, rather than on math/big
 // ints, whose words live on the heap and cannot be cleared.
 //
-// Copies this code does not control remain: the secret a caller passes by
-// value, the 32-byte buffer core.PubkeyOf takes by value, the C stack of
-// blst, and any spill the Go compiler makes. So the shares and the key
-// can stay in the process's memory after the split; the caller keeps that
-// memory out of core dumps and swap.
+// Copies this code does not control remain: the C stack of blst and any
+// spill the Go compiler makes. The secret comes by pointer, and
+// core.PubkeyOf copies it into C memory that it clears. So the shares and
+// the key can stay in the process's memory after the split; the caller
+// keeps that memory out of core dumps and swap.
 type scalar = C.blst_scalar
 
 func bytesOf(s *scalar) *[32]byte { return (*[32]byte)(unsafe.Pointer(s)) }

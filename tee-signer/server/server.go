@@ -1000,11 +1000,11 @@ func (s *Server) dispatch(ctx context.Context, f wire.Frame) ([]byte, error) {
 				return nil, err
 			}
 		}
-		secret, err := s.ImportKey.Open(&req)
-		if err != nil {
+		var secret [32]byte
+		defer clear(secret[:])
+		if err := s.ImportKey.OpenInto(&secret, &req); err != nil {
 			return nil, backend.Refused(backend.StatusBadKey, "%v", err)
 		}
-		defer clear(secret[:])
 		got, err := core.PubkeyOf(&secret)
 		if err != nil || got != req.SharePubkey {
 			return nil, backend.Refused(backend.StatusBadKey, "decrypted share does not match share_pubkey")
