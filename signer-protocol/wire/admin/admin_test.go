@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"encoding/hex"
 	"reflect"
 	"testing"
 
@@ -46,6 +47,30 @@ func TestImport(t *testing.T) {
 	}
 
 }
+
+// IMPORT_SHARE bytes, pinned: pubkey[48] secret[32] index:u64 flags:u8
+// block_slot:u64 source_epoch:u64 target_epoch:u64.
+func TestImportBytes(t *testing.T) {
+	imp := backend.ImportShareRequest{Pubkey: backend.Pubkey{0x91, 0x92}, Secret: [32]byte{0x51, 0x52, 31: 0x5f}, Index: 0x0102030405060708,
+		Interchange: &backend.Watermark{HasBlock: true, BlockSlot: 0x11, HasAttestation: true, SourceEpoch: 0x22, TargetEpoch: 0x33}}
+	pk, sk := "9192"+zeros(46), "5152"+zeros(29)+"5f"
+	for _, c := range []struct {
+		name string
+		w    *backend.Watermark
+		want string
+	}{
+		{"with maxima", imp.Interchange, pk + sk + "0102030405060708" + "03" + "0000000000000011" + "0000000000000022" + "0000000000000033"},
+		{"without maxima", nil, pk + sk + "0102030405060708" + "00" + zeros(24)},
+	} {
+		imp.Interchange = c.w
+		if got := hex.EncodeToString(EncodeImport(imp)); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// zeros is n zero bytes in hex.
+func zeros(n int) string { return hex.EncodeToString(make([]byte, n)) }
 
 func TestSealedImport(t *testing.T) {
 	req := backend.SealedImportRequest{Pubkey: backend.Pubkey{1}, SharePubkey: backend.Pubkey{2}, Index: 3,
