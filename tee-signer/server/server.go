@@ -770,7 +770,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 		cl = s.clientOf(&cs)
 		if cl.undated {
 			s.Log.Warn("tls handshake without trusted time: HEALTH only until the clock has a reading", "remote", c.RemoteAddr().String(),
-				"cert_sha256", hex.EncodeToString(cl.cert[:8]))
+				"cert_sha256", hex.EncodeToString(cl.cert[:8]), "tbs_sha256", hex.EncodeToString(cl.signed[:8]))
 		}
 	}
 	fc := &frameConn{Conn: c, timeout: frameTimeout, idle: s.Limits.IdleTimeout,
@@ -795,7 +795,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 				clear(f.Payload)
 			}
 			s.Log.Warn("refused and closed: client certificate", "remote", c.RemoteAddr().String(), "type", f.Type.String(),
-				"cert_sha256", hex.EncodeToString(cl.cert[:8]), "err", err)
+				"cert_sha256", hex.EncodeToString(cl.cert[:8]), "tbs_sha256", hex.EncodeToString(cl.signed[:8]), "err", err)
 			_ = c.SetWriteDeadline(time.Now().Add(frameTimeout))
 			_ = wire.WriteFrame(c, wire.Frame{Type: f.Type | wire.ResponseFlag, ID: f.ID, Payload: wire.EncodeError(err)})
 			return

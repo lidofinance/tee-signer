@@ -170,7 +170,8 @@ func (s *Server) checkUndated(cl *client, now time.Time) error {
 	}
 	cs := &tls.ConnectionState{PeerCertificates: cl.peer, VerifiedChains: chains}
 	cl.role, cl.notAfter, cl.undated, cl.peer, cl.revocable = attls.RoleOf(cs), attls.NotAfter(cs), false, nil, revocable
-	s.Log.Info("client certificate checked at trusted time", "role", cl.role.String(), "cert_sha256", hex.EncodeToString(cl.cert[:8]))
+	s.Log.Info("client certificate checked at trusted time", "role", cl.role.String(), "cert_sha256", hex.EncodeToString(cl.cert[:8]),
+		"tbs_sha256", hex.EncodeToString(cl.signed[:8]))
 	return nil
 }
 
@@ -282,11 +283,12 @@ func (s *Server) dispatchFor(ctx context.Context, f wire.Frame, cl *client) ([]b
 		clear(f.Payload)
 	}
 	role := attls.RoleNone
-	var cert []byte
+	var cert, tbs []byte
 	if cl != nil {
-		role, cert = cl.role, cl.cert[:8]
+		role, cert, tbs = cl.role, cl.cert[:8], cl.signed[:8]
 	}
-	s.Log.Warn("refused: client role", "type", f.Type.String(), "role", role.String(), "cert_sha256", hex.EncodeToString(cert))
+	s.Log.Warn("refused: client role", "type", f.Type.String(), "role", role.String(), "cert_sha256", hex.EncodeToString(cert),
+		"tbs_sha256", hex.EncodeToString(tbs))
 	return nil, backend.Refused(backend.StatusForbidden,
 		"%v: a client certificate of the %v role may not send this message (docs/protocol.md, \"Client roles\"; admin messages need extended key usage %v on the leaf and on its issuing intermediate, which has pathlen:0 and is signed by the root)",
 		f.Type, role, backend.AdminClientOID)

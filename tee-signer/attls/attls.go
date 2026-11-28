@@ -342,8 +342,9 @@ func WithRevoked(r *Revoked) Option {
 
 // Revoked is the set of client certificates the runner refuses (the
 // setup's revoked_client_certs). An entry is the SHA-256 of the DER of a
-// leaf, intermediate or CA certificate, which revokes that certificate in
-// every DER crypto/x509 takes for it (EncodingHashes), or the SHA-256 of a
+// leaf, intermediate or CA certificate, or of its TBSCertificate, which
+// revokes that certificate in every DER crypto/x509 takes for it
+// (EncodingHashes), or the SHA-256 of a
 // DER SubjectPublicKeyInfo, which revokes every certificate of that key.
 // A config update can change it while the
 // runner runs, so Update and Check may run at the same time. A nil or zero
@@ -421,6 +422,13 @@ func (r *Revoked) CheckHashes(hs []CertHash) error {
 	if r == nil {
 		return nil
 	}
+	// A certificate without its shortest form could pass in another DER
+	// whatever the set lists, so it is refused before the set is read.
+	for _, h := range hs {
+		if h.Err != nil {
+			return fmt.Errorf("%w; refused, as the revocation check cannot cover its other DERs", h.Err)
+		}
+	}
 	s := r.set.Load()
 	if s == nil || len(s.m) == 0 {
 		return nil
@@ -439,12 +447,16 @@ func (r *Revoked) CheckHashes(hs []CertHash) error {
 }
 
 // CertHash names one certificate for the revocation check: Certs are the
-// SHA-256 of each DER crypto/x509 takes for it (EncodingHashes), Key that
+// SHA-256 of its TBSCertificate and of each DER crypto/x509 takes for it
+// (EncodingHashes), Key that
 // of its DER SubjectPublicKeyInfo, Name its common name for errors.
 type CertHash struct {
 	Certs [][32]byte
 	Key   [32]byte
 	Name  string
+	// Err: the certificate has no shortest form to hash
+	// (EncodingHashes), so CheckHashes refuses it.
+	Err error
 }
 
 // CertHashes are the hashes of every certificate of chains, each
@@ -460,15 +472,18 @@ func CertHashes(chains [][]*x509.Certificate) []CertHash {
 				continue
 			}
 			seen[h] = true
-			out = append(out, CertHash{Certs: EncodingHashes(c), Key: sha256.Sum256(c.RawSubjectPublicKeyInfo), Name: c.Subject.CommonName})
+			certs, err := EncodingHashes(c)
+			out = append(out, CertHash{Certs: certs, Key: sha256.Sum256(c.RawSubjectPublicKeyInfo), Name: c.Subject.CommonName, Err: err})
 		}
 	}
 	return out
 }
 
-// EncodingHashes are the SHA-256 of c.Raw and of each DER that crypto/x509
-// takes as the same certificate, signed by the same issuer, written in its
-// shortest form. A revocation lists the hash of the DER the issuer wrote;
+// EncodingHashes are the SHA-256 of c.RawTBSCertificate, of c.Raw and of
+// each DER that crypto/x509 takes as the same certificate, signed by the
+// same issuer, written in its shortest form. A revocation lists the hash
+// of the DER the issuer wrote, or of its TBSCertificate, which every DER
+// of the certificate holds as it is;
 // the holder of the certificate can write another DER of it without any
 // key, and crypto/x509 (Go 1.26) takes these:
 //
@@ -487,15 +502,23 @@ func CertHashes(chains [][]*x509.Certificate) []CertHash {
 // AlgorithmIdentifier, BIT STRING with no unused bits of c.Signature },
 // and for ECDSA also that form with n-s for each curve crypto/x509 parses.
 // A revocation listed by the hash of any of these forms holds against all
-// of them. TestRevokedCertificateEveryEncoding checks each form and the
-// ones crypto/x509 refuses.
-func EncodingHashes(c *x509.Certificate) [][32]byte {
-	out := [][32]byte{sha256.Sum256(c.Raw)}
+// of them. An issuer that wrote a DER that is not the shortest (bytes
+// after the signature, say) gives a hash that the shortest form does not
+// match; the TBSCertificate hash matches both.
+// TestRevokedCertificateEveryEncoding checks each form and the ones
+// crypto/x509 refuses. An error means encoding/asn1 could not read c
+// again, so its shortest form is unknown.
+func EncodingHashes(c *x509.Certificate) ([][32]byte, error) {
+	out := [][32]byte{sha256.Sum256(c.RawTBSCertificate), sha256.Sum256(c.Raw)}
+	var failed error
 	add := func(sig []byte) {
-		if der, ok := shortestDER(c, sig); ok {
-			if h := sha256.Sum256(der); !slices.Contains(out, h) {
-				out = append(out, h)
-			}
+		der, err := shortestDER(c, sig)
+		if err != nil {
+			failed = err
+			return
+		}
+		if h := sha256.Sum256(der); !slices.Contains(out, h) {
+			out = append(out, h)
 		}
 	}
 	add(c.Signature)
@@ -521,26 +544,34 @@ func EncodingHashes(c *x509.Certificate) [][32]byte {
 			}
 		}
 	}
-	return out
+	if failed != nil {
+		return nil, failed
+	}
+	return out, nil
 }
+
+// reparse reads a DER element for shortestDER; a test makes it fail.
+var reparse = asn1.Unmarshal
 
 // shortestDER is c with the signature sig in its shortest DER: SEQUENCE {
 // RawTBSCertificate, the outer AlgorithmIdentifier of c.Raw, BIT STRING
 // with no unused bits of sig }.
-func shortestDER(c *x509.Certificate, sig []byte) ([]byte, bool) {
+func shortestDER(c *x509.Certificate, sig []byte) ([]byte, error) {
 	var outer asn1.RawValue
-	if _, err := asn1.Unmarshal(c.Raw, &outer); err != nil || !bytes.HasPrefix(outer.Bytes, c.RawTBSCertificate) {
-		return nil, false
+	if _, err := reparse(c.Raw, &outer); err != nil {
+		return nil, fmt.Errorf("attls: certificate %q cannot be read again: %w", c.Subject.CommonName, err)
+	}
+	if !bytes.HasPrefix(outer.Bytes, c.RawTBSCertificate) {
+		return nil, fmt.Errorf("attls: certificate %q cannot be read again: no TBSCertificate first", c.Subject.CommonName)
 	}
 	var alg asn1.RawValue
-	if _, err := asn1.Unmarshal(outer.Bytes[len(c.RawTBSCertificate):], &alg); err != nil {
-		return nil, false
+	if _, err := reparse(outer.Bytes[len(c.RawTBSCertificate):], &alg); err != nil {
+		return nil, fmt.Errorf("attls: certificate %q cannot be read again: %w", c.Subject.CommonName, err)
 	}
-	der, err := asn1.Marshal(struct {
+	return asn1.Marshal(struct {
 		TBS, Alg asn1.RawValue
 		Sig      asn1.BitString
 	}{asn1.RawValue{FullBytes: c.RawTBSCertificate}, asn1.RawValue{FullBytes: alg.FullBytes}, asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}})
-	return der, err == nil
 }
 
 // WithChain names the chain the runner signs for in its TLS certificate:

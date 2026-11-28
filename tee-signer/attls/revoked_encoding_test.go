@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -371,8 +372,12 @@ func TestRevokedCertificateEveryEncoding(t *testing.T) {
 		} {
 			r := &Revoked{}
 			r.Set([][32]byte{sha256.Sum256(c.cert.cert.Raw)})
-			if err := r.Check([][]*x509.Certificate{c.chain(c.cert.cert)}); err == nil {
-				t.Fatalf("%s %s as issued: not refused", alg, c.what)
+			byTBS := &Revoked{}
+			byTBS.Set([][32]byte{sha256.Sum256(c.cert.cert.RawTBSCertificate)})
+			for _, set := range []*Revoked{r, byTBS} {
+				if err := set.Check([][]*x509.Certificate{c.chain(c.cert.cert)}); err == nil {
+					t.Fatalf("%s %s as issued: not refused", alg, c.what)
+				}
 			}
 			for _, e := range encodings(t, c.cert, c.issuer) {
 				name := alg + " " + c.what + ": " + e.name
@@ -387,10 +392,12 @@ func TestRevokedCertificateEveryEncoding(t *testing.T) {
 				if !bytes.Equal(x.RawTBSCertificate, c.cert.cert.RawTBSCertificate) || bytes.Equal(x.Raw, c.cert.cert.Raw) {
 					t.Fatalf("%s: not another DER of the same certificate", name)
 				}
-				if err := r.Check([][]*x509.Certificate{c.chain(x)}); err == nil {
-					t.Errorf("%s: a revoked certificate passes", name)
-				} else {
-					wantContains(t, name, err, "is revoked")
+				for i, set := range []*Revoked{r, byTBS} {
+					if err := set.Check([][]*x509.Certificate{c.chain(x)}); err == nil {
+						t.Errorf("%s: a revoked certificate passes (entry %d: 0 DER hash, 1 TBS hash)", name, i)
+					} else {
+						wantContains(t, name, err, "is revoked")
+					}
 				}
 			}
 		}
@@ -462,4 +469,40 @@ func TestRevokedReencodedAtHandshake(t *testing.T) {
 	revoked.Set([][32]byte{sha256.Sum256(inter.cert.Raw)})
 	expect("leaf under the revoked intermediate in another DER", leaf, [][]byte{leaf.cert.Raw, interNeg}, false)
 	expect("other leaf under the revoked intermediate in another DER", other, [][]byte{other.cert.Raw, interNeg}, false)
+}
+
+// An issuer may write a DER that is not the shortest: here with bytes
+// after the signature. An entry of the SHA-256 of its TBSCertificate
+// refuses that DER and the shortest one the holder can send instead.
+func TestRevokedByTBSHashNonCanonicalIssued(t *testing.T) {
+	root := encIssue(t, nil, "ecdsa-p256", "root", true)
+	leaf := encIssue(t, root, "ecdsa-p256", "client", false)
+	p := splitCert(t, leaf.cert.Raw)
+	p.rest = []byte{0x05, 0x00}
+	issued, ok := takes(p.join(), root.cert)
+	if !ok {
+		t.Fatal("the issued DER with bytes after the signature does not verify")
+	}
+	shortest := leaf.cert
+	r := &Revoked{}
+	r.Set([][32]byte{sha256.Sum256(issued.RawTBSCertificate)})
+	for name, c := range map[string]*x509.Certificate{"as issued": issued, "shortest DER": shortest} {
+		wantContains(t, name, r.Check([][]*x509.Certificate{{c, root.cert}}), "is revoked")
+	}
+}
+
+// A certificate whose DER encoding/asn1 cannot read again has no shortest
+// form to hash, so the revocation check refuses it rather than match
+// c.Raw alone. crypto/x509 and encoding/asn1 take the same DER for the
+// outer SEQUENCE and the AlgorithmIdentifier, so no such certificate was
+// found; the test forces the error through reparse.
+func TestRevokedUnreadableCertificate(t *testing.T) {
+	root := encIssue(t, nil, "ecdsa-p256", "root", true)
+	leaf := encIssue(t, root, "ecdsa-p256", "client", false)
+	old := reparse
+	t.Cleanup(func() { reparse = old })
+	reparse = func([]byte, any) ([]byte, error) { return nil, errors.New("test: unreadable") }
+	for name, r := range map[string]*Revoked{"empty set": {}, "another entry": func() *Revoked { x := &Revoked{}; x.Set([][32]byte{{1}}); return x }()} {
+		wantContains(t, name, r.Check([][]*x509.Certificate{{leaf.cert, root.cert}}), "cannot be read again")
+	}
 }

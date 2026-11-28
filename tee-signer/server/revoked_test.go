@@ -286,7 +286,7 @@ func TestRevocationBodyUnreadableAtStart(t *testing.T) {
 			t.Fatalf("pending %v: body unreadable: incomplete %v, %d entries", pendingAtStart, r.Incomplete(), r.Len())
 		}
 		cl := &client{role: attls.RoleSigning, notAfter: time.Unix(1<<40, 0),
-			revocable: attls.CertHashes([][]*x509.Certificate{{{Raw: []byte("leaf")}}})}
+			revocable: attls.CertHashes([][]*x509.Certificate{{newTestCA(t, nil, nil, nil).cert}})}
 		for _, typ := range []wire.MsgType{wire.TypePublicKeys, wire.TypeSign} {
 			if err := e.srv.stillValid(cl, typ); refusedWith(err) != backend.StatusForbidden || !strings.Contains(err.Error(), "unknown") {
 				t.Fatalf("pending %v: %v while the set is incomplete: %v", pendingAtStart, typ, err)
