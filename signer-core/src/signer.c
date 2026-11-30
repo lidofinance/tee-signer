@@ -1299,9 +1299,10 @@ int sc_sign_contribution_and_proof(sc_signer *s, const uint8_t pubkey[SC_PUBKEY_
     return SC_OK;
 }
 
-/* Domain types sc_sign_root accepts. The last three are Gloas types: none
- * is slashable (no slashing container covers them), and the core signs them
- * only from the Gloas fork epoch on. */
+/* Domain types sc_sign_root accepts. The Gloas types (beacon builder 0x0b,
+ * PTC attester 0x0c, proposer preferences 0x0d) are not here: a bare root
+ * would skip the one-per-slot, own-block, fee recipient and gas limit checks
+ * of the typed calls, so only those calls sign them. */
 static const uint8_t ROOT_DOMAINS[][SC_DOMAIN_TYPE_LEN] = {
     {0x02, 0, 0, 0}, /* DOMAIN_RANDAO */
     {0x05, 0, 0, 0}, /* DOMAIN_SELECTION_PROOF */
@@ -1309,11 +1310,7 @@ static const uint8_t ROOT_DOMAINS[][SC_DOMAIN_TYPE_LEN] = {
     {0x07, 0, 0, 0}, /* DOMAIN_SYNC_COMMITTEE */
     {0x08, 0, 0, 0}, /* DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF */
     {0x09, 0, 0, 0}, /* DOMAIN_CONTRIBUTION_AND_PROOF */
-    {0x0b, 0, 0, 0}, /* DOMAIN_BEACON_BUILDER (Gloas, payload envelope) */
-    {0x0c, 0, 0, 0}, /* DOMAIN_PTC_ATTESTER (Gloas) */
-    {0x0d, 0, 0, 0}, /* DOMAIN_PROPOSER_PREFERENCES (Gloas) */
 };
-#define ROOT_DOMAINS_FIRST_GLOAS 6
 
 int sc_sign_root(sc_signer *s, const uint8_t pubkey[SC_PUBKEY_LEN],
                  const uint8_t domain_type[SC_DOMAIN_TYPE_LEN], uint64_t epoch,
@@ -1336,8 +1333,6 @@ int sc_sign_root(sc_signer *s, const uint8_t pubkey[SC_PUBKEY_LEN],
             break;
     if (i == n)
         return SC_ERR_POLICY_DOMAIN;
-    if (i >= ROOT_DOMAINS_FIRST_GLOAS && (rc = sc_policy_check_gloas(&s->cfg, epoch)) != SC_OK)
-        return rc;
     if (memcmp(domain_type, SC_DOMAIN_RANDAO, SC_DOMAIN_TYPE_LEN) == 0) {
         sc_htr_uint64(epoch, want);
         if (memcmp(want, object_root, SC_ROOT_LEN) != 0)

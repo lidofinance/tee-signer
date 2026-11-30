@@ -127,15 +127,15 @@ aggregate its form (Gloas's progressive Attestation from the Gloas fork
 epoch on, `SC_ERR_POLICY_FORK` otherwise). The signer TA and the cloud
 runner both sign these messages through them.
 
-`sc_sign_root` signs a caller-supplied object root for the nine types that
+`sc_sign_root` signs a caller-supplied object root for the six types that
 need no slashing protection (RANDAO, selection proof, aggregate and proof,
 sync committee message, sync committee selection proof, contribution and
-proof, and the three Gloas types beacon builder, PTC attester and proposer
-preferences, from the Gloas fork epoch on) and refuses every other domain
-type with `SC_ERR_POLICY_DOMAIN`. The epoch must pass the clock horizon, and
-a RANDAO root must equal `hash_tree_root(epoch)`. For the other eight types
-the core does not see the message content (see "Gloas" below for what the
-bare Gloas roots skip). Only the cloud runner's generic path calls it: a bare root
+proof) and refuses every other domain type with `SC_ERR_POLICY_DOMAIN`.
+That includes the three Gloas types beacon builder, PTC attester and
+proposer preferences, before and after the Gloas fork (see "Gloas" below).
+The epoch must pass the clock horizon, and
+a RANDAO root must equal `hash_tree_root(epoch)`. For the other five types
+the core does not see the message content. Only the cloud runner's generic path calls it: a bare root
 from a generic `Sign` of a stock client, behind the runner's
 `allow_unverified_nonslashable` switch.
 
@@ -470,12 +470,12 @@ Gloas (EIP-7732) adds three message types a validator signs
 Each is refused with `SC_ERR_POLICY_FORK` unless `gloas_scheduled` is 1 and
 the message's epoch is at or past `gloas_fork_epoch`. A zeroed config leaves
 Gloas off, and `sc_signer_init` refuses a Gloas epoch that is not an epoch of
-`forks[]`. `sc_sign_root` also signs the three new domain types as bare
-roots, from the Gloas fork epoch on, for the runner's generic path
-(`signer_core.h`, `sc_sign_root`). A bare root carries an epoch, not a slot,
-so that path skips every rule in the table above except the clock horizon
-and the fork gate. Validators never sign a bid: a self-build bid carries the
-point at infinity (`validator.md`).
+`forks[]`. `sc_sign_root` refuses the three new domain types
+(`SC_ERR_POLICY_DOMAIN`), before and after the fork. A bare root carries an
+epoch, not a slot, and no message content, so that path would skip every
+rule in the table above except the clock horizon; only the typed calls
+sign these messages. Validators never sign a bid: a self-build bid carries
+the point at infinity (`validator.md`).
 
 The envelope comes as `sc_payload_envelope`: every fixed-size field as a
 value, and `logs_bloom`, `extra_data`, `transactions`, `withdrawals`,
@@ -489,11 +489,10 @@ None of the three is slashable in the spec. A threshold signer still should
 not let two quorums of shares sign two PTC votes or two envelopes for one
 slot, so the typed calls refuse a PTC vote or envelope at or below the slot
 of the last one signed (`SC_ERR_EQUIVOCATION`), except an exact repeat of
-that last one. The bare-root path does not keep this rule: it signs any
-number of PTC or envelope roots for one epoch. The runner takes bare roots
-of these types only when the chain config sets
-`allow_unverified_nonslashable` (`signer-protocol/docs/protocol.md`), and
-a client that has the typed message sends the typed kind instead. The two slot bounds need no new field in the stored mark: they
+that last one. The bare-root path cannot keep this rule, which is one
+reason `sc_sign_root` refuses these domain types; the runner refuses root
+types 7 to 9 whatever `allow_unverified_nonslashable` says
+(`signer-protocol/docs/protocol.md`). The two slot bounds need no new field in the stored mark: they
 share the block bound. Before signing a PTC vote or envelope above the stored
 block bound, the core raises that bound (`sc_slashing_cover_slot` per
 validator, `sc_slashing_cover_device` per device, one write); after a restart

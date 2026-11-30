@@ -798,8 +798,7 @@ static void op_root(fz_in *in, int v)
     check_status(rc);
     if (rc == SC_OK)
         FUZZ_CHECK(domain[1] == 0 && domain[2] == 0 && domain[3] == 0 &&
-                   (domain[0] == 2 || (domain[0] >= 5 && domain[0] <= 9) ||
-                    (domain[0] >= 0x0b && domain[0] <= 0x0d)));
+                   (domain[0] == 2 || (domain[0] >= 5 && domain[0] <= 9)));
 }
 
 static void op_import(fz_in *in, int v)

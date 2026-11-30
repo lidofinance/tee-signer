@@ -54,14 +54,15 @@ type Config struct {
 	// AllowUnverifiedNonslashable lets the runner sign bare roots
 	// (RootMessage) of every type but RANDAO: selection proof, aggregate and
 	// proof, sync committee message, sync selection proof, contribution and
-	// proof, and from the Gloas fork on PTC vote, payload envelope and
-	// proposer preferences. A generic Sign sends them for stock clients
+	// proof. A generic Sign sends them for stock clients
 	// when it cannot find the message behind the root. The runner cannot
-	// check those: each such signature is unverified. They cannot slash. As
-	// bare roots the Gloas ones skip the fee recipient, gas limit and
-	// one-per-slot checks of their typed kinds. Off
+	// check those: each such signature is unverified. They cannot slash. Off
 	// (absent) refuses them all. The typed kinds (9 to 13) carry the whole
-	// message, the core checks it, and they sign whatever this says.
+	// message, the core checks it, and they sign whatever this says. The
+	// Gloas roots (PTC vote, payload envelope, proposer preferences) are
+	// refused whatever this says: as bare roots they would skip the fee
+	// recipient, gas limit, own-block and one-per-slot checks of their
+	// typed kinds.
 	AllowUnverifiedNonslashable bool `json:"allow_unverified_nonslashable"`
 
 	// Preset is the consensus preset whose sizes the aggregate and sync

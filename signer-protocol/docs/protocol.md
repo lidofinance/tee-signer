@@ -131,7 +131,7 @@ that; a client that needs to tell causes apart reads `detail`.
 | 8 | `SC_ERR_CLOCK` | no trusted time (the NTS clock lacks a quorum, or the clock is not trusted for a config update) | later |
 | 9 to 12 | `SC_ERR_SLASH_BLOCK`, `_SOURCE`, `_TARGET`, `_SOURCE_GT_TARGET` | slashing protection refused | no |
 | 13 | `SC_ERR_POLICY_FUTURE` | the message's epoch is past the clock horizon, or the slot of a block, attestation, PTC vote or envelope has not started (2 s margin, `SC_SLOT_MARGIN_SECONDS`) | no (only once the clock catches up) |
-| 14 to 20 | `SC_ERR_POLICY_EXIT` (no longer sent), `_FEE_RECIPIENT`, `_GAS_LIMIT`, `_TIMESTAMP`, `_PUBKEY`, `_INDEX`, `_DOMAIN` | policy refused; `_DOMAIN` also for root types 2 to 6 without `allow_unverified_nonslashable` | no (until a config update) |
+| 14 to 20 | `SC_ERR_POLICY_EXIT` (no longer sent), `_FEE_RECIPIENT`, `_GAS_LIMIT`, `_TIMESTAMP`, `_PUBKEY`, `_INDEX`, `_DOMAIN` | policy refused; `_DOMAIN` also for root types 2 to 6 without `allow_unverified_nonslashable`, and always for root types 7 to 9 | no (until a config update) |
 | 21 | `SC_ERR_POLICY_FORK` | Gloas: a message before the Gloas fork, Gloas not in the chain config, or an aggregate form that does not fit the fork | no |
 | 22 | `SC_ERR_POLICY_BUILDER` | Gloas: an envelope of another builder | no |
 | 23 | `SC_ERR_POLICY_ENVELOPE` | Gloas: an envelope not for the last block this validator signed | no |
@@ -363,9 +363,9 @@ Root message types (Web3Signer names):
 | 4 | SYNC_COMMITTEE_MESSAGE | 0x07000000 |
 | 5 | SYNC_COMMITTEE_SELECTION_PROOF | 0x08000000 |
 | 6 | SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF | 0x09000000 |
-| 7 | PAYLOAD_ATTESTATION_MESSAGE, PAYLOAD_ATTESTATION (Gloas PTC vote) | 0x0c000000 |
-| 8 | EXECUTION_PAYLOAD_ENVELOPE (Gloas) | 0x0b000000 |
-| 9 | PROPOSER_PREFERENCES (Gloas) | 0x0d000000 |
+| 7 | PAYLOAD_ATTESTATION_MESSAGE, PAYLOAD_ATTESTATION (Gloas PTC vote) | 0x0c000000, always refused (`POLICY_DOMAIN`); typed kind only |
+| 8 | EXECUTION_PAYLOAD_ENVELOPE (Gloas) | 0x0b000000, always refused (`POLICY_DOMAIN`); typed kind only |
+| 9 | PROPOSER_PREFERENCES (Gloas) | 0x0d000000, always refused (`POLICY_DOMAIN`); typed kind only |
 
 The runner recomputes the domain from the type, the epoch and its own
 chain config. It refuses a mismatch (`DOMAIN_MISMATCH`), refuses an epoch
@@ -385,11 +385,13 @@ unverified. HEALTH reports the switch
 (`allow_unverified_nonslashable`) and the count since start
 (`unverified_signatures`).
 
-Types 7 to 9 sign from the Gloas fork epoch on, under the same switch.
-A root carries an epoch, not a slot, so the runner cannot apply the checks
-of the typed kinds to them: one PTC vote and one envelope per slot, the
-fee recipient and the gas limit. None of these messages is slashable.
-A client that has the message sends the typed kind instead.
+Types 7 to 9 are refused with `POLICY_DOMAIN` (20) whatever the switch
+says, before and after the Gloas fork. A root carries an epoch, not a slot,
+and no message content, so the runner cannot apply the checks of the typed
+kinds to them: one PTC vote and one envelope per slot, the envelope's own
+block, the fee recipient and the gas limit. A client sends the typed kind.
+The bare-root domain types the runner can sign are 0x02, 0x05, 0x06, 0x07,
+0x08 and 0x09, the same six as the setup's `bare_root_domains` allows.
 
 Web3Signer BLOCK and BLOCK_V2 map to kind 2: the caller sends the block
 header. Not covered: DEPOSIT, and BLS_TO_EXECUTION_CHANGE (signed by the

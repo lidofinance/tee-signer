@@ -147,8 +147,8 @@ const (
 	RootSyncCommitteeMessage              RootType = 4 // SYNC_COMMITTEE_MESSAGE
 	RootSyncCommitteeSelectionProof       RootType = 5 // SYNC_COMMITTEE_SELECTION_PROOF
 	RootSyncCommitteeContributionAndProof RootType = 6 // SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF
-	// Gloas, for stock clients that send them as a generic Sign. The
-	// core signs them from the Gloas fork epoch on. None is slashable.
+	// Gloas. The backend never signs these as roots (TypedOnly): the
+	// typed kinds carry the message and sign them. The numbers stay taken.
 	RootPayloadAttestation  RootType = 7 // PAYLOAD_ATTESTATION (PTC vote), DOMAIN_PTC_ATTESTER
 	RootPayloadEnvelope     RootType = 8 // EXECUTION_PAYLOAD_ENVELOPE, DOMAIN_BEACON_BUILDER
 	RootProposerPreferences RootType = 9 // PROPOSER_PREFERENCES, DOMAIN_PROPOSER_PREFERENCES
@@ -184,17 +184,27 @@ func (t RootType) DomainType() (DomainType, bool) {
 // root the core checks against the epoch. Aggregates and contributions
 // reach it as the root the signing client computed; a selection proof, a sync
 // committee message and a sync selection proof carry a slot, a block root
-// or a subcommittee the root message does not hold. The Gloas roots skip
-// the typed kinds' checks: one PTC vote and one envelope per slot, the
-// envelope's block, builder index and fee recipient, and the bound index,
-// fee recipient and gas limit of proposer preferences. Only the switch
+// or a subcommittee the root message does not hold. Only the switch
 // allow_unverified_nonslashable lets them through; the typed kinds carry
-// the whole message.
+// the whole message. The Gloas types are not here: no switch lets them
+// through (TypedOnly).
 func (t RootType) Unverified() bool {
 	switch t {
 	case RootAggregationSlot, RootAggregateAndProof, RootSyncCommitteeMessage,
-		RootSyncCommitteeSelectionProof, RootSyncCommitteeContributionAndProof,
-		RootPayloadAttestation, RootPayloadEnvelope, RootProposerPreferences:
+		RootSyncCommitteeSelectionProof, RootSyncCommitteeContributionAndProof:
+		return true
+	}
+	return false
+}
+
+// TypedOnly reports whether the backend refuses a root of this type
+// whatever allow_unverified_nonslashable says: the Gloas types. As a root
+// they would skip the typed kinds' checks: one PTC vote and one envelope
+// per slot, the envelope's block, builder index and fee recipient, and the
+// bound index, fee recipient and gas limit of proposer preferences.
+func (t RootType) TypedOnly() bool {
+	switch t {
+	case RootPayloadAttestation, RootPayloadEnvelope, RootProposerPreferences:
 		return true
 	}
 	return false

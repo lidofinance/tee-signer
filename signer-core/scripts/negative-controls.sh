@@ -108,8 +108,9 @@ mutant root-any-domain src/signer.c 's/^    if (i == n)$/    if (0)/' \
   test_unit "$CORE_DIR/tests/data"
 mutant root-randao-unchecked src/signer.c 's/if (memcmp(want, object_root, SC_ROOT_LEN) != 0)/if (0)/' \
   test_unit "$CORE_DIR/tests/data"
-# sc_sign_root: a Gloas domain type signed before the Gloas fork epoch.
-mutant root-gloas-before-fork src/signer.c 's/if (i >= ROOT_DOMAINS_FIRST_GLOAS \&\& /if (0 \&\& /' \
+# sc_sign_root: the Gloas domain types (envelope, PTC vote, proposer
+# preferences) back among the bare-root domains.
+mutant root-gloas-domains src/signer.c 's|{0x09, 0, 0, 0}, /\* DOMAIN_CONTRIBUTION_AND_PROOF \*/|& {0x0b, 0, 0, 0}, {0x0c, 0, 0, 0}, {0x0d, 0, 0, 0},|' \
   test_unit "$CORE_DIR/tests/data"
 # sc_signer_set_schedule: no margin epoch, activate_at ignored, sums that
 # wrap, and the Gloas state left out of the comparison.

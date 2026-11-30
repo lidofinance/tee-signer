@@ -362,10 +362,14 @@ directly.
 RANDAO_REVEAL, AGGREGATION_SLOT, AGGREGATE_AND_PROOF, SYNC_COMMITTEE_*
 types as object root and domain). For root messages the runner recomputes
 the domain from its own chain config and refuses a mismatch, and the C
-core accepts only the nine non-slashable domain types (six always, and the
-three Gloas ones from the Gloas fork epoch on; `signer-core/README.md`,
-`sc_sign_root`), so this path cannot sign a block, vote, exit or
-registration. Every other message comes with
+core accepts only six non-slashable domain types (RANDAO, selection proof,
+aggregate and proof, sync committee, sync committee selection proof,
+contribution and proof; `signer-core/README.md`, `sc_sign_root`), so this
+path cannot sign a block, vote, exit or registration. It cannot sign a
+Gloas PTC vote, payload envelope or proposer preferences either: the
+runner and the C core refuse root types 7, 8 and 9 (`POLICY_DOMAIN`),
+before and after the Gloas fork, and those messages sign only as typed
+kinds, with their checks. Every other message comes with
 `SignRequest.Domain`, the domain the caller computed; the runner refuses it
 with `DOMAIN_MISMATCH` when its chain config and fork schedule give the
 message another one (`signer-protocol/docs/protocol.md`, "SIGN kinds").
@@ -385,7 +389,10 @@ reports the switch. The risk: anyone holding a runner client certificate
 can get aggregate and contribution signatures on any root. These cannot
 slash and move no funds; a bad aggregate under the validator's name can
 cost peer score. RANDAO reveals, selection proofs and sync committee
-messages are not affected by the switch.
+messages are not affected by the switch. The switch does not reach the
+Gloas root types 7, 8 and 9: the runner refuses them on or off, so the fee
+recipient list, the gas limit range, the own-block check and the
+one-per-slot rule of the typed kinds hold for every caller.
 
 Two implementations: `remote.New("tcp:host:port" | "unix:/path" |
 "vsock:cid:port")` and `software.New(cfg, ...)` (`signer-core/software`,

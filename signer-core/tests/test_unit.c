@@ -611,8 +611,8 @@ static void test_sign_root(void)
     CHECK(memcmp(sig, sig2, 96) == 0);
 
     /* Every other domain type is refused, before the clock is read, and the
-     * signature buffer is left as it was. The Gloas types (0x0b to 0x0d,
-     * test_gloas_sign_root) are refused here too: this chain has no Gloas. */
+     * signature buffer is left as it was. That includes the Gloas types
+     * (0x0b to 0x0d; test_gloas_sign_root has them with Gloas in force). */
     memset(obj, 0x55, 32);
     memset(keep, 0xee, 96);
     int refused = 0;
@@ -624,8 +624,7 @@ static void test_sign_root(void)
         if (ok)
             continue;
         memcpy(sig, keep, 96);
-        CHECK_RC(sc_sign_root(s, k.pk, dt, E, obj, sig),
-                 b >= 0x0b && b <= 0x0d ? SC_ERR_POLICY_FORK : SC_ERR_POLICY_DOMAIN);
+        CHECK_RC(sc_sign_root(s, k.pk, dt, E, obj, sig), SC_ERR_POLICY_DOMAIN);
         CHECK(memcmp(sig, keep, 96) == 0);
         refused++;
     }
@@ -2519,17 +2518,19 @@ static void test_gloas_import(void)
     }
 }
 
-/* sc_sign_root with the Gloas domain types (the cloud runner's unverified
- * path for stock clients): signed under the Gloas fork version from the fork
- * epoch on, within the clock horizon, with no slot rule and no mark write;
- * before the fork refused before the clock is read. */
+/* sc_sign_root refuses the Gloas domain types (beacon builder, PTC attester,
+ * proposer preferences) with Gloas in force as before the fork: a bare root
+ * would skip the one-per-slot, own-block, fee recipient and gas limit checks
+ * of the typed calls. Refused before the clock is read, signature buffer
+ * untouched, no mark write. The typed call still signs. */
 static void test_gloas_sign_root(void)
 {
     static const uint8_t *const types[3] = {SC_DOMAIN_BEACON_BUILDER, SC_DOMAIN_PTC_ATTESTER,
                                             SC_DOMAIN_PROPOSER_PREFERENCES};
+    static const uint64_t epochs[] = {G - 1, G, G + 1, G + 2, G + 3};
     host_t h = {0};
     sc_config cfg;
-    uint8_t sig[96], sig2[96], keep[96], obj[32], root[32];
+    uint8_t sig[96], keep[96], obj[32];
     make_gloas_config(&cfg);
     set_epoch(&h, G);
     sc_signer *s = new_signer(&h, &cfg, 8, 4);
@@ -2539,34 +2540,34 @@ static void test_gloas_sign_root(void)
     memset(keep, 0xee, 96);
     for (int i = 0; i < 3; i++) {
         memset(obj, 0x60 + i, 32);
-        CHECK_RC(sc_sign_root(s, k.pk, types[i], G, obj, sig), SC_OK);
-        root_with(types[i], V_GLOAS, cfg.genesis_validators_root, obj, root);
-        CHECK_RC(sc_bls_verify(k.share_pk, root, 32, sig), SC_OK);
-        /* A second, different root at the same epoch signs too: a bare root
-         * carries no slot, so the typed calls' one-per-slot rule cannot apply. */
-        memset(obj, 0x70 + i, 32);
-        CHECK_RC(sc_sign_root(s, k.pk, types[i], G, obj, sig2), SC_OK);
-        CHECK(memcmp(sig, sig2, 96) != 0);
-        /* Clock horizon: clock epoch G, max_epochs_ahead 2. */
-        CHECK_RC(sc_sign_root(s, k.pk, types[i], G + 2, obj, sig), SC_OK);
-        CHECK_RC(sc_sign_root(s, k.pk, types[i], G + 3, obj, sig), SC_ERR_POLICY_FUTURE);
-        /* Before the fork: refused, signature buffer untouched. */
-        memcpy(sig, keep, 96);
-        CHECK_RC(sc_sign_root(s, k.pk, types[i], G - 1, obj, sig), SC_ERR_POLICY_FORK);
-        CHECK(memcmp(sig, keep, 96) == 0);
+        for (size_t j = 0; j < sizeof epochs / sizeof epochs[0]; j++) {
+            memcpy(sig, keep, 96);
+            CHECK_RC(sc_sign_root(s, k.pk, types[i], epochs[j], obj, sig), SC_ERR_POLICY_DOMAIN);
+            CHECK(memcmp(sig, keep, 96) == 0);
+        }
     }
-    /* The fork check comes before the clock read. */
+    /* The domain check comes before the clock read. */
     h.fail_clock = 1;
-    CHECK_RC(sc_sign_root(s, k.pk, SC_DOMAIN_PTC_ATTESTER, G - 1, obj, sig), SC_ERR_POLICY_FORK);
-    CHECK_RC(sc_sign_root(s, k.pk, SC_DOMAIN_PTC_ATTESTER, G, obj, sig), SC_ERR_CLOCK);
+    for (int i = 0; i < 3; i++)
+        CHECK_RC(sc_sign_root(s, k.pk, types[i], G, obj, sig), SC_ERR_POLICY_DOMAIN);
     h.fail_clock = 0;
     /* DOMAIN_BUILDER_DEPOSIT (0x0E, a builder's proof of possession) and the
      * other Gloas-era bytes stay refused. */
     static const uint8_t builder_deposit[4] = {0x0e, 0, 0, 0}, ptc_other[4] = {0x0c, 0, 0, 1};
     CHECK_RC(sc_sign_root(s, k.pk, builder_deposit, G, obj, sig), SC_ERR_POLICY_DOMAIN);
     CHECK_RC(sc_sign_root(s, k.pk, ptc_other, G, obj, sig), SC_ERR_POLICY_DOMAIN);
+    /* The six other types still sign on a Gloas chain, under its version. */
+    static const uint8_t sync_committee[4] = {0x07, 0, 0, 0};
+    uint8_t root[32];
+    CHECK_RC(sc_sign_root(s, k.pk, sync_committee, G, obj, sig), SC_OK);
+    root_with(sync_committee, V_GLOAS, cfg.genesis_validators_root, obj, root);
+    CHECK_RC(sc_bls_verify(k.share_pk, root, 32, sig), SC_OK);
     /* No slashing state: no mark writes. */
     CHECK(h.writes == writes);
+    /* Gloas is in force: the typed call signs a PTC vote. */
+    sc_payload_attestation_data d = ptc(G * 32 + 4, 1);
+    set_slot(&h, d.slot, 12 - SC_SLOT_MARGIN_SECONDS);
+    CHECK_RC(sc_sign_payload_attestation(s, k.pk, &d, sig), SC_OK);
 }
 
 static sc_beacon_block_header gblock(uint64_t slot, uint8_t tag)

@@ -76,7 +76,7 @@ func TestUnverifiedSwitch(t *testing.T) {
 	wantStatus(t, sign(&backend.RootMessage{Type: backend.RootSyncCommitteeContributionAndProof, Epoch: 30, Domain: cfg.Domain(backend.DomainContributionAndProof, 30)}), backend.StatusPolicyFuture)
 	// No root type outside the nine exists, switch or not: exits,
 	// registrations, blocks and attestations only come typed. The Gloas
-	// types 7 to 9 are in TestGloasUnverifiedRoots.
+	// types 7 to 9 exist and are always refused (TestGloasRootsRefused).
 	for _, typ := range []backend.RootType{0, 10, 99, 255} {
 		wantStatus(t, sign(&backend.RootMessage{Type: typ, Epoch: 20}), backend.StatusUnsupported)
 	}

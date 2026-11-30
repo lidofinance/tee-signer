@@ -813,6 +813,11 @@ func (s *Signer) signLocked(req backend.SignRequest) (backend.Signature, error) 
 		if !ok {
 			return sig, backend.Refused(backend.StatusUnsupported, "root message type %d", m.Type)
 		}
+		// The C core refuses these domain types as well (SC_ERR_POLICY_DOMAIN).
+		if m.Type.TypedOnly() {
+			return sig, backend.Refused(backend.StatusPolicyDomain,
+				"root type %d is never signed as a bare root; send the typed kind", m.Type)
+		}
 		if m.Type.Unverified() && !s.cfg.AllowUnverifiedNonslashable {
 			return sig, backend.Refused(backend.StatusPolicyDomain,
 				"root type %d is signed unverified; allow_unverified_nonslashable is off", m.Type)

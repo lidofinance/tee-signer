@@ -942,7 +942,7 @@ int sc_sign_proposer_preferences(sc_signer *s, const uint8_t pubkey[SC_PUBKEY_LE
                                  uint8_t signature[SC_SIGNATURE_LEN]);
 
 /*
- * BuilderRequestAuth (builder-specs gloas builder.md, a ProgressiveContainer
+ * BuilderRequestAuth (builder-specs gloas builder.md, a plain Container
  * of data and slot): data (at most 4096
  * bytes, agreed with one builder) and the proposal slot, signed to
  * authenticate requests to that builder. It never reaches the chain and is
@@ -1075,17 +1075,17 @@ int sc_sign_contribution_and_proof(sc_signer *s, const uint8_t pubkey[SC_PUBKEY_
  * Signs object_root for message types that need no slashing protection:
  * RANDAO 0x02000000, selection proof 0x05000000, aggregate and proof
  * 0x06000000, sync committee 0x07000000, sync committee selection proof
- * 0x08000000, contribution and proof 0x09000000, and the Gloas types beacon
- * builder 0x0B000000 (payload envelope), PTC attester 0x0C000000 and
- * proposer preferences 0x0D000000. Any other domain type returns
- * SC_ERR_POLICY_DOMAIN, so this path can never sign a block, attestation,
- * exit, builder registration, deposit or builder deposit. The domain uses
- * the fork version active at epoch, and epoch must pass the clock horizon.
- * The Gloas types return SC_ERR_POLICY_FORK unless Gloas is in force at
- * epoch. As bare roots they skip the checks of the typed Gloas calls (one
- * PTC vote and one envelope per slot, the envelope's block, builder index
- * and fee recipient, the bound index, fee recipient and gas limit of
- * proposer preferences); none of them is slashable.
+ * 0x08000000, contribution and proof 0x09000000. Any other domain type
+ * returns SC_ERR_POLICY_DOMAIN, so this path can never sign a block,
+ * attestation, exit, builder registration, deposit or builder deposit. The
+ * same holds for the Gloas types beacon builder 0x0B000000 (payload
+ * envelope), PTC attester 0x0C000000 and proposer preferences 0x0D000000,
+ * before and after the Gloas fork: a bare root would skip the checks of the
+ * typed Gloas calls (one PTC vote and one envelope per slot, the envelope's
+ * block, builder index and fee recipient, the bound index, fee recipient and
+ * gas limit of proposer preferences), so only those calls sign them. The
+ * domain uses the fork version active at epoch, and epoch must pass the
+ * clock horizon.
  * For RANDAO, object_root must equal hash_tree_root(epoch) (SC_ERR_ARG
  * otherwise). For the other types the caller computes object_root, so
  * the core does not see their content. Only the cloud runner's generic path
