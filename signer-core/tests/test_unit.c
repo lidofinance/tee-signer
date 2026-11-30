@@ -3012,6 +3012,9 @@ static void test_typed(void)
     CHECK_RC(sc_sign_contribution_and_proof(s, k.pk, ssz, n + 1, p, sig, NULL), SC_ERR_DECODE);
     CHECK_RC(sc_sign_contribution_and_proof(s, k.pk, ssz, n, &SC_PRESET_MINIMAL, sig, NULL),
              SC_ERR_DECODE);
+    /* Shorter than the aggregator index: refused before any offset is formed. */
+    for (size_t short_len = 1; short_len < 8; short_len++)
+        CHECK_RC(sc_decode_contribution_and_proof(ssz, short_len, p, &ci), SC_ERR_DECODE);
 
     /* An unbound key (index unknown) skips only the index check. */
     vkeys u = add_validator(s, 4, SC_INDEX_UNKNOWN);

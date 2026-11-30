@@ -230,9 +230,9 @@ int sc_decode_contribution_and_proof(const uint8_t *ssz, size_t len, const sc_pr
         return SC_ERR_ARG;
     nbits = p->sync_committee_size / p->sync_committee_subnet_count;
     bits_len = (size_t)((nbits + 7) / 8);
-    c = ssz + 8;
     if (len != sc_contribution_and_proof_len(p))
         return SC_ERR_DECODE;
+    c = ssz + 8;
     out->aggregator_index = sc_get_u64(ssz);
     out->slot = sc_get_u64(c);
     memcpy(out->beacon_block_root, c + 8, SC_ROOT_LEN);
