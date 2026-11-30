@@ -445,7 +445,10 @@ stored), and, while a write is under way, the root of the set after it.
   With a state copy, a start that finds the current root while the
   record also has a pending one keeps both: the cut process may have a
   commit of the set after in flight, which can land late and be
-  restored at the start after. Right after the start loads, the runner
+  restored at the start after. The same holds when the start left out
+  the records of a cut batch (below): the pending root is then a single
+  import cut after that batch, or the batch's full set, and the start
+  cannot tell which. Right after the start loads the keys, the runner
   commits to the copy at the version of that commit (bounded by a time
   limit), so the late commit finds the name taken; the next record then
   carries the current root only. Until that commit succeeds, the cut
@@ -515,6 +518,12 @@ stored), and, while a write is under way, the root of the set after it.
   and the set after, the import fails, the key does not load in that
   life, and the runner takes no share write until a restart. The next
   start loads the set the copy restored, with or without the record.
+  So an import the runner refused can load at the next start with no
+  new import order, and it does when the commit landed and only the
+  local write failed. The refusal has the same status (`PLATFORM`) in
+  both cases for now. The order was approved and sealed for this
+  runner, and the runner checked it at the import. The restart floor of
+  the start that loads the key applies to it as to every other key.
   A single import over a stored record that did not load is not covered:
   the set before leaves that record out, so if the write fails, the store
   holds a set no root vouches for, the next start loads no key, and a
