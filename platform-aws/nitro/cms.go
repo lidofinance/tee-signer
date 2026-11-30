@@ -317,10 +317,12 @@ func DecryptEnvelopedData(der []byte, key *rsa.PrivateKey) ([]byte, error) {
 	cipher.NewCBCDecrypter(blk, iv).CryptBlocks(pt, ct)
 	pad := int(pt[len(pt)-1])
 	if pad == 0 || pad > aes.BlockSize {
+		clear(pt)
 		return nil, errors.New("cms: bad padding")
 	}
 	for _, c := range pt[len(pt)-pad:] {
 		if int(c) != pad {
+			clear(pt)
 			return nil, errors.New("cms: bad padding")
 		}
 	}
