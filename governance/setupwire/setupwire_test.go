@@ -2,6 +2,7 @@ package setupwire
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"reflect"
 	"slices"
@@ -444,6 +445,7 @@ func setupRefusals(t testing.TB) []setupRefusal {
 		{"revoked unsorted", "", func(s *Setup) { slices.Reverse(s.Open.RevokedClientCerts) }, "revoked_client_certs must be sorted", ""},
 		{"revoked repeated", "", func(s *Setup) { s.Open.RevokedClientCerts[1] = s.Open.RevokedClientCerts[0] }, "revoked_client_certs must be sorted", ""},
 		{"revoked zero", "", func(s *Setup) { s.Open.RevokedClientCerts[0] = [32]byte{} }, "a zero hash", ""},
+		{"revoked hash of no bytes", "", func(s *Setup) { s.Open.RevokedClientCerts = [][32]byte{sha256.Sum256(nil)} }, "SHA-256 of no bytes", ""},
 		{"129 revoked", "", func(s *Setup) {
 			s.Open.RevokedClientCerts = nil
 			for i := range 129 {

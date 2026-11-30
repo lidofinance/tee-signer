@@ -89,6 +89,7 @@ package setupwire
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -593,6 +594,11 @@ type Fork struct {
 	Epoch   uint64
 	Version backend.Version
 }
+
+// sha256Empty is the SHA-256 of no bytes. A hash command prints it for an
+// empty file, such as the output of a failed openssl call, so it is not an
+// entry of revoked_client_certs.
+var sha256Empty = sha256.Sum256(nil)
 
 // Open is the config group without a change delay.
 type Open struct {
@@ -1871,6 +1877,9 @@ func (o *Open) Check() error {
 	for i, h := range o.RevokedClientCerts {
 		if h == ([32]byte{}) {
 			return errors.New("open: revoked_client_certs: a zero hash names no certificate")
+		}
+		if h == sha256Empty {
+			return errors.New("open: revoked_client_certs: e3b0c442... is the SHA-256 of no bytes (an empty file) and names no certificate")
 		}
 		if i > 0 && bytes.Compare(o.RevokedClientCerts[i-1][:], h[:]) >= 0 {
 			return errors.New("open: revoked_client_certs must be sorted, without repeats")

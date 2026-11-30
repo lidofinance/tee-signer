@@ -102,6 +102,7 @@ func TestParseSetupRefusals(t *testing.T) {
 		{"time server bad", nitro + "time_servers = Netnod\n", `time_servers entry "Netnod"`},
 		{"revoked twice", nitro + "revoked_client_certs = 0x71" + strings.Repeat("00", 31) + "\n", "revoked_client_certs: repeats the entry of line"},
 		{"revoked short", nitro + "revoked_client_certs = 0x71\n", "want 32 bytes of hex"},
+		{"revoked hash of no bytes", nitro + "revoked_client_certs = 0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n", "SHA-256 of no bytes"},
 		{"project number on nitro", nitro + "sealing_key_release.project_number = 5\n", "project_number does not apply to nitro"},
 		{"project number 0", replaceLine(t, gcp, "sealing_key_release.project_number", "sealing_key_release.project_number = 0"), "want 1 or more, or leave the key out"},
 		{"project number twice", gcp + "sealing_key_release.project_number = 5\n", "sealing_key_release.project_number: set again"},
