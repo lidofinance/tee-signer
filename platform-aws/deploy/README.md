@@ -164,11 +164,15 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   `CreateGrant`, with `aws kms list-grants` empty at that time; that
   narrows the gap but does not close it.
 - A key shared through AWS RAM has a second key policy, `AWS_RAM`, that
-  KMS evaluates beside `default`: an Allow in it gives the other account
-  key use that the default policy does not show, and it stays after the
-  default policy is locked. So the runner lists the key's policies
-  (`ListKeyPolicies`) and treats any name but `default` as not locked;
-  a list it cannot read leaves the rule unread. AWS RAM writes that
+  KMS evaluates beside `default`, and it stays after the default policy
+  is locked. A share can name another account or principals of the same
+  account. Its policy can give them key use that the default policy does
+  not show, and it can give `kms:PutKeyPolicy` (the AWS managed
+  permission `AWSRAMPermissionKMSKeyLockoutResistant`), so a shared key
+  can have its default policy replaced. So the runner lists the key's
+  policies (`ListKeyPolicies`, at most 10 names) and treats any list but
+  the one name `default` as not locked, without reading the `AWS_RAM`
+  policy; a list it cannot read leaves the rule unread. AWS RAM writes that
   policy with the caller's `kms:PutKeyPolicy`, so a key created locked
   can never be shared. For a key with a mutable phase, add to the
   CloudTrail check above every `PutKeyPolicy` with policy name

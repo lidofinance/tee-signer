@@ -33,7 +33,7 @@ type keyPolicyKMS struct {
 	describeFail        bool     // DescribeKey answers a 500
 	noARN               bool     // DescribeKey answers without Arn
 	ramPolicy           string   // the AWS_RAM key policy; "": none
-	policyNames         []string // ListKeyPolicies; nil: default, and AWS_RAM with ramPolicy
+	keyPolicyNames      []string // ListKeyPolicies; nil: default, and AWS_RAM with ramPolicy
 	policyPageSize      int      // names per ListKeyPolicies page; 0: all on one
 	dropPolicyMarker    bool     // a truncated ListKeyPolicies page without NextMarker
 	denyListPolicies    bool     // ListKeyPolicies answers AccessDenied
@@ -117,7 +117,7 @@ func (f *keyPolicyKMS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			kmsError(w, http.StatusInternalServerError, "KMSInternalException")
 			return
 		}
-		names := f.policyNames
+		names := f.keyPolicyNames
 		if names == nil {
 			names = []string{"default"}
 			if f.ramPolicy != "" {

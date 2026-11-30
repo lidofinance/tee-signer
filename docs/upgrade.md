@@ -11,7 +11,10 @@ must be able to name a second image:
 
 - GCP: always. The WIF condition takes two digests (`PREV_IMAGE_DIGEST`).
 - AWS: only with `key_policy_locked = false`. A locked key policy never
-  changes.
+  changes. A key created locked before the parent role got
+  `kms:ListKeyPolicies` cannot get it, and a runner that lists the key's
+  policies (the `AWS_RAM` check) does not start on such a key on
+  mainnet. Move that signer as a new signer with a new key, as below.
 - Azure: only with `KEY_IMMUTABLE=false`, which non-prod chains alone
   allow. An immutable release policy names one image.
 

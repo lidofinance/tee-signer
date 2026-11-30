@@ -351,17 +351,23 @@ func knownRecipientKey(name string) bool {
 	return err == nil && i >= 0 && i <= 31
 }
 
-// policyNamesLock is the lock of a key whose key policies have these
-// names: locked when "default" is the only one. AWS RAM adds the AWS_RAM policy when
-// someone shares the key, and it allows access that the default policy
-// does not show.
-func policyNamesLock(names []string) (backend.KeyLock, string) {
-	for _, n := range names {
-		if n != "default" {
-			return backend.KeyLockNotLocked, fmt.Sprintf("the key has key policy %q besides the default one (an AWS RAM share): it allows access the default policy does not show", n)
-		}
+// keyPolicyNamesLock is the lock of a key whose key policies have these
+// names: locked only when the list is the one name "default". AWS RAM adds
+// the AWS_RAM policy when someone shares the key, and a share can name
+// principals of the same account. That policy can give key use that the
+// default policy does not show, and it can give kms:PutKeyPolicy (the AWS
+// managed permission AWSRAMPermissionKMSKeyLockoutResistant), so a shared
+// key can have its default policy replaced. The runner refuses the policy
+// by name and does not read it.
+func keyPolicyNamesLock(names []string) (backend.KeyLock, string) {
+	switch {
+	case len(names) == 1 && names[0] == "default":
+		return backend.KeyLockLocked, ""
+	case slices.Contains(names, "AWS_RAM"):
+		return backend.KeyLockNotLocked, fmt.Sprintf("the key has key policies %q: AWS_RAM (an AWS RAM share) can allow key use and kms:PutKeyPolicy that the default policy does not show", names)
+	default:
+		return backend.KeyLockNotLocked, fmt.Sprintf("the key has key policies %q: a locked key has the one policy \"default\"", names)
 	}
-	return backend.KeyLockLocked, ""
 }
 
 // grantLock decides on the grants of a key whose policy is locked

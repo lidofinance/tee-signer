@@ -257,10 +257,12 @@ func (k Keys) setupHex() string { return hex.EncodeToString(k.Setup[:]) }
 // in canonical form (backend.CanonicalJSON): KMS returns the members of an
 // object in varying order, so the text it returns differs between reads of
 // one policy. A policy that does not parse is an error. The lock is
-// policyLock of the same answers, then policyNamesLock of the key's policy
-// names (keyPolicyNames): a key shared through AWS RAM has a second key
-// policy, AWS_RAM, that allows access by itself, so a key with any policy
-// but "default" is not locked (AWS-KMS-03). The names stay out of the hash:
+// policyLock of the same answers, then keyPolicyNamesLock of the key's
+// policy names (keyPolicyNames): a key shared through AWS RAM has a second
+// key policy, AWS_RAM, that can give key use the default policy does not
+// show, to another account or the same one, and can give kms:PutKeyPolicy.
+// So a key is locked only when its one policy name is "default"
+// (AWS-KMS-03). The names stay out of the hash:
 // a locked rule has the default policy only. Then grantLock of the key's grants
 // (ListGrants, every page): a key with
 // a listed grant is not locked, so the hash of a locked key, which leaves
@@ -343,7 +345,7 @@ func (k Keys) KeyRule(ctx context.Context) (platform.KeyRule, string, error) {
 		// Every key has the default policy, so an empty list is no answer.
 		return platform.KeyRule{Lock: backend.KeyLockUnread, Why: "nitro: ListKeyPolicies listed no policy"}, arn, nil
 	}
-	if r.Lock, r.Why = policyNamesLock(names); r.Lock != backend.KeyLockLocked {
+	if r.Lock, r.Why = keyPolicyNamesLock(names); r.Lock != backend.KeyLockLocked {
 		return r, arn, nil
 	}
 	grants, err := listGrants(ctx, k.Client, arn)
@@ -428,22 +430,38 @@ func readKeyRule(ctx context.Context, o platform.Options, keys Keys) (*platform.
 	return rule, id, nil
 }
 
+// maxKeyPolicyNames bounds the names and the pages keyPolicyNames reads.
+// AWS documents at most two key policies per key.
+const maxKeyPolicyNames = 10
+
 // keyPolicyNames reads the names of the key policies of arn, all pages of
 // ListKeyPolicies. A page that says Truncated without a new NextMarker is
-// an error. Any failed call is an error too, AccessDeniedException
+// an error, and so is an answer of more than maxKeyPolicyNames names or
+// pages. Any failed call is an error too, AccessDeniedException
 // included: a key policy without kms:ListKeyPolicies for the parent role
 // leaves the rule unread, and a locked key needs a new key to get it.
 func keyPolicyNames(ctx context.Context, c *kms.Client, arn string) ([]string, error) {
 	var all []string
 	in := &kms.ListKeyPoliciesInput{KeyId: aws.String(arn)}
-	for {
+	for pages := 1; ; pages++ {
 		page, err := c.ListKeyPolicies(ctx, in)
 		if err != nil {
+			var coded interface{ ErrorCode() string }
+			if errors.As(err, &coded) && coded.ErrorCode() == "AccessDeniedException" {
+				return nil, fmt.Errorf("ListKeyPolicies: the key policy does not grant the parent role kms:ListKeyPolicies; "+
+					"a key created locked without it needs a new key (platform-aws/deploy/README.md): %w", err)
+			}
 			return nil, fmt.Errorf("ListKeyPolicies: %w", err)
 		}
 		all = append(all, page.PolicyNames...)
+		if len(all) > maxKeyPolicyNames {
+			return nil, fmt.Errorf("ListKeyPolicies answer has more than %d names", maxKeyPolicyNames)
+		}
 		if !page.Truncated {
 			return all, nil
+		}
+		if pages == maxKeyPolicyNames {
+			return nil, fmt.Errorf("ListKeyPolicies answer has more than %d pages", maxKeyPolicyNames)
 		}
 		next := aws.ToString(page.NextMarker)
 		if next == "" || next == aws.ToString(in.Marker) {
