@@ -342,13 +342,16 @@ func WithRevoked(r *Revoked) Option {
 
 // Revoked is the set of client certificates the runner refuses (the
 // setup's revoked_client_certs). An entry is the SHA-256 of the DER of a
-// leaf, intermediate or CA certificate, or of its TBSCertificate, which
-// revokes that certificate in every DER crypto/x509 takes for it
-// (EncodingHashes), or the SHA-256 of a
-// DER SubjectPublicKeyInfo, which revokes every certificate of that key.
-// A config update can change it while the
-// runner runs, so Update and Check may run at the same time. A nil or zero
-// Revoked refuses nothing.
+// leaf, intermediate or CA certificate, or of its TBSCertificate, or the
+// SHA-256 of a DER SubjectPublicKeyInfo, which revokes every certificate
+// of that key. A TBSCertificate entry revokes the certificate in every DER
+// crypto/x509 takes for it, and so does an entry of its shortest DER
+// (EncodingHashes). An entry of a DER that is not the shortest (unused
+// bits, bytes after the signature) revokes that exact DER only.
+// A config update can change it while the runner runs, so Update and
+// Check may run at the same time. A nil Revoked refuses nothing. A zero or
+// empty Revoked still refuses a certificate whose hashes cannot be
+// computed (CertHash.Err).
 type Revoked struct {
 	mu  sync.Mutex // orders Update
 	set atomic.Pointer[revokedSet]
@@ -417,13 +420,15 @@ func (r *Revoked) Check(chains [][]*x509.Certificate) error {
 
 // CheckHashes refuses hs if one of them is revoked. A revoked CA refuses
 // every certificate below it. A revoked leaf is in every chain of its
-// client.
+// client. A certificate with Err set is refused too, even when the set is
+// empty.
 func (r *Revoked) CheckHashes(hs []CertHash) error {
 	if r == nil {
 		return nil
 	}
-	// A certificate without its shortest form could pass in another DER
-	// whatever the set lists, so it is refused before the set is read.
+	// EncodingHashes gives no hashes for a certificate whose forms it
+	// cannot list, so no entry can match it. It is refused before the set
+	// is read, also when the set is empty.
 	for _, h := range hs {
 		if h.Err != nil {
 			return fmt.Errorf("%w; refused, as the revocation check cannot cover its other DERs", h.Err)
@@ -454,8 +459,8 @@ type CertHash struct {
 	Certs [][32]byte
 	Key   [32]byte
 	Name  string
-	// Err: the certificate has no shortest form to hash
-	// (EncodingHashes), so CheckHashes refuses it.
+	// Err: EncodingHashes could not list the forms of the certificate, so
+	// CheckHashes refuses it.
 	Err error
 }
 
@@ -498,6 +503,9 @@ func CertHashes(chains [][]*x509.Certificate) []CertHash {
 // is, the outer AlgorithmIdentifier must equal the one inside it byte for
 // byte, lengths must be minimal, and the RSA, Ed25519 and ECDSA verifiers
 // take one signature value each (ECDSA: one per sign of s), in strict DER.
+// That was checked for RSA PKCS#1 v1.5, RSA-PSS, Ed25519 and ECDSA on
+// P-224, P-256, P-384 and P-521 only. A certificate of any other signature
+// algorithm gets an error.
 // So the shortest form is SEQUENCE { RawTBSCertificate, that
 // AlgorithmIdentifier, BIT STRING with no unused bits of c.Signature },
 // and for ECDSA also that form with n-s for each curve crypto/x509 parses.
@@ -506,8 +514,9 @@ func CertHashes(chains [][]*x509.Certificate) []CertHash {
 // after the signature, say) gives a hash that the shortest form does not
 // match; the TBSCertificate hash matches both.
 // TestRevokedCertificateEveryEncoding checks each form and the ones
-// crypto/x509 refuses. An error means encoding/asn1 could not read c
-// again, so its shortest form is unknown.
+// crypto/x509 refuses. An error means the forms of c are unknown:
+// encoding/asn1 could not read c again, its ECDSA signature could not be
+// read, or its signature algorithm is not in the list above.
 func EncodingHashes(c *x509.Certificate) ([][32]byte, error) {
 	out := [][32]byte{sha256.Sum256(c.RawTBSCertificate), sha256.Sum256(c.Raw)}
 	var failed error
@@ -523,9 +532,16 @@ func EncodingHashes(c *x509.Certificate) ([][32]byte, error) {
 	}
 	add(c.Signature)
 	switch c.SignatureAlgorithm {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA, x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS, x509.PureEd25519:
+		// One signature value.
 	case x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
 		var sig struct{ R, S *big.Int }
-		if rest, err := asn1.Unmarshal(c.Signature, &sig); err != nil || len(rest) > 0 || sig.S.Sign() <= 0 {
+		if rest, err := asn1.Unmarshal(c.Signature, &sig); err != nil || len(rest) > 0 || sig.S == nil || sig.S.Sign() <= 0 {
+			// Without s there is no n-s form to hash. A pinned root gets
+			// no exception: CertHashes treats every certificate of a
+			// chain alike.
+			failed = fmt.Errorf("attls: certificate %q: its ECDSA signature cannot be read", c.Subject.CommonName)
 			break
 		}
 		// The issuer's curve is not known here (a chain of a handshake
@@ -543,6 +559,10 @@ func EncodingHashes(c *x509.Certificate) ([][32]byte, error) {
 				add(b)
 			}
 		}
+	default:
+		// An algorithm not checked for a second signature form, such as
+		// ML-DSA from Go 1.27.
+		failed = fmt.Errorf("attls: certificate %q: the revocation check does not know signature algorithm %v", c.Subject.CommonName, c.SignatureAlgorithm)
 	}
 	if failed != nil {
 		return nil, failed

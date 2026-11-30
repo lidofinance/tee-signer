@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,6 +168,10 @@ func encKey(t *testing.T, alg string) crypto.Signer {
 		k, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	case "ecdsa-p384":
 		k, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case "ecdsa-p521":
+		k, err = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	case "ecdsa-p224":
+		k, err = ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
 	case "rsa-pkcs1", "rsa-pss":
 		k, err = rsa.GenerateKey(rand.Reader, 2048)
 	case "ed25519":
@@ -182,6 +187,7 @@ func encKey(t *testing.T, alg string) crypto.Signer {
 
 var encSigAlg = map[string]x509.SignatureAlgorithm{
 	"ecdsa-p256": x509.ECDSAWithSHA256, "ecdsa-p384": x509.ECDSAWithSHA384,
+	"ecdsa-p521": x509.ECDSAWithSHA512, "ecdsa-p224": x509.ECDSAWithSHA256,
 	"rsa-pkcs1": x509.SHA256WithRSA, "rsa-pss": x509.SHA256WithRSAPSS, "ed25519": x509.PureEd25519,
 }
 
@@ -214,7 +220,7 @@ func encIssue(t *testing.T, parent *encCert, alg, name string, isCA bool) *encCe
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Signature[0] == 0 || salg == "ecdsa-p256" || salg == "ecdsa-p384" {
+		if c.Signature[0] == 0 || strings.HasPrefix(salg, "ecdsa-") {
 			return &encCert{cert: c, key: key, alg: alg}
 		}
 	}
@@ -358,7 +364,7 @@ func takes(der []byte, issuer *x509.Certificate) (*x509.Certificate, bool) {
 // signature algorithm the client CA rules allow. The DERs it refuses are
 // listed too, so a Go change that takes one fails here.
 func TestRevokedCertificateEveryEncoding(t *testing.T) {
-	for _, alg := range []string{"ecdsa-p256", "ecdsa-p384", "rsa-pkcs1", "rsa-pss", "ed25519"} {
+	for _, alg := range []string{"ecdsa-p224", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "rsa-pkcs1", "rsa-pss", "ed25519"} {
 		root := encIssue(t, nil, alg, "root "+alg, true)
 		inter := encIssue(t, root, alg, "intermediate "+alg, true)
 		leaf := encIssue(t, inter, "ecdsa-p256", "client "+alg, false)
@@ -504,5 +510,54 @@ func TestRevokedUnreadableCertificate(t *testing.T) {
 	reparse = func([]byte, any) ([]byte, error) { return nil, errors.New("test: unreadable") }
 	for name, r := range map[string]*Revoked{"empty set": {}, "another entry": func() *Revoked { x := &Revoked{}; x.Set([][32]byte{{1}}); return x }()} {
 		wantContains(t, name, r.Check([][]*x509.Certificate{{leaf.cert, root.cert}}), "cannot be read again")
+	}
+}
+
+// A certificate of a signature algorithm that EncodingHashes does not
+// list is refused, also by an empty set: nobody checked whether its
+// signature has a second form.
+func TestRevokedUnknownSignatureAlgorithm(t *testing.T) {
+	root := encIssue(t, nil, "ecdsa-p256", "root", true)
+	leaf := encIssue(t, root, "ecdsa-p256", "client", false)
+	for _, alg := range []x509.SignatureAlgorithm{x509.UnknownSignatureAlgorithm, x509.DSAWithSHA256, x509.SignatureAlgorithm(1000)} {
+		c := *leaf.cert
+		c.SignatureAlgorithm = alg
+		if _, err := EncodingHashes(&c); err == nil {
+			t.Errorf("%v: EncodingHashes gives no error", alg)
+		}
+		wantContains(t, alg.String(), (&Revoked{}).Check([][]*x509.Certificate{{&c, root.cert}}), "does not know signature algorithm")
+	}
+	if err := (&Revoked{}).Check([][]*x509.Certificate{{leaf.cert, root.cert}}); err != nil {
+		t.Fatalf("the certificate as issued: %v", err)
+	}
+}
+
+// An ECDSA signature that cannot be read as SEQUENCE { r, s } with s above
+// zero has no (r, n-s) form to hash, so the certificate is refused.
+// crypto/ecdsa refuses each of these signatures, so no handshake gets
+// here; the test sets the parsed field.
+func TestRevokedUnreadableECDSASignature(t *testing.T) {
+	root := encIssue(t, nil, "ecdsa-p256", "root", true)
+	leaf := encIssue(t, root, "ecdsa-p256", "client", false)
+	s := splitCert(t, leaf.cert.Raw).ecdsa(t)
+	marshal := func(v any) []byte {
+		b, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, sig := range map[string][]byte{
+		"not DER":         {0xde, 0xad},
+		"empty":           nil,
+		"bytes after":     append(marshal(s), 0),
+		"s zero":          marshal(ecdsaSig{s.R, big.NewInt(0)}),
+		"s below zero":    marshal(ecdsaSig{s.R, big.NewInt(-1)}),
+		"one INTEGER":     marshal(struct{ R *big.Int }{s.R}),
+		"an OCTET STRING": marshal([]byte{1}),
+	} {
+		c := *leaf.cert
+		c.Signature = sig
+		wantContains(t, name, (&Revoked{}).Check([][]*x509.Certificate{{&c, root.cert}}), "ECDSA signature cannot be read")
 	}
 }
