@@ -555,10 +555,14 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 				return 0, errors.Join(append(errs, s.failLoad(fmt.Errorf("the mark log does not vouch for the reset share records, no key loaded: %w", err)))...)
 			}
 		} else if !hidden {
-			if _, ok := s.Platform.Store.(copySettler); ok && cut == nil && set != nil && set.Pending != nil &&
+			if _, ok := s.Platform.Store.(copySettler); ok && set != nil && set.Pending != nil &&
 				cur.Current == set.Current && *set.Pending != set.Current {
 				// A commit of the pending set may still land in the
-				// copy, and the next start would restore it.
+				// copy, and the next start would restore it. With a
+				// cut batch too: the pending root may be a single
+				// import cut after it, or the batch's full set, which
+				// the log vouched for already. The start cannot tell
+				// the two apart.
 				pending := *set.Pending
 				cur.Pending = &pending
 				s.shareSetMu.Lock()
@@ -577,7 +581,6 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 		s.shareSetMu.Lock()
 		s.shareHash, s.cut = hashes, cut
 		s.shareSetMu.Unlock()
-		s.settleAtStart()
 	}
 	loaded := 0
 	for _, pk := range pks {
@@ -616,6 +619,10 @@ func (s *Server) LoadListedShares(keys []string) (int, error) {
 			s.Hooks.NoteHistory(pk)
 		}
 		loaded++
+	}
+	if committed {
+		// After the keys: a slow copy does not delay their load.
+		s.settleAtStart()
 	}
 	return loaded, errors.Join(errs...)
 }
@@ -672,7 +679,9 @@ func (s *Server) putShare(pk backend.Pubkey, blob []byte) error {
 			// log vouching for both sets, so a start finds whichever the
 			// copy holds, and take no share write until then: the set
 			// this process would name next may not be the stored one.
-			// The key does not load now.
+			// The key does not load now. If the copy holds the write,
+			// the key loads at the next start although this import is
+			// refused (marklog.md, "Share set").
 			s.shareWritesStopped = true
 			return fmt.Errorf("%w; the mark log vouches for the set with and without it, no share write until a restart", err)
 		}
@@ -732,8 +741,9 @@ func (s *Server) settleCopy() error {
 	return nil
 }
 
-// settleAtStart ends a carried pending root at the start instead of at
-// the first share write, which may come much later: one Settle, bounded
+// settleAtStart ends a carried pending root at the start, after the keys
+// load, instead of at the first share write, which may come much later:
+// one Settle, bounded
 // as in settleCopy. On success the next log record leaves the pending
 // root out. On failure the root stays carried and the next share write
 // tries again.

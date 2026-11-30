@@ -394,8 +394,9 @@ func (e *tgtEnv) cutWith(cl *heldLog, skip int, typ wire.MsgType, payload []byte
 // is refused (single import and batch alike).
 //
 // If the start settles first, the held commit finds the name taken and
-// never lands, and that life drops the pending root. Those cases are
-// controls: they pass without the settle at the start too.
+// never lands, and that life drops the pending root. The vote case
+// needs the settle at the start. The import case is a control: the
+// import settles before its write.
 func TestShareWriteStateCopyCutInFlight(t *testing.T) {
 	for _, then := range []string{"vote", "import", "batch", "nothing"} {
 		t.Run("landed before the settle/"+then, func(t *testing.T) {
@@ -474,6 +475,75 @@ func TestShareSetCarriedEndsAtStart(t *testing.T) {
 	if set, _ := e.hooks.ShareSet(); set == nil || set.Pending != nil {
 		t.Fatalf("after a settle at the start the share set still has a pending root: %+v", set)
 	}
+	e.srv.shareSetMu.Lock()
+	carried := e.srv.carried
+	e.srv.shareSetMu.Unlock()
+	if carried {
+		t.Fatal("after a settle at the start the root is still carried")
+	}
+}
+
+// A cut batch is stored, and then the process is cut while the commit of
+// a single import (C) is in flight. The next start leaves the batch out,
+// keeps the pending root and settles: the held commit finds the name
+// taken, and the start after loads A and B.
+func TestShareWriteStateCopyCutInFlightAfterCutBatch(t *testing.T) {
+	e, cl, pka, pkb := newHeldEnv(t)
+	sks, pks := batchKeys(t, 3)
+	e.failPuts(pks[0])
+	if _, err := e.importBatch(sks, pks); err == nil {
+		t.Fatal("a batch whose store write failed went through")
+	}
+	e.failPuts()
+	e.restart()
+	if e.srv.cut == nil || e.loadErr != nil {
+		t.Fatalf("start after the failed batch: cut batch %v, err %v", e.srv.cut != nil, e.loadErr)
+	}
+	skc, pkc := newKey(t)
+	e.cutWith(cl, 0, wireadmin.TypeImportSealed, e.sealedImportPayload(pkc, skc, 7, nil))
+	e.restart()
+	if n := len(e.signer.Keys()); n != 2 || e.loadErr != nil || e.srv.cut == nil {
+		t.Fatalf("start after the cut: %d keys loaded, want 2, cut batch %v, err %v", n, e.srv.cut != nil, e.loadErr)
+	}
+	for _, err := range cl.land() {
+		if !errors.Is(err, markstore.ErrExists) {
+			t.Fatalf("the held commit landed after the settle: %v", err)
+		}
+	}
+	e.clock.add(4 * testEpoch)
+	en := e.signer.EpochAt(e.now())
+	if err := e.signMsg(pka, vote(en-1, en)); err != nil {
+		t.Fatal(err)
+	}
+	e.restart()
+	if n := len(e.signer.Keys()); n != 2 || e.loadErr != nil {
+		t.Fatalf("start after the late commit: %d keys loaded, want 2, err %v", n, e.loadErr)
+	}
+	e.wantLoaded("start after the late commit", []backend.Pubkey{pka, pkb}, true)
+}
+
+// After a single import the copy may hold, every share write is refused
+// until a restart, a batch as well as a single import, and a refused
+// write does not lift the stop.
+func TestShareWritesStoppedUntilRestart(t *testing.T) {
+	e, cl, _, _ := newStateCopyEnv(t)
+	skc, pkc := newKey(t)
+	cl.mu.Lock()
+	cl.armed, cl.drop, cl.reads = true, true, 3
+	cl.mu.Unlock()
+	wantFailedImport(t, e, pkc, e.importSealed(pkc, skc, 7, nil))
+	const stopped = "still vouched in the mark log"
+	sks, pks := batchKeys(t, 2)
+	for range 2 {
+		if _, err := e.importBatch(sks, pks); err == nil || !strings.Contains(err.Error(), stopped) {
+			t.Fatalf("a batch after the stop: %v", err)
+		}
+		skd, pkd := newKey(t)
+		if err := e.importSealed(pkd, skd, 8, nil); err == nil || !strings.Contains(err.Error(), stopped) {
+			t.Fatalf("an import after a refused batch: %v", err)
+		}
+	}
+	e.wantLoaded("after the stop", pks, false)
 }
 
 // wantNoCarry checks that the start kept no pending root and wrote no
@@ -488,8 +558,9 @@ func (e *tgtEnv) wantNoCarry(cl *heldLog, commits int) {
 	}
 }
 
-// The start keeps a pending root only on a store with a state copy, with
-// no cut batch, and with the stored set at the current root.
+// The start keeps a pending root only on a store with a state copy and
+// with the stored set at the current root. A cut batch does not change
+// that: the start keeps the batch's full set vouched until it settles.
 func TestShareSetCarryConditions(t *testing.T) {
 	t.Run("no copy", func(t *testing.T) {
 		e := newVariantEnv(t, "dev", nil)
@@ -530,7 +601,14 @@ func TestShareSetCarryConditions(t *testing.T) {
 		if e.srv.cut == nil {
 			t.Fatal("no cut batch at the start")
 		}
-		e.wantNoCarry(cl, n)
+		// Carried and settled at the start: one commit to the copy, and
+		// the pending root is gone.
+		if set, _ := e.hooks.ShareSet(); set == nil || set.Pending != nil {
+			t.Fatalf("after the settle the share set still has a pending root: %+v", set)
+		}
+		if got := cl.commitCount() - n; got != 1 {
+			t.Fatalf("the start wrote %d commits to the copy, want 1 (the settle)", got)
+		}
 	})
 	t.Run("stored set at the pending root", func(t *testing.T) {
 		e, cl, _, _ := newHeldEnv(t)
