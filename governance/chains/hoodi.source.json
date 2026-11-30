@@ -2,14 +2,14 @@
   "name": "hoodi",
   "source": {
     "repo": "https://github.com/eth-clients/hoodi",
-    "commit": "2a7efb3c530cce7c71702cc98d0f965df2411c11",
-    "commit_title": "chore: unschedule Hoodi Glamsterdam activation (#33), 2026-10-22",
+    "commit": "615af5e5c734f1515f1ee1b9f935220bb2601b50",
+    "commit_title": "feat: schedule Hoodi Glamsterdam activation at epoch 143616 (#35), 2026-11-28",
     "files": {
       "config": "metadata/config.yaml",
       "genesis_validators_root": "metadata/genesis_validators_root.txt",
       "genesis_time": "README.md (Launch Date: Mar/17, 2025, 12:10 UTC, Linux Epoch time: 1742213400)"
     },
-    "read_on": "2026-11-03"
+    "read_on": "2026-11-30"
   },
   "config": {
     "PRESET_BASE": "mainnet",
@@ -29,17 +29,19 @@
     "ELECTRA_FORK_EPOCH": "2048",
     "FULU_FORK_VERSION": "0x70000910",
     "FULU_FORK_EPOCH": "50688",
+    "GLOAS_FORK_VERSION": "0x80000910",
+    "GLOAS_FORK_EPOCH": "143616",
     "SECONDS_PER_SLOT": "12",
     "SLOT_DURATION_MS": "12000",
     "DEPOSIT_CHAIN_ID": "560048",
     "DEPOSIT_NETWORK_ID": "560048",
     "DEPOSIT_CONTRACT_ADDRESS": "0x00000000219ab540356cBB839Cbe05303d7705Fa"
   },
-  "forks": ["ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU"],
+  "forks": ["ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS"],
   "slots_per_epoch": 32,
   "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f",
   "genesis_time": 1742213400,
-  "policy_note": "Not chain data: the signer policy that chain.sh build puts into hoodi.json unless the environment overrides it. gas_limit_max is 200000000, the limit the config scheduled with Gloas before Gloas was unscheduled. The fee recipient is a burn address until the operator picks one.",
+  "policy_note": "Not chain data: the signer policy that chain.sh build puts into hoodi.json unless the environment overrides it. gas_limit_max covers the GAS_LIMIT_SCHEDULE of the config (200000000 from epoch 143616). The fee recipient is a burn address until the operator picks one.",
   "policy": {
     "max_epochs_ahead": 2,
     "fee_recipients": [

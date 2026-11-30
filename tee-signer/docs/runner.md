@@ -316,7 +316,7 @@ at one epoch, the last is the one in force, and the setup holds that one
 
 - `build hoodi` writes `hoodi.json` from `hoodi.source.json`, a pinned copy
   of the values in Hoodi's published config (eth-clients/hoodi at commit
-  `ef8998901c1350f41a0bcc0a2a8d4baad973abcf`): fork versions and epochs,
+  `615af5e5c734f1515f1ee1b9f935220bb2601b50`): fork versions and epochs,
   genesis time, genesis validators root, slot timing, deposit chain id and
   `gloas_fork_epoch`, which the runner needs to sign the Gloas kinds 6 to 8.
   The signer policy fields come from the `policy` object of the same file,
