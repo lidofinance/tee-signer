@@ -349,6 +349,8 @@ chain:
     - {epoch: 0, version: "0x50000910"}       # Deneb
     - {epoch: 2048, version: "0x60000910"}    # Electra
     - {epoch: 50688, version: "0x70000910"}   # Fulu; the BPO forks after it need no lines
+    - {epoch: 143616, version: "0x80000910"}  # Gloas
+  gloas_fork_epoch: 143616                    # the epoch of the Gloas line; without it the Gloas types are refused
 signers:
   client_cert: gateway.pem        # signing role, followed by its intermediate
   client_key: gateway-key.pem
