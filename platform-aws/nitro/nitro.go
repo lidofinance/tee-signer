@@ -602,6 +602,7 @@ func (k Keys) OpenKey(ctx context.Context, blob, aad []byte) ([]byte, error) {
 		return nil, err
 	}
 	if len(key) != 32 {
+		clear(key)
 		return nil, platform.ErrNotAuthentic
 	}
 	return key, nil
