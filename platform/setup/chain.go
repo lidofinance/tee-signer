@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lidofinance/tee-signer/governance/setupwire"
@@ -103,10 +104,26 @@ func (c *ChainFile) Schedule() ([]setupwire.Fork, error) {
 // CompareChain refuses a setup whose chain identity or first fork schedule
 // differs from the chain file's: the fields governance/chains/chain.sh calls
 // chain fields, with the forks as Schedule gives them.
-func CompareChain(s *setupwire.Setup, c *ChainFile) error {
+//
+// One difference passes: a setup made before the file got its latest forks.
+// Its schedule is then the start of the file's (the same fork at every
+// position, the file's other forks all later than the setup's last one), and
+// its gloas_fork_epoch is the file's, or absent when the file's is the epoch
+// of one of those later forks. CompareChain returns the forks such a setup
+// lacks: the signer gets them by an open update, and the caller warns.
+func CompareChain(s *setupwire.Setup, c *ChainFile) (lacks []setupwire.Fork, err error) {
 	sched, err := c.Schedule()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	fileGloas := c.GloasForkEpoch
+	if have := s.Open.ForkSchedule; len(have) > 0 && len(have) < len(sched) &&
+		slices.Equal(have, sched[:len(have)]) && sched[len(have)].Epoch > have[len(have)-1].Epoch {
+		sched, lacks = sched[:len(have)], sched[len(have):]
+		if s.Open.GloasForkEpoch == nil && fileGloas != nil &&
+			slices.ContainsFunc(lacks, func(f setupwire.Fork) bool { return f.Epoch == *fileGloas }) {
+			fileGloas = nil
+		}
 	}
 	ch := &s.Chain
 	var diffs []string
@@ -136,11 +153,11 @@ func CompareChain(s *setupwire.Setup, c *ChainFile) error {
 		}
 		return fmt.Sprint(*p)
 	}
-	diff("gloas_fork_epoch", gloas(s.Open.GloasForkEpoch), gloas(c.GloasForkEpoch))
+	diff("gloas_fork_epoch", gloas(s.Open.GloasForkEpoch), gloas(fileGloas))
 	if len(diffs) > 0 {
-		return fmt.Errorf("the setup is not of this chain: %s", strings.Join(diffs, "; "))
+		return nil, fmt.Errorf("the setup is not of this chain: %s", strings.Join(diffs, "; "))
 	}
-	return nil
+	return lacks, nil
 }
 
 // ChainLines writes the chain, safety and open parts of a human setup file

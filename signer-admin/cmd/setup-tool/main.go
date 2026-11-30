@@ -32,6 +32,9 @@
 //	    -chain, refuse
 //	    a setup whose chain or first fork schedule differs from the runner
 //	    chain.json (governance/chains/chain.sh picks that file by chain name).
+//	    A setup made before chain.json got its latest forks gets a WARNING
+//	    on stderr for each fork it lacks and passes: the signer needs an
+//	    open update with that fork before its epoch.
 //	setup-tool show FILE
 //	    Print the human form of a binary setup.
 //	setup-tool chain-lines CHAIN_JSON
@@ -232,8 +235,22 @@ func check(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := setup.CompareChain(s, c); err != nil {
+		lacks, err := setup.CompareChain(s, c)
+		if err != nil {
 			return fmt.Errorf("%s: %w", fs.Arg(0), err)
+		}
+		// A setup made before the chain file got a fork still passes: the
+		// deploy scripts check a running signer's setup at every deploy.
+		// The core takes a schedule change only before the epoch
+		// fork - max_sign_epochs_ahead_of_clock - 1 starts.
+		for _, f := range lacks {
+			by := f.Epoch
+			if m := s.Safety.MaxSignEpochsAheadOfClock + 1; by > m {
+				by -= m
+			} else {
+				by = 0
+			}
+			fmt.Fprintf(os.Stderr, "setup-tool: WARNING: %s: the setup lacks fork %d %#x: the open update that adds it must be in force before epoch %d\n", fs.Arg(0), f.Epoch, f.Version[:], by)
 		}
 	}
 	h, err := s.Hash()

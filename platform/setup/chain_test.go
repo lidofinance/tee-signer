@@ -48,47 +48,55 @@ func TestChainSchedule(t *testing.T) {
 // lines) matches that chain, and no other.
 func TestChainLinesAndCompare(t *testing.T) {
 	hoodi := chainFile(t, "hoodi.json")
-	lines, err := ChainLines(hoodi)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := map[string]bool{}
-	for _, l := range strings.Split(lines, "\n") {
-		if k, _, ok := strings.Cut(l, " = "); ok {
-			keys[k] = true
-		}
-	}
 	sample, err := os.ReadFile(filepath.Join("..", "..", "governance", "setuptext", "testdata", "setup-nitro.conf"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var human strings.Builder
-	for _, l := range strings.Split(string(sample), "\n") {
-		if k, _, ok := strings.Cut(l, " = "); ok && (keys[k] || k == "gloas_fork_epoch") {
-			continue
+	// build makes a setup from the sample setup and the chain lines of c.
+	build := func(c *ChainFile) *setupwire.Setup {
+		t.Helper()
+		lines, err := ChainLines(c)
+		if err != nil {
+			t.Fatal(err)
 		}
-		human.WriteString(l + "\n")
+		keys := map[string]bool{}
+		for _, l := range strings.Split(lines, "\n") {
+			if k, _, ok := strings.Cut(l, " = "); ok {
+				keys[k] = true
+			}
+		}
+		var human strings.Builder
+		for _, l := range strings.Split(string(sample), "\n") {
+			if k, _, ok := strings.Cut(l, " = "); ok && (keys[k] || k == "gloas_fork_epoch") {
+				continue
+			}
+			human.WriteString(l + "\n")
+		}
+		human.WriteString(lines)
+		s, err := setuptext.ParseSetup("hoodi.conf", []byte(human.String()))
+		if err != nil {
+			t.Fatalf("%v\n%s", err, human.String())
+		}
+		return s
 	}
-	human.WriteString(lines)
-	s, err := setuptext.ParseSetup("hoodi.conf", []byte(human.String()))
-	if err != nil {
-		t.Fatalf("%v\n%s", err, human.String())
-	}
-	if err := CompareChain(s, hoodi); err != nil {
-		t.Fatal(err)
+	s := build(hoodi)
+	if lacks, err := CompareChain(s, hoodi); err != nil || len(lacks) != 0 {
+		t.Fatalf("lacks %v, err %v", lacks, err)
 	}
 	if s.Chain.Preset != setupwire.PresetMainnet || s.Safety.MaxSignEpochsAheadOfClock != 2 || s.Locked.BuilderGasLimitMax != 200_000_000 ||
 		len(s.Open.ForkSchedule) != 4 || s.Open.GloasForkEpoch == nil || *s.Open.GloasForkEpoch != 143616 {
 		t.Fatalf("setup from hoodi.json: %+v %+v", s.Chain, s.Open)
 	}
 	// Another chain, or the same chain with one chain field changed.
-	if err := CompareChain(s, chainFile(t, "chain.ci-test.json")); err == nil || !strings.Contains(err.Error(), "genesis_validators_root") {
+	if _, err := CompareChain(s, chainFile(t, "chain.ci-test.json")); err == nil || !strings.Contains(err.Error(), "genesis_validators_root") {
 		t.Fatalf("ci-test: %v", err)
 	}
 	for name, mutate := range map[string]func(c *ChainFile){
 		"genesis time":    func(c *ChainFile) { c.GenesisTime++ },
 		"a fork moved":    func(c *ChainFile) { c.Forks[5].Epoch++ },
+		"a fork version":  func(c *ChainFile) { c.Forks[5].Version[0]++ },
 		"no gloas":        func(c *ChainFile) { c.GloasForkEpoch = nil },
+		"a fork fewer":    func(c *ChainFile) { c.Forks, c.GloasForkEpoch = c.Forks[:6], nil },
 		"exit version":    func(c *ChainFile) { c.VoluntaryExitForkVersion[0]++ },
 		"minimal preset":  func(c *ChainFile) { c.Preset = "minimal" },
 		"seconds a slot":  func(c *ChainFile) { c.SecondsPerSlot = 6 },
@@ -96,14 +104,46 @@ func TestChainLinesAndCompare(t *testing.T) {
 	} {
 		c := chainFile(t, "hoodi.json")
 		mutate(c)
-		if err := CompareChain(s, c); err == nil {
+		if _, err := CompareChain(s, c); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
+	}
+	// A setup made before hoodi.json got the Gloas fork (no last fork, no
+	// gloas_fork_epoch) passes, and CompareChain names the fork it lacks.
+	before := chainFile(t, "hoodi.json")
+	before.Forks, before.GloasForkEpoch = before.Forks[:6], nil
+	old := build(before)
+	if len(old.Open.ForkSchedule) != 3 || old.Open.GloasForkEpoch != nil {
+		t.Fatalf("setup before Gloas: %+v", old.Open)
+	}
+	lacks, err := CompareChain(old, hoodi)
+	if err != nil || len(lacks) != 1 || lacks[0].Epoch != 143616 || lacks[0].Version != [4]byte{0x80, 0, 0x09, 0x10} {
+		t.Fatalf("setup before Gloas: lacks %v, err %v", lacks, err)
+	}
+	// It is still refused for any other difference: a fork it holds differs
+	// in the file, the file's Gloas epoch is one it holds as another fork,
+	// or it names another Gloas epoch.
+	for name, mutate := range map[string]func(c *ChainFile){
+		"a fork moved":         func(c *ChainFile) { c.Forks[5].Epoch++ },
+		"a fork version":       func(c *ChainFile) { c.Forks[4].Version[0]++ },
+		"gloas at a held fork": func(c *ChainFile) { e := c.Forks[5].Epoch; c.GloasForkEpoch = &e },
+		"genesis time":         func(c *ChainFile) { c.GenesisTime++ },
+	} {
+		c := chainFile(t, "hoodi.json")
+		mutate(c)
+		if _, err := CompareChain(old, c); err == nil {
+			t.Fatalf("setup before Gloas, %s: accepted", name)
+		}
+	}
+	e := uint64(2048)
+	old.Open.GloasForkEpoch = &e
+	if _, err := CompareChain(old, hoodi); err == nil || !strings.Contains(err.Error(), "gloas_fork_epoch") {
+		t.Fatalf("setup before Gloas with another Gloas epoch: %v", err)
 	}
 	// Policy fields are not chain fields.
 	c := chainFile(t, "hoodi.json")
 	c.GasLimitMax, c.MaxEpochsAhead = 1, 9
-	if err := CompareChain(s, c); err != nil {
+	if _, err := CompareChain(s, c); err != nil {
 		t.Fatalf("policy fields compared: %v", err)
 	}
 }
