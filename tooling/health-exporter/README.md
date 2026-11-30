@@ -199,3 +199,12 @@ groups:
 
 A pending config update means a governance change takes effect at the given
 time. Check that you expect it.
+
+A new connection needs the runner's trusted time. The client sends IDENTITY
+first, and the runner checks the client certificate's dates on every request
+but HEALTH. So while the NTS clock gives no time, a poll on an open
+connection still answers, but a poll that opens a new connection fails, and
+signing fails with it. `tee_signer_up == 0` can then mean a time outage. The
+exporter keeps its connection between polls, so leave it running through
+one, and alert on `tee_signer_nts_quorum` and
+`tee_signer_nts_refusals_total`, which it still reads on that connection.

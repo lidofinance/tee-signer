@@ -213,6 +213,13 @@ options and the NTS clock's protocol, bounds and extra servers
 (`time_policy`, `time_servers`; `trusted-time/docs/nts.md`, "Time values
 from the setup"). The images run this way; they are the same for every
 operator.
+
+Check a `time_policy` change against the clock before you approve it.
+The runner checks client certificate dates on the NTS clock, so while
+that clock gives no time it answers only HEALTH: no IDENTITY and no
+CONFIG_UPDATE, so a corrective update cannot reach it, and a restart
+applies the same policy again. A bound below what the runner reaches now
+(`tee_signer_nts_bound_seconds` in `tooling/health-exporter`) does that.
 The setup format is in `attestation-verify/docs/attestation-statement.md`.
 
 | Platform | `-setup platform` reads | Deploy step |
@@ -562,6 +569,13 @@ the platform's key release, under `state/` in the mark log's locked
 bucket) and restores them before it claims the log. A runner of another
 image has another key release and cannot open that state: its shares go
 in again by sealed import.
+
+A runner whose share set is latched after a state copy rollback takes
+only one batch import that holds every listed share, and a batch is one
+frame under one import order. With two approver signatures it fits 686
+shares of a 3 of 4 split (732 for 1 of 1), all of one split. Keep a
+state copy runner below that and on one split, or a latched runner needs
+a new setup.
 
 ## Sealed share import
 

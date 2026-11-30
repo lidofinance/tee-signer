@@ -118,6 +118,13 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   something at that start. A wrong copy stops the start with "the stored
   sealing key opens 0 of N stored shares": move the current blob aside
   again and try the next copy.
+- The sealed share on the parent is the only copy on that signer. Root on
+  the parent can delete it, or hide the `shares/` listing at a start, and
+  the runner then sets the blob aside and makes a new key, as above. Keep
+  the original keystores offline as the backup. When a share or its blob
+  is lost, the recovery is a new approved import. Alert on a new
+  `.ignored-` file on the parent and on a runner that starts with no
+  shares.
 - Any object under `shares/` makes the platform take the stored blob, and
   the host writes the store. So the runner treats a key from a stored
   blob as unproven: before it loads a share or seals a new one, every
