@@ -347,11 +347,15 @@ setup_tool() {
 # check_setup FILE PLATFORM: FILE is a binary setup that the runner of
 # PLATFORM accepts, and its chain is chain $CHAIN (chain_select). Prints
 # setup-tool's lines: setup_sha256, platform, signer.
+# SETUP_HAS_FORK_UPDATE=1 says the running signer took the open update
+# with the forks its setup lacks (setup-tool check -has-fork-update).
 check_setup() {
   local file="$1" platform="$2"
   [ -s "$file" ] || { echo "$file: no such setup file (signer-admin/cmd/setup-tool encode makes one)" >&2; return 1; }
   chain_select || return 1
-  setup_tool check -platform "$platform" -chain "$CHAIN_JSON" "$file"
+  local has=()
+  [ "${SETUP_HAS_FORK_UPDATE:-}" = 1 ] && has=(-has-fork-update)
+  setup_tool check -platform "$platform" -chain "$CHAIN_JSON" ${has[@]+"${has[@]}"} "$file"
 }
 
 # ---- release builder --------------------------------------------------------

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	"github.com/lidofinance/tee-signer/signer-protocol"
@@ -101,6 +102,15 @@ func (c *ChainFile) Schedule() ([]setupwire.Fork, error) {
 	return out, nil
 }
 
+// LackingFork is a fork of the chain file that a setup made before it lacks.
+// Gloas says the file's gloas_fork_epoch is this fork's epoch and the setup
+// has none, so the open update that adds the fork must set gloas_fork_epoch
+// to that epoch too.
+type LackingFork struct {
+	setupwire.Fork
+	Gloas bool
+}
+
 // CompareChain refuses a setup whose chain identity or first fork schedule
 // differs from the chain file's: the fields governance/chains/chain.sh calls
 // chain fields, with the forks as Schedule gives them.
@@ -110,8 +120,9 @@ func (c *ChainFile) Schedule() ([]setupwire.Fork, error) {
 // position, the file's other forks all later than the setup's last one), and
 // its gloas_fork_epoch is the file's, or absent when the file's is the epoch
 // of one of those later forks. CompareChain returns the forks such a setup
-// lacks: the signer gets them by an open update, and the caller warns.
-func CompareChain(s *setupwire.Setup, c *ChainFile) (lacks []setupwire.Fork, err error) {
+// lacks: the signer gets them by an open update, and the caller warns or
+// refuses by the clock (CheckLackingForks).
+func CompareChain(s *setupwire.Setup, c *ChainFile) (lacks []LackingFork, err error) {
 	sched, err := c.Schedule()
 	if err != nil {
 		return nil, err
@@ -119,11 +130,14 @@ func CompareChain(s *setupwire.Setup, c *ChainFile) (lacks []setupwire.Fork, err
 	fileGloas := c.GloasForkEpoch
 	if have := s.Open.ForkSchedule; len(have) > 0 && len(have) < len(sched) &&
 		slices.Equal(have, sched[:len(have)]) && sched[len(have)].Epoch > have[len(have)-1].Epoch {
-		sched, lacks = sched[:len(have)], sched[len(have):]
-		if s.Open.GloasForkEpoch == nil && fileGloas != nil &&
-			slices.ContainsFunc(lacks, func(f setupwire.Fork) bool { return f.Epoch == *fileGloas }) {
-			fileGloas = nil
+		for _, f := range sched[len(have):] {
+			gloas := s.Open.GloasForkEpoch == nil && c.GloasForkEpoch != nil && f.Epoch == *c.GloasForkEpoch
+			if gloas {
+				fileGloas = nil
+			}
+			lacks = append(lacks, LackingFork{Fork: f, Gloas: gloas})
 		}
+		sched = sched[:len(have)]
 	}
 	ch := &s.Chain
 	var diffs []string
@@ -158,6 +172,48 @@ func CompareChain(s *setupwire.Setup, c *ChainFile) (lacks []setupwire.Fork, err
 		return nil, fmt.Errorf("the setup is not of this chain: %s", strings.Join(diffs, "; "))
 	}
 	return lacks, nil
+}
+
+// CheckLackingForks decides, at time now, what the forks a setup lacks
+// (CompareChain) mean for its signer. The core takes a schedule change only
+// before the deadline epoch fork - max_sign_epochs_ahead_of_clock - 1
+// starts. The current epoch comes from the setup's genesis time, slot time
+// and slot time changes.
+//
+// Before the deadline epoch the fork gets a warning: the open update can
+// still come into force. From the deadline epoch on the fork is an error: a
+// signer made from this setup signs under the old fork version for good.
+// hasUpdate is the operator's word that the running signer already took the
+// open update; the fork then gets a warning instead.
+func CheckLackingForks(s *setupwire.Setup, lacks []LackingFork, now time.Time, hasUpdate bool) (warnings []string, err error) {
+	var t uint64
+	if u := now.Unix(); u > 0 {
+		t = uint64(u)
+	}
+	epoch := setupwire.NewSlotClock(&s.Chain, s.Locked.SlotTimeChanges).EpochAt(t)
+	var late []string
+	for _, f := range lacks {
+		deadline := uint64(0)
+		if m := s.Safety.MaxSignEpochsAheadOfClock + 1; f.Epoch > m {
+			deadline = f.Epoch - m
+		}
+		what, it := fmt.Sprintf("fork %d %#x", f.Epoch, f.Version[:]), "it"
+		if f.Gloas {
+			what, it = fmt.Sprintf("%s and gloas_fork_epoch %d", what, f.Epoch), "them"
+		}
+		switch {
+		case epoch < deadline:
+			warnings = append(warnings, fmt.Sprintf("the setup lacks %s: the open update that adds %s must be in force before epoch %d (now epoch %d)", what, it, deadline, epoch))
+		case hasUpdate:
+			warnings = append(warnings, fmt.Sprintf("the setup lacks %s, and the open update that adds %s had to be in force before epoch %d (now epoch %d): passed on -has-fork-update, the signer must hold that update", what, it, deadline, epoch))
+		default:
+			late = append(late, fmt.Sprintf("the setup lacks %s, and the open update that adds %s had to be in force before epoch %d (now epoch %d)", what, it, deadline, epoch))
+		}
+	}
+	if len(late) > 0 {
+		return warnings, fmt.Errorf("%s: the signer must already hold an open update with every fork named here; a signer without it cannot take it any more and needs a new setup. If the running signer took the update in time, run setup-tool check again with -has-fork-update (the deploy scripts: SETUP_HAS_FORK_UPDATE=1)", strings.Join(late, "; "))
+	}
+	return warnings, nil
 }
 
 // ChainLines writes the chain, safety and open parts of a human setup file

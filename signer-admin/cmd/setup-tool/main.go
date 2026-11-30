@@ -21,7 +21,7 @@
 //	    values with other times. A prod chain setup with
 //	    slashing_log_min_lock_days below 7 is refused
 //	    (setupwire.CheckMinLockDays).
-//	setup-tool check [-platform P] [-chain CHAIN_JSON] FILE
+//	setup-tool check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] FILE
 //	    Decode FILE strictly and print setup_sha256, platform, signer,
 //	    signing_mode, policy_root and platform_commitment. Refuse a setup
 //	    whose allowed_image_measurements lists no image of its platform
@@ -32,9 +32,16 @@
 //	    -chain, refuse
 //	    a setup whose chain or first fork schedule differs from the runner
 //	    chain.json (governance/chains/chain.sh picks that file by chain name).
-//	    A setup made before chain.json got its latest forks gets a WARNING
-//	    on stderr for each fork it lacks and passes: the signer needs an
-//	    open update with that fork before its epoch.
+//	    A setup made before chain.json got its latest forks lacks them:
+//	    the signer needs an open update with each such fork (and with
+//	    gloas_fork_epoch, when chain.json sets it at that fork's epoch) in
+//	    force before epoch fork - max_sign_epochs_ahead_of_clock - 1.
+//	    Before that epoch, by this host's clock and the setup's slot
+//	    times, the fork gets a WARNING on stderr and the setup passes.
+//	    From that epoch on check refuses the setup: a signer without the
+//	    update cannot take it any more and needs a new setup. With
+//	    -has-fork-update (the running signer took the update in time) the
+//	    fork gets a WARNING and the setup passes.
 //	setup-tool show FILE
 //	    Print the human form of a binary setup.
 //	setup-tool chain-lines CHAIN_JSON
@@ -51,12 +58,16 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
 	"github.com/lidofinance/tee-signer/governance/setuptext"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	"github.com/lidofinance/tee-signer/platform/setup"
 )
+
+// now is the clock of check -chain; a test sets it.
+var now = time.Now
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -66,7 +77,7 @@ func main() {
 }
 
 func usage() error {
-	return errors.New("usage: setup-tool encode HUMAN OUT | check [-platform P] [-chain CHAIN_JSON] FILE | show FILE | chain-lines CHAIN_JSON")
+	return errors.New("usage: setup-tool encode HUMAN OUT | check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] FILE | show FILE | chain-lines CHAIN_JSON")
 }
 
 func run(args []string) error {
@@ -202,6 +213,7 @@ func check(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	platform := fs.String("platform", "", "refuse a setup for another platform (nitro, azure, gcp, dev)")
 	chain := fs.String("chain", "", "refuse a setup of another chain than this runner chain.json")
+	hasForkUpdate := fs.Bool("has-fork-update", false, "with -chain: the running signer already took the open update with the forks the setup lacks")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -239,18 +251,16 @@ func check(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", fs.Arg(0), err)
 		}
-		// A setup made before the chain file got a fork still passes: the
+		// A setup made before the chain file got a fork passes while the
+		// open update that adds the fork can still come into force: the
 		// deploy scripts check a running signer's setup at every deploy.
-		// The core takes a schedule change only before the epoch
-		// fork - max_sign_epochs_ahead_of_clock - 1 starts.
-		for _, f := range lacks {
-			by := f.Epoch
-			if m := s.Safety.MaxSignEpochsAheadOfClock + 1; by > m {
-				by -= m
-			} else {
-				by = 0
-			}
-			fmt.Fprintf(os.Stderr, "setup-tool: WARNING: %s: the setup lacks fork %d %#x: the open update that adds it must be in force before epoch %d\n", fs.Arg(0), f.Epoch, f.Version[:], by)
+		// Later it passes only on -has-fork-update.
+		warnings, err := setup.CheckLackingForks(s, lacks, now(), *hasForkUpdate)
+		for _, w := range warnings {
+			fmt.Fprintf(os.Stderr, "setup-tool: WARNING: %s: %s\n", fs.Arg(0), w)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", fs.Arg(0), err)
 		}
 	}
 	h, err := s.Hash()
