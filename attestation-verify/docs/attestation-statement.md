@@ -80,7 +80,7 @@ Each leaf has its own 32-byte salt. A salt of 32 zero bytes is refused everywher
 | 6 | `builder_gas_limit_max` | u64 |
 | 7 | `builder_registration_max_future_seconds` | u64 |
 | 8 | `allow_unverified_nonslashable_signing` | u8, 0 or 1 |
-| 9 | `bare_root_domains` | u16; bit n names domain type 0x0n000000; only bits 2, 5, 6, 7, 8, 9. The runner does not use it yet: when `allow_unverified_nonslashable_signing` is 1 it signs a bare root in every domain of the core's fixed list, whatever the mask says |
+| 9 | `bare_root_domains` | u16; bit n names domain type 0x0n000000; only bits 2, 5, 6, 7, 8, 9. The runner does not use it yet: when `allow_unverified_nonslashable_signing` is 1 it signs a bare root in every domain of the core's fixed list, whatever the mask says. With the switch at 0 it still signs a RANDAO root (domain type 0x02000000), whatever bit 2 says |
 | 10 | `slot_time_changes` | count:u8 (0 to 16), then per change epoch:u64 and seconds_per_slot:u64, ascending epochs (section 4) |
 | 11 | `allowed_builder_request_auth_data_roots` | count:u8 (0 to 16), then 32-byte roots, sorted; each is hash_tree_root of a BuilderRequestAuth `data` field as SSZ ByteList[4096] (builder-specs, Gloas). The signer signs a BuilderRequestAuth only when the root of its data is on the list; empty means it signs none |
 | 12 | `time_policy` | version:u8 (1), protocol:u8 (1 nts, 2 ntp), max_bound_ms:u16 (1 to 250), max_sample_bound_ms:u16 (max(max_bound_ms, 80) to 1000) |

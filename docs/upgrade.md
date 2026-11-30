@@ -40,13 +40,17 @@ the clock's restart floor epoch
 ([slashing-log/docs/marklog.md](../slashing-log/docs/marklog.md#source-gate),
 "Source gate"). The order and the rules below still apply.
 
-The new setup must keep the slot schedule of the setup that signed with
-the key before: the same `genesis_time`, `seconds_per_slot`,
-`slots_per_epoch` and slot time changes. The new signer computes its
-restart floor from its own schedule and starts a new mark log, so with
-another schedule the floor can sit below what the old signer signed. If
-the schedule differs, import only with an interchange that holds the
-key's signing history.
+The new setup must keep the slot schedule in force on the old signer:
+the same `genesis_time`, `seconds_per_slot`, `slots_per_epoch` and slot
+time changes. A config update can change `slot_time_changes`, so compare
+with the list in force there, not only with the old setup. The new
+setup's `max_sign_epochs_ahead_of_clock` must also be no lower than the
+old setup's. The new signer starts a new mark log, and its restart floor
+is its own clock epoch plus its own `max_sign_epochs_ahead_of_clock`
+plus 1. The old signer signed up to its clock epoch plus its own value.
+So with another schedule or a lower value the floor can sit below what
+the old signer signed. If the schedule differs or the value is lower,
+import only with an interchange that holds the key's signing history.
 
 ## A new setup format
 

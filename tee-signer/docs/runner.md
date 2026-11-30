@@ -213,14 +213,16 @@ options and the NTS clock's protocol, bounds and extra servers
 (`time_policy`, `time_servers`; `trusted-time/docs/nts.md`, "Time values
 from the setup"). The images run this way; they are the same for every
 operator.
+The setup format is in `attestation-verify/docs/attestation-statement.md`.
 
 Check a `time_policy` change against the clock before you approve it.
-The runner checks client certificate dates on the NTS clock, so while
-that clock gives no time it answers only HEALTH: no IDENTITY and no
-CONFIG_UPDATE, so a corrective update cannot reach it, and a restart
-applies the same policy again. A bound below what the runner reaches now
-(`tee_signer_nts_bound_seconds` in `tooling/health-exporter`) does that.
-The setup format is in `attestation-verify/docs/attestation-statement.md`.
+The runner checks the certificate dates of TLS clients on the NTS clock,
+so while that clock gives no time it answers them only HEALTH: no
+IDENTITY and no CONFIG_UPDATE. A client without TLS skips that check,
+but a cloud image takes TLS clients only. So a corrective update cannot
+reach it, and a restart applies the same policy again. A bound below
+what the runner reaches now (`tee_signer_nts_bound_seconds` in
+`tooling/health-exporter`) does that.
 
 | Platform | `-setup platform` reads | Deploy step |
 | --- | --- | --- |
@@ -574,8 +576,12 @@ A runner whose share set is latched after a state copy rollback takes
 only one batch import that holds every listed share, and a batch is one
 frame under one import order. With two approver signatures it fits 686
 shares of a 3 of 4 split (732 for 1 of 1), all of one split. Keep a
-state copy runner below that and on one split, or a latched runner needs
-a new setup.
+state copy runner below that and on one split. The runner's refusal also
+offers to remove every share record and restart, but the copy puts the
+records back at every start, so that does not work here
+(`slashing-log/docs/durable-state.md`, "Why a rolled-back copy is no
+slashing risk"). A latched runner whose shares do not fit one batch
+needs a new setup.
 
 ## Sealed share import
 
