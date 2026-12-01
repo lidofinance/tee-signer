@@ -34,7 +34,9 @@
 # admin role, the same values as its terraform.tfvars.
 
 terraform {
-  required_version = ">= 1.1" # moves a key made before count to [0]
+  # 1.9: a validation that names another variable. 1.1 already moves a key
+  # made before count to [0].
+  required_version = ">= 1.9"
   required_providers {
     aws = { source = "hashicorp/aws" }
   }
@@ -49,6 +51,24 @@ variable "instance" {
   description = "false: the key only. true: the key and the parent instance (billed per second while it runs)"
   type        = bool
   default     = false
+}
+variable "disable_api_termination" {
+  description = "Block TerminateInstances on the target parent, as in ../main.tf: its root disk holds the host store. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
+  type        = bool
+  default     = null
+  validation {
+    condition     = !var.key_policy_locked || var.disable_api_termination != false
+    error_message = "disable_api_termination cannot be false with key_policy_locked."
+  }
+}
+variable "disable_api_stop" {
+  description = "Block StopInstances on the target parent, as in ../main.tf. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
+  type        = bool
+  default     = null
+  validation {
+    condition     = !var.key_policy_locked || var.disable_api_stop != false
+    error_message = "disable_api_stop cannot be false with key_policy_locked."
+  }
 }
 variable "instance_type" { default = "c6g.large" }
 variable "ami_id" { description = "the running parent's AMI (Amazon Linux 2023, arm64 for c6g.large)" }
@@ -182,13 +202,15 @@ data "aws_kms_key" "target" {
 }
 
 resource "aws_instance" "target" {
-  count                  = var.instance ? 1 : 0
-  ami                    = var.ami_id
-  instance_type          = var.instance_type
-  subnet_id              = var.subnet_id
-  iam_instance_profile   = data.aws_iam_instance_profile.parent.name
-  key_name               = var.key_pair_name == "" ? null : var.key_pair_name
-  vpc_security_group_ids = [data.aws_security_group.node.id]
+  count                   = var.instance ? 1 : 0
+  ami                     = var.ami_id
+  instance_type           = var.instance_type
+  subnet_id               = var.subnet_id
+  iam_instance_profile    = data.aws_iam_instance_profile.parent.name
+  key_name                = var.key_pair_name == "" ? null : var.key_pair_name
+  vpc_security_group_ids  = [data.aws_security_group.node.id]
+  disable_api_termination = coalesce(var.disable_api_termination, var.key_policy_locked)
+  disable_api_stop        = coalesce(var.disable_api_stop, var.key_policy_locked)
   enclave_options { enabled = true }
   metadata_options {
     http_tokens = "required" # IMDSv2, used by the host agent

@@ -4,7 +4,10 @@
 #
 #   defaults   the names of one node per account (role signer-parent, group
 #              and instance signer-node), the key's description, no key
-#              tags, four egress rules, no key pair
+#              tags, four egress rules, no key pair, no termination or stop
+#              protection (the key is not locked)
+#   protection disable_api_termination and disable_api_stop reach the
+#              instance of a node whose key is not locked
 #   key_pair   ssh_public_key makes signer-node-operator-node-1, the
 #              instance's key pair (a state of its own: a new instance)
 #   key_pair_later
@@ -18,7 +21,11 @@
 #              one PCR1 as a string when the two are equal
 #   locked     key_policy_locked = true makes the key at enclave_locked with
 #              the lockout check bypassed and none at enclave; the key's
-#              creation date reaches the kms_key_creation_date output
+#              creation date reaches the kms_key_creation_date output;
+#              the instance has termination and stop protection
+#   locked_unprotected_*
+#              with key_policy_locked, disable_api_termination = false and
+#              disable_api_stop = false are refused
 #   locked_pcr_change
 #              a new pcr0 leaves the locked key's policy as it was
 #   mark_bucket the bucket policy refuses puts under fewer days of retention
@@ -105,6 +112,22 @@ run "defaults" {
   assert {
     condition     = length(aws_key_pair.operator) == 0 && output.key_pair_name == null
     error_message = "a key pair without ssh_public_key"
+  }
+  assert {
+    condition     = !aws_instance.node.disable_api_termination && !aws_instance.node.disable_api_stop
+    error_message = "a parent whose key is not locked is protected by default"
+  }
+}
+
+run "protection" {
+  command = plan
+  variables {
+    disable_api_termination = true
+    disable_api_stop        = true
+  }
+  assert {
+    condition     = aws_instance.node.disable_api_termination && aws_instance.node.disable_api_stop
+    error_message = "disable_api_termination or disable_api_stop does not reach the instance"
   }
 }
 
@@ -203,6 +226,28 @@ run "locked" {
     condition     = output.kms_key_creation_date == "2026-11-05T16:14:45Z"
     error_message = "kms_key_creation_date is not the key's creation date"
   }
+  assert {
+    condition     = aws_instance.node.disable_api_termination && aws_instance.node.disable_api_stop
+    error_message = "the parent of a locked key is not protected from termination and stop"
+  }
+}
+
+run "locked_unprotected_termination" {
+  command = plan
+  variables {
+    key_policy_locked       = true
+    disable_api_termination = false
+  }
+  expect_failures = [var.disable_api_termination]
+}
+
+run "locked_unprotected_stop" {
+  command = plan
+  variables {
+    key_policy_locked = true
+    disable_api_stop  = false
+  }
+  expect_failures = [var.disable_api_stop]
 }
 
 run "locked_pcr_change" {

@@ -1072,6 +1072,24 @@ parent keeps the key it has. The resource address does not change, so no
 by name: set its `key_pair_name` to the `key_pair_name` output of
 `main.tf`. Its instance ignores a new `key_name` too.
 
+The parent's root disk holds the host store, and on Nitro the sealed
+shares have no other copy (the runner keeps a state copy on Azure and GCP
+only, "State copy" in `tee-signer/docs/runner.md`). Terminating the
+instance deletes the disk, and the node then needs every share imported
+again. So `main.tf` and `target/main.tf` turn on `disable_api_termination`
+and `disable_api_stop` for a node with `key_policy_locked = true`, and
+refuse `false` for either there: a terminate or stop call fails, and so
+does an apply that would replace the instance (a new `ami_id` or
+`subnet_id`), instead of losing the store. Without a locked key both are
+off unless set, so a test node can still be torn down. A stop keeps the
+store, but the signer is down until the instance starts again; AWS can
+still stop it for a scheduled retirement. Neither binds a principal that
+may call `ModifyInstanceAttribute`: an account admin can turn both off
+outside Terraform. An organization SCP that denies that call,
+`TerminateInstances` and `StopInstances` on the parents closes that gap. A
+locked node made before these variables gets both in place at its next
+apply, with no replacement.
+
 `parent-run.sh` starts the processes on the parent (`vsock-proxy` for each
 route, `hostagent`, `udprelay`, `forwarder`) with `nohup`. Run by hand, a
 reboot ends them and needs `parent-run.sh` again. `signer-runner.service`
