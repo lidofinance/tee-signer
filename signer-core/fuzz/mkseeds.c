@@ -1,7 +1,7 @@
 /*
  * Writes the seed corpora of the fuzz targets from the test vectors:
- * consensus-spec-tests ssz_static and bls/sign, tests/data (go-eth2-client
- * and go-builder-client vectors), and inputs built the way
+ * consensus-specs ssz_static, consensus-spec-tests bls/sign, tests/data
+ * (go-eth2-client and go-builder-client vectors), and inputs built the way
  * tests/test_unit.c builds them.
  *
  *   mkseeds OUT_DIR TESTS_DATA_DIR SSZ_STATIC_MINIMAL_DIR BLS_SIGN_DIR
@@ -41,7 +41,7 @@ static void put64(uint8_t *p, uint64_t v)
         p[i] = (uint8_t)(v >> (8 * i));
 }
 
-/* ---- consensus-spec-tests ssz_static ------------------------------------- */
+/* ---- consensus-specs ssz_static ------------------------------------------ */
 
 static const struct {
     const char *container, *target;

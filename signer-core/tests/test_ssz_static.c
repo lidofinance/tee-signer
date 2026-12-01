@@ -1,5 +1,5 @@
 /*
- * Runs consensus-spec-tests ssz_static vectors for the containers the core
+ * Runs consensus-specs ssz_static vectors for the containers the core
  * implements. For each case: snappy-decode serialized.ssz_snappy, SSZ-decode,
  * re-encode (must match byte for byte), hash_tree_root (must match roots.yaml).
  *

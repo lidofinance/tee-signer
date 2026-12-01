@@ -72,7 +72,7 @@ fuzz_mutant() {
 }
 
 mutant ssz-index src/ssz.c 's/chunk_u64(c\[1\], v->index);/chunk_u64(c[1], v->index + 1);/' \
-  test_ssz_static "$CST_SSZ_DIR"
+  test_ssz_static "$CS_SSZ_DIR"
 mutant ssz-pubkey-padding src/ssz.c 's/chunk_bytes(c\[1\], b + 32, 16);/memcpy(c[1], b + 16, 32);/' \
   test_unit "$CORE_DIR/tests/data"
 mutant bls-dst src/bls.c 's/SSWU_RO_POP_/SSWU_RO_NUL_/' \
