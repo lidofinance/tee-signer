@@ -53,6 +53,7 @@ static const struct {
     {"ForkData", "ssz_fork_data"},
     {"SigningData", "ssz_signing_data"},
     {"PayloadAttestationData", "ssz_payload_attestation_data"},
+    {"ProposerPreferences", "ssz_proposer_preferences"},
 };
 
 static void ssz_static(const char *root)

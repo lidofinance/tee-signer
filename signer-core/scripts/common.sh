@@ -44,8 +44,10 @@ SPIT_TAG="v5.3.0"
 SPIT_COMMIT="bb7900688eecd287d8723154faac6addb5e63336"
 SPIT_DIR="$VECTORS_DIR/slashing-protection-interchange-tests"
 
-# Containers the core implements that also have ssz_static vectors.
-SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData"
+# Containers the core implements that also have ssz_static vectors. Each
+# needs a runner in tests/test_ssz_static.c: the test fails on a container
+# directory it has no runner for.
+SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData ProposerPreferences AggregateAndProof ExecutionPayloadEnvelope"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in

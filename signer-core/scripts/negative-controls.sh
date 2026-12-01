@@ -73,6 +73,15 @@ fuzz_mutant() {
 
 mutant ssz-index src/ssz.c 's/chunk_u64(c\[1\], v->index);/chunk_u64(c[1], v->index + 1);/' \
   test_ssz_static "$CS_SSZ_DIR"
+# The Gloas containers against the spec vectors: a wrong field in
+# ProposerPreferences, a wrong field in the ExecutionPayload of an envelope,
+# and a Gloas Attestation with three active fields instead of four.
+mutant preferences-gas-limit src/ssz.c 's/chunk_u64(c\[4\], v->target_gas_limit);/chunk_u64(c[4], v->target_gas_limit + 1);/' \
+  test_ssz_static "$CS_SSZ_DIR"
+mutant envelope-slot-number src/ssz.c 's/chunk_u64(c\[18\], v->slot_number);/chunk_u64(c[18], v->slot_number + 1);/' \
+  test_ssz_static "$CS_SSZ_DIR"
+mutant gloas-aggregate-active-fields src/typed.c 's/active\[CHUNK\] = {0x0f}/active[CHUNK] = {0x07}/' \
+  test_ssz_static "$CS_SSZ_DIR"
 mutant ssz-pubkey-padding src/ssz.c 's/chunk_bytes(c\[1\], b + 32, 16);/memcpy(c[1], b + 16, 32);/' \
   test_unit "$CORE_DIR/tests/data"
 mutant bls-dst src/bls.c 's/SSWU_RO_POP_/SSWU_RO_NUL_/' \
