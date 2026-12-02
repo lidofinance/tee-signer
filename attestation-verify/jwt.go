@@ -97,6 +97,12 @@ func decodeJSONObject(b []byte, out any) error {
 }
 
 func checkNoDuplicateKeys(b []byte) error {
+	return checkDuplicateKeys(b, func(k string) string { return k })
+}
+
+// checkDuplicateKeys refuses a member that appears twice in one object, at
+// any depth. Two names are one member when same gives one string for both.
+func checkDuplicateKeys(b []byte, same func(string) string) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	var walk func(depth int) error
@@ -117,10 +123,10 @@ func checkNoDuplicateKeys(b []byte) error {
 					return err
 				}
 				k := kt.(string)
-				if seen[k] {
+				if seen[same(k)] {
 					return fmt.Errorf("duplicate JSON member %q", k)
 				}
-				seen[k] = true
+				seen[same(k)] = true
 				if err := walk(depth + 1); err != nil {
 					return err
 				}

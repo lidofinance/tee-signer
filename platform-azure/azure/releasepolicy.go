@@ -35,7 +35,7 @@ var requiredClaims = []string{"x-ms-compliance-status", "x-ms-sevsnpvm-hostdata"
 // tests the claims of releasePolicyClaims with equals and string values,
 // each claim once. The token's is-debuggable claim is a boolean; Key Vault
 // released keys under the template's string "false" on a live vault, and
-// a JSON false is taken too. The authority is compared without case but
+// a JSON false is taken too. The authority is compared by ASCII letters but
 // otherwise exactly: a trailing slash, a path or another port is refused,
 // since nothing shows how Key Vault matches such a value with the token's
 // iss. Any other member, operator, nested anyOf or allOf, a
@@ -72,8 +72,8 @@ func checkReleasePolicy(policy []byte, maaHost string) ([]byte, error) {
 	if err := strictString(auth, "authority", &authority); err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(authority, "https://"+maaHost) {
-		return nil, fmt.Errorf("authority is %q, want https://%s, the setup's maa_endpoint", authority, maaHost)
+	if !asciiEqualFold(authority, "https://"+maaHost) {
+		return nil, fmt.Errorf("authority is %+q, want https://%s, the setup's maa_endpoint", authority, maaHost)
 	}
 	var allOf []json.RawMessage
 	if err := json.Unmarshal(auth["allOf"], &allOf); err != nil || auth["allOf"] == nil {
@@ -118,6 +118,27 @@ func checkReleasePolicy(policy []byte, maaHost string) ([]byte, error) {
 		return nil, errors.New("x-ms-sevsnpvm-hostdata is all zero")
 	}
 	return hd, nil
+}
+
+// asciiEqualFold reports whether a and b are equal when A to Z and a to z
+// count as the same letters and every other byte compares as it is.
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if x >= 'A' && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if y >= 'A' && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // strictObject reads one JSON object with the members names, each at most

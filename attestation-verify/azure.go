@@ -204,15 +204,21 @@ type condition struct {
 	allOf []condition
 }
 
-// ParseReleasePolicy parses a release policy in JSON.
+// ParseReleasePolicy parses a release policy in JSON. Member names match
+// with A to Z in any case and no other folding (asciiLower), so two names
+// of one object that differ only in that case are one member twice, and
+// refused.
 func ParseReleasePolicy(b []byte) (*ReleasePolicy, error) {
+	if err := checkDuplicateKeys(b, asciiLower); err != nil {
+		return nil, fmt.Errorf("%w: release policy: %v", ErrFormat, err)
+	}
 	var raw map[string]any
 	if err := decodeJSONObject(b, &raw); err != nil {
 		return nil, fmt.Errorf("%w: release policy: %v", ErrFormat, err)
 	}
 	p := &ReleasePolicy{}
 	for k, v := range raw {
-		switch strings.ToLower(k) {
+		switch asciiLower(k) {
 		case "version":
 			if v != "1.0.0" {
 				return nil, fmt.Errorf("%w: release policy version %v, want 1.0.0", ErrFormat, v)
@@ -227,7 +233,7 @@ func ParseReleasePolicy(b []byte) (*ReleasePolicy, error) {
 				if err != nil {
 					return nil, err
 				}
-				if strings.ToLower(k) == "anyof" {
+				if asciiLower(k) == "anyof" {
 					p.anyOf = append(p.anyOf, r)
 				} else {
 					p.allOf = append(p.allOf, r)
@@ -276,7 +282,7 @@ func parseCondition(m map[string]any) (condition, error) {
 		return c, fmt.Errorf("%w: release policy condition %v", ErrFormat, m)
 	}
 	for k, v := range m {
-		switch strings.ToLower(k) {
+		switch asciiLower(k) {
 		case "claim":
 			s, ok := v.(string)
 			if !ok || s == "" {
@@ -304,7 +310,7 @@ func parseCondition(m map[string]any) (condition, error) {
 				if err != nil {
 					return c, err
 				}
-				if strings.ToLower(k) == "anyof" {
+				if asciiLower(k) == "anyof" {
 					c.anyOf = append(c.anyOf, sub)
 				} else {
 					c.allOf = append(c.allOf, sub)
