@@ -158,6 +158,12 @@ type Config struct {
 	Policy struct {
 		FeeRecipientAllowlist []string `yaml:"fee_recipient_allowlist"`
 	} `yaml:"policy"`
+	// SSVAPI serves the ssv-signer API next to the Web3Signer one, for an
+	// SSV node in remote signing mode (SSV_SIGNER_ENDPOINT): its share
+	// list, sign, operator identity and operator sign, from exactly one
+	// signer of signing_mode = ssv_share, which holds the operator key
+	// (server/ssv.go).
+	SSVAPI bool `yaml:"ssv_api"`
 }
 
 // Load reads and checks a config file. Relative paths resolve against the file's directory.
@@ -444,6 +450,10 @@ func (c *Config) loadSigners(base string) error {
 	}
 	if len(s.Nodes) > maxSigners {
 		return fmt.Errorf("signers: at most %d", maxSigners)
+	}
+	if c.SSVAPI && len(s.Nodes) != 1 {
+		// An SSV node has one operator key, in one signer.
+		return fmt.Errorf("ssv_api: %d signers, want exactly 1, the ssv_share signer of this operator", len(s.Nodes))
 	}
 	if s.ClientCert == "" || s.ClientKey == "" {
 		return errors.New("signers.client_cert and signers.client_key are required")
