@@ -44,8 +44,9 @@
 #          the script), and the parent's hostagent, forwarder and udprelay
 #          for arm64
 #   Azure  platform-azure/deploy/build-image.sh, then deploy.sh policy
-#          in a network namespace with only lo (unshare -rn): az confcom
-#          reads the local images and cannot reach a registry. The group
+#          in a network namespace with no link out (offline_run in
+#          scripts/common.sh): az confcom reads the local images and
+#          cannot reach a registry. The group
 #          is the runner alone (aci-template.json). STDIO=enable: a test
 #          image (the group's logs are readable); production uses
 #          STDIO=disable, another policy
@@ -137,11 +138,9 @@ cmd_build() {
   log "Azure image, ${AZ_ENV[*]:-the runner alone} (log $dir/azure.log)"
   env ${AZ_ENV[@]+"${AZ_ENV[@]}"} bash "$ROOT/platform-azure/deploy/build-image.sh" >"$dir/azure.log" 2>&1 || { tail -n 30 "$dir/azure.log"; die "azure build-image.sh failed"; }
   rm -f "$AZ_OUT/policy.sha256"
-  log "Azure CCE policy, in a network namespace with only lo (log $dir/azure-policy.log)"
-  # shellcheck disable=SC2016 # the inner script's $1, expanded by the inner bash
-  env ${AZ_ENV[@]+"${AZ_ENV[@]}"} ACR_NAME="${ACR_NAME:-signeracr}" VAULT="${VAULT:-signer-vault}" \
-    unshare -rn bash -c 'ip -o link | grep -qv "lo:" && { echo "the namespace has a link besides lo" >&2; exit 1; }; exec bash "$1" policy' _ \
-    "$ROOT/platform-azure/deploy/deploy.sh" >"$dir/azure-policy.log" 2>&1 || { tail -n 30 "$dir/azure-policy.log"; die "deploy.sh policy failed"; }
+  log "Azure CCE policy, in a network namespace with no link out (log $dir/azure-policy.log)"
+  offline_run env ${AZ_ENV[@]+"${AZ_ENV[@]}"} ACR_NAME="${ACR_NAME:-signeracr}" VAULT="${VAULT:-signer-vault}" \
+    bash "$ROOT/platform-azure/deploy/deploy.sh" policy >"$dir/azure-policy.log" 2>&1 || { tail -n 30 "$dir/azure-policy.log"; die "deploy.sh policy failed"; }
   [ -s "$AZ_OUT/policy.sha256" ] || die "no $AZ_OUT/policy.sha256"
   log "GCP image, ${GCP_ENV[*]} (log $dir/gcp.log)"
   env "${GCP_ENV[@]}" bash "$ROOT/platform-gcp/deploy/build-image.sh" >"$dir/gcp.log" 2>&1 || { tail -n 30 "$dir/gcp.log"; die "gcp build-image.sh failed"; }

@@ -280,6 +280,39 @@ runner_base_tags() {
 
 log() { printf '[cloud] %s\n' "$*" >&2; }
 
+# offline_links: reads the output of "ip -o link" on stdin. Passes when the
+# links are lo and nothing else but the kernel's fallback tunnel devices,
+# each down. A kernel with the tunnel modules built in or loaded (the
+# linuxkit kernel of Docker Desktop) puts those in every new network
+# namespace, unless net.core.fb_tunnels_only_for_init_net is set. They are
+# named NAME@NONE, have no peer and carry no traffic while down. The names
+# are those of net/ipv4/{ipip,ip_gre,ip_vti}.c and
+# net/ipv6/{sit,ip6_tunnel,ip6_gre,ip6_vti}.c. Any other link fails, with a
+# message that names it, and so does input without lo.
+offline_links() {
+  local idx name rest lo=""
+  while read -r idx name rest; do
+    name="${name%:}"
+    case "$name" in
+      lo) lo=1; continue ;;
+      tunl0@NONE | gre0@NONE | gretap0@NONE | erspan0@NONE | ip_vti0@NONE | ip6_vti0@NONE | sit0@NONE | ip6tnl0@NONE | ip6gre0@NONE)
+        case " $rest " in *" state DOWN "*) continue ;; esac ;;
+    esac
+    echo "the namespace has the link $name" >&2
+    return 1
+  done
+  [ -n "$lo" ] || { echo "ip -o link shows no lo" >&2; return 1; }
+}
+
+# offline_run CMD...: runs CMD in a new network namespace (unshare -rn)
+# that has no link to anything: lo and the links offline_links accepts.
+offline_run() {
+  # shellcheck disable=SC2016 # the inner script's "$@", expanded by the inner bash
+  unshare -rn bash -c "$(declare -f offline_links)"'
+    ip -o link | offline_links || exit 1
+    exec "$@"' _ "$@"
+}
+
 # ---- chain configs ----------------------------------------------------------
 # The images hold no chain config: it is in each signer's setup. The build
 # checks CHAIN_JSON (chain_select), and the deploy steps refuse a setup of
