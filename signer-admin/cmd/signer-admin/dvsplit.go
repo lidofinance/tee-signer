@@ -106,7 +106,7 @@ func cmdDVSplit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	sf.Shares = map[string]uint8{}
+	sf.Shares = map[string]uint64{}
 	for _, p := range strings.Split(*signersArg, ",") {
 		name, idx, ok := strings.Cut(p, "=")
 		i, err := strconv.ParseUint(idx, 10, 8)
@@ -116,7 +116,7 @@ func cmdDVSplit(args []string, out io.Writer) error {
 		if _, dup := sf.Shares[name]; dup {
 			return fmt.Errorf("-signers: %s named twice", name)
 		}
-		sf.Shares[name] = uint8(i)
+		sf.Shares[name] = i
 	}
 	if err := setupwire.CheckShareIndices(int(sf.N), sf.Shares); err != nil {
 		return fmt.Errorf("-signers: %w", err)
@@ -147,11 +147,11 @@ func cmdDVSplit(args []string, out io.Writer) error {
 // by the group key then gets the secret's key as markKey, if that key is
 // the validator's share at idx: the runner lists the share under it, so
 // -skip-loaded and -interchange look the share up by it.
-func fileDVShares(shares []share, split *splitFile, idx uint8, dvShare bool) (int, error) {
+func fileDVShares(shares []share, split *splitFile, idx uint64, dvShare bool) (int, error) {
 	at := map[cloud.Pubkey]cloud.Pubkey{}
 	shareOf := map[cloud.Pubkey]cloud.Pubkey{}
 	for _, v := range split.Validators {
-		p, err := threshold.FeldmanEval(v.Commitments, uint64(idx))
+		p, err := threshold.FeldmanEval(v.Commitments, idx)
 		if err != nil {
 			return 0, fmt.Errorf("commitments of %s: %w", v.Pubkey, err)
 		}

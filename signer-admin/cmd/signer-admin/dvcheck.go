@@ -33,7 +33,7 @@ import (
 // validator one of the lock's with the commitments dv-split makes from it,
 // so the share at idx is the lock's public share at idx. It returns each
 // validator's share key at idx, by group key.
-func checkLockSplit(split *splitFile, lockPath string, idx uint8) (map[cloud.Pubkey]cloud.Pubkey, error) {
+func checkLockSplit(split *splitFile, lockPath string, idx uint64) (map[cloud.Pubkey]cloud.Pubkey, error) {
 	ls, err := dvSplit(lockPath)
 	if err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func checkLockSplit(split *splitFile, lockPath string, idx uint8) (map[cloud.Pub
 		if !slices.Equal(comm, v.Commitments) {
 			return nil, fmt.Errorf("validator %s: the split file's commitments are not those of %s", v.Pubkey, lockPath)
 		}
-		p, err := threshold.FeldmanEval(comm, uint64(idx))
+		p, err := threshold.FeldmanEval(comm, idx)
 		if err != nil {
 			return nil, fmt.Errorf("validator %s: %w", v.Pubkey, err)
 		}

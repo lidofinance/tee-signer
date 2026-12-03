@@ -156,7 +156,10 @@ func EncodeImportSealed(req *backend.SealedImportRequest) ([]byte, error) {
 			if len(req.Commitments) != int(req.T) {
 				return nil, errors.New("wire: import split: want t commitments")
 			}
-			p = append(p, req.T, req.N, req.ShareIndex)
+			if req.ShareIndex > uint64(req.N) {
+				return nil, errors.New("wire: import split: a share index above n (an SSV operator ID) goes in IMPORT_SHARES_SEALED")
+			}
+			p = append(p, req.T, req.N, uint8(req.ShareIndex))
 			for _, c := range req.Commitments {
 				p = append(p, c[:]...)
 			}
@@ -215,7 +218,7 @@ func DecodeImportSealed(p []byte) (backend.SealedImportRequest, error) {
 	if len(rest) < 3 || rest[0] == 0 || len(rest) != 3+48*int(rest[0]) {
 		return req, errors.New("wire: IMPORT_SHARE_SEALED: import split length mismatch")
 	}
-	req.T, req.N, req.ShareIndex = rest[0], rest[1], rest[2]
+	req.T, req.N, req.ShareIndex = rest[0], rest[1], uint64(rest[2])
 	for i := range int(req.T) {
 		var c backend.Pubkey
 		copy(c[:], rest[3+48*i:])
@@ -227,7 +230,19 @@ func DecodeImportSealed(p []byte) (backend.SealedImportRequest, error) {
 // ---- IMPORT_SHARES_SEALED ------------------------------------------------
 
 // BatchVersion is the version byte IMPORT_SHARES_SEALED starts with.
-const BatchVersion = 1
+// BatchVersionOperatorID is the version of a batch whose share index is
+// above n (an SSV operator ID): share_index:u64 in place of u8. It is the
+// only difference.
+const (
+	BatchVersion           = 1
+	BatchVersionOperatorID = 2
+)
+
+// operatorIDIndex reports whether req's split has a share index above n,
+// which only a batch of BatchVersionOperatorID carries.
+func operatorIDIndex(req *backend.SealedImportRequest) bool {
+	return req.T > 0 && req.ShareIndex > uint64(req.N)
+}
 
 // MaxBatch bounds the shares of one IMPORT_SHARES_SEALED. The frame
 // (wire.MaxFrame) bounds its bytes too: BatchLen and BatchShareLen size it.
@@ -242,6 +257,9 @@ func BatchShareLen(req *backend.SealedImportRequest) int {
 	if req.T > 0 {
 		n += 2 + 48*int(req.T)
 	}
+	if operatorIDIndex(req) {
+		n += 7
+	}
 	return n
 }
 
@@ -249,24 +267,35 @@ func BatchShareLen(req *backend.SealedImportRequest) int {
 // order count:u16, then per share its header, sealed_len:u16 sealed and
 // t:u8, and if t > 0 n:u8 share_index:u8 commitments[48*t]. Every share
 // goes under the one order; each request's Order is ignored. An empty
-// order is for a runner without a setup.
+// order is for a runner without a setup. A batch whose share index is
+// above n is version BatchVersionOperatorID, with share_index:u64.
 func EncodeImportBatch(order []byte, reqs []backend.SealedImportRequest) ([]byte, error) {
 	if len(reqs) > MaxBatch || len(order) > MaxImportOrder {
 		return nil, errors.New("wire: import batch too long")
 	}
-	p := append([]byte{BatchVersion}, binary.BigEndian.AppendUint32(nil, uint32(len(order)))...)
+	version := byte(BatchVersion)
+	if len(reqs) > 0 && operatorIDIndex(&reqs[0]) {
+		version = BatchVersionOperatorID
+	}
+	p := append([]byte{version}, binary.BigEndian.AppendUint32(nil, uint32(len(order)))...)
 	p = append(p, order...)
 	p = binary.BigEndian.AppendUint16(p, uint16(len(reqs)))
 	for i := range reqs {
 		r := &reqs[i]
-		if len(r.Sealed) > MaxSealed || len(r.Commitments) != int(r.T) || r.T > 0 && len(order) == 0 {
+		if len(r.Sealed) > MaxSealed || len(r.Commitments) != int(r.T) || r.T > 0 && len(order) == 0 ||
+			r.T > 0 && operatorIDIndex(r) != (version == BatchVersionOperatorID) {
 			return nil, fmt.Errorf("wire: import batch: share %d: bad sealed share or split", i)
 		}
 		p = append(p, SealedHeader(r)...)
 		p = binary.BigEndian.AppendUint16(p, uint16(len(r.Sealed)))
 		p = append(append(p, r.Sealed...), r.T)
 		if r.T > 0 {
-			p = append(p, r.N, r.ShareIndex)
+			p = append(p, r.N)
+			if version == BatchVersion {
+				p = append(p, uint8(r.ShareIndex))
+			} else {
+				p = binary.BigEndian.AppendUint64(p, r.ShareIndex)
+			}
 			for _, c := range r.Commitments {
 				p = append(p, c[:]...)
 			}
@@ -279,8 +308,12 @@ func EncodeImportBatch(order []byte, reqs []backend.SealedImportRequest) ([]byte
 // carries the batch's order.
 func DecodeImportBatch(p []byte) ([]backend.SealedImportRequest, error) {
 	bad := func(what string) error { return fmt.Errorf("wire: IMPORT_SHARES_SEALED: %s", what) }
-	if len(p) < 5 || p[0] != BatchVersion {
-		return nil, bad(fmt.Sprintf("short payload or version other than %d", BatchVersion))
+	if len(p) < 5 || p[0] != BatchVersion && p[0] != BatchVersionOperatorID {
+		return nil, bad(fmt.Sprintf("short payload or version other than %d and %d", BatchVersion, BatchVersionOperatorID))
+	}
+	idxLen := 1
+	if p[0] == BatchVersionOperatorID {
+		idxLen = 8
 	}
 	m := int(binary.BigEndian.Uint32(p[1:]))
 	if m > MaxImportOrder || m+2 > len(p)-5 {
@@ -305,15 +338,24 @@ func DecodeImportBatch(p []byte) ([]backend.SealedImportRequest, error) {
 			return nil, bad(fmt.Sprintf("share %d: %v", i, err))
 		}
 		t := int(rest[0])
-		if t > 0 && (order == nil || len(rest) < 3+48*t) {
+		if t > 0 && (order == nil || len(rest) < 2+idxLen+48*t) {
 			return nil, bad(fmt.Sprintf("share %d: split length mismatch or split without an import order", i))
 		}
 		if t > 0 {
-			r.T, r.N, r.ShareIndex = rest[0], rest[1], rest[2]
-			for j := range t {
-				r.Commitments = append(r.Commitments, backend.Pubkey(rest[3+48*j:3+48*(j+1)]))
+			r.T, r.N = rest[0], rest[1]
+			if idxLen == 1 {
+				r.ShareIndex = uint64(rest[2])
+			} else {
+				r.ShareIndex = binary.BigEndian.Uint64(rest[2:])
 			}
-			rest = rest[2+48*t:]
+			if operatorIDIndex(r) != (idxLen == 8) {
+				return nil, bad(fmt.Sprintf("share %d: version %d with share index %d of n = %d", i, p[0], r.ShareIndex, r.N))
+			}
+			for j := range t {
+				o := 2 + idxLen + 48*j
+				r.Commitments = append(r.Commitments, backend.Pubkey(rest[o:o+48]))
+			}
+			rest = rest[1+idxLen+48*t:]
 		}
 		r.Order, rest = order, rest[1:]
 	}

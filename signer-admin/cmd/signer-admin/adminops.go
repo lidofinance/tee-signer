@@ -106,10 +106,10 @@ func cmdProbe(args []string, out io.Writer) error {
 // each validator has its t public commitments (Feldman), commitment 0
 // first, which is the validator key. It holds no secret.
 type splitFile struct {
-	T          uint8            `json:"t"`
-	N          uint8            `json:"n"`
-	Shares     map[string]uint8 `json:"shares"`
-	Validators []splitValidator `json:"validators"`
+	T          uint8             `json:"t"`
+	N          uint8             `json:"n"`
+	Shares     map[string]uint64 `json:"shares"`
+	Validators []splitValidator  `json:"validators"`
 }
 
 // splitValidator is one validator of a split file.
@@ -264,7 +264,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	}
 	m := c.members[0]
 	idx, ok := split.Shares[m.name]
-	if !ok || idx == 0 || idx > split.N {
+	if !ok || idx == 0 || idx > uint64(split.N) {
 		return fmt.Errorf("%s: no share index 1 to %d for %s", *splitPath, split.N, m.name)
 	}
 	// The target's own rule, so an order its runner refuses is not drafted
@@ -528,7 +528,7 @@ func checkShareIndex(sharesPath string, shares []share, split *splitFile, o *imp
 		if err != nil {
 			continue // reported in the import loop
 		}
-		want, err := threshold.FeldmanEval(comm, uint64(o.Body.ShareIndex))
+		want, err := threshold.FeldmanEval(comm, o.Body.ShareIndex)
 		if err != nil {
 			return fmt.Errorf("commitments of %s: %w", s.pubkey, err)
 		}

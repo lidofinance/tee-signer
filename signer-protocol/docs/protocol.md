@@ -901,7 +901,13 @@ commitment 0 the validator key). The runner checks that they are the
 order's (the commitments by their hash), that `2t > n`, that commitment 0
 is `pubkey` and that `share_pubkey` is the commitments' value at the share
 index; otherwise
-`SC_ERR_BAD_KEY`. A share that is not a point of the validator's
+`SC_ERR_BAD_KEY`. The share index is 1 to `n`, except under
+`signing_mode = ssv_share`, where an SSV share's index is its operator ID
+and may be larger. Such an index has no byte here: it goes in
+IMPORT_SHARES_SEALED, and its import order body is version 2
+(`share_index:u64`; governance/importorder). Every order and batch with an
+index up to `n` keeps version 1 (TestOperatorIDIndex, TestImportOperatorIDIndex,
+TestDVShareOperatorIDRefused). A share that is not a point of the validator's
 polynomial, or a share of a split without a majority threshold, is not
 stored. The order travels in the request; the runner keeps nothing of
 it. `governance/importorder/testdata/vector.txt` is a test vector
@@ -940,6 +946,10 @@ the settings of each signer's connection file (`cloud.json`).
 version:u8 order_len:u32 order count:u16      version 1; order_len 0: no order
 count x (header sealed_len:u16 sealed t:u8 [n:u8 share_index:u8 commitments[48*t]])
 ```
+
+Version 2 is the same with `share_index:u64`, for a share index above `n`
+(an SSV operator ID, `signing_mode = ssv_share` only); every share of a
+batch has the order's index, so one version fits them all.
 
 Many sealed shares under one import order, at most 1,024 and one frame
 (`wireadmin.BatchLen`, `BatchShareLen`). Each share is an

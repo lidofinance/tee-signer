@@ -19,7 +19,7 @@ import (
 
 // testSplit is the split file dv-split makes from c, for share index 2.
 func testSplit(c *charonCluster) *splitFile {
-	sf := &splitFile{T: uint8(c.t), N: uint8(c.n), Shares: map[string]uint8{"d1": 2}}
+	sf := &splitFile{T: uint8(c.t), N: uint8(c.n), Shares: map[string]uint64{"d1": 2}}
 	for v, g := range c.groups {
 		sf.Validators = append(sf.Validators, splitValidator{Pubkey: g, Commitments: c.commitments[v]})
 	}
