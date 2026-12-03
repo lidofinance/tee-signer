@@ -170,7 +170,16 @@ t_lane() {
 #!/bin/sh
 echo "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
-  "image inspect") echo "$FAKE_ID" ;;
+  # FAKE_NO_SHELL_IMAGE: the host has no build shell image yet, so the
+  # wrapper release-build-docker.sh builds it.
+  "image inspect")
+    case "$FAKE_NO_SHELL_IMAGE:$*" in ?*:*signer-release-build-shell:*) exit 1 ;; esac
+    echo "$FAKE_ID" ;;
+  # The active context is FAKE_CONTEXT (default: default).
+  # FAKE_CONTEXT_FAIL: docker cannot name it.
+  "context show")
+    [ -z "$FAKE_CONTEXT_FAIL" ] || exit 1
+    echo "${FAKE_CONTEXT:-default}" ;;
   "buildx build") ;;
   "buildx version") echo "github.com/docker/buildx v0.30.0" ;;
   # pinned_builder: buildx create makes the builder whose name the file
@@ -496,6 +505,31 @@ EOF
   shell_arg "build shell: the shell does not run in the host's PID namespace" no "--pid=host"
   shell_run "build shell: the wrapper runs with another DOCKER_DEFAULT_PLATFORM of the caller" DOCKER_DEFAULT_PLATFORM=linux/arm64
   shell_arg "build shell: linux/amd64 whatever the caller's DOCKER_DEFAULT_PLATFORM" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  # A host without the shell image builds it on the builder of the active
+  # context. Docker Desktop on macOS runs in the context desktop-linux,
+  # where buildx refuses the builder "default" of the context default.
+  # shell_builder NAME BUILDER: the one build of the shell names BUILDER.
+  shell_builder() {
+    if [ "$(grep -c '^buildx build ' "$TMP/docker.log")" = 1 ] && grep -q -- "^buildx build --builder $2 " "$TMP/docker.log"; then
+      ok "$1"
+    else
+      bad "$1: $(grep -E '^(context|buildx) ' "$TMP/docker.log" | tr '\n' ';')"
+    fi
+  }
+  shell_run "build shell: the wrapper builds a missing shell image in the context desktop-linux" FAKE_NO_SHELL_IMAGE=1 FAKE_CONTEXT=desktop-linux
+  shell_builder "build shell: the build uses the builder of the context desktop-linux" desktop-linux
+  shell_run "build shell: the wrapper builds a missing shell image in the context default" FAKE_NO_SHELL_IMAGE=1
+  shell_builder "build shell: the build uses the builder of the context default" default
+  # Without the name of the active context the wrapper stops before a build.
+  local rc=0
+  : >"$TMP/docker.log"
+  (cd "$d/repo" && env -u BUILDKIT_BUILDER DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" FAKE_NO_SHELL_IMAGE=1 FAKE_CONTEXT_FAIL=1 \
+    PATH="$hostbin" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && grep -q "docker context show failed" "$TMP/out" && ! grep -qE '^(buildx build|run) ' "$TMP/docker.log"; then
+    ok "build shell: the wrapper stops when docker cannot name its context"
+  else
+    bad "build shell: the wrapper stops when docker cannot name its context (exit $rc): $(tail -n 2 "$TMP/out")"
+  fi
 
   # The tree check must see every change to a tracked file.
   local bit

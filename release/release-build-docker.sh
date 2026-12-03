@@ -63,7 +63,18 @@ tag="$( (sha256sum 2>/dev/null || shasum -a 256) <"$HERE/build-shell.Dockerfile"
 image="signer-release-build-shell:$tag"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   echo "release-build-docker: building $image (release/build-shell.Dockerfile)" >&2
-  docker buildx build --builder default --platform linux/amd64 --load -q \
+  # The builder: the docker-driver one of the active Docker context, which
+  # buildx names after the context (desktop-linux on Docker Desktop for
+  # macOS, default on Linux). Its --load fills the image store that the
+  # docker image inspect and docker run of this script read. A builder
+  # picked with docker buildx use may be a docker-container one, which
+  # loads nothing there. buildx refuses the builder "default" in another
+  # context. docker context show follows DOCKER_CONTEXT, and prints
+  # default when DOCKER_HOST is set; the builder default then builds on
+  # the DOCKER_HOST daemon.
+  context="$(docker context show)" && [ -n "$context" ] ||
+    die "docker context show failed: cannot name the active Docker context, whose builder builds the build shell"
+  docker buildx build --builder "$context" --platform linux/amd64 --load -q \
     -f "$HERE/build-shell.Dockerfile" -t "$image" "$HERE" >/dev/null ||
     die "cannot build the build shell from $HERE/build-shell.Dockerfile"
 fi
