@@ -64,8 +64,11 @@ RUN dpkg -i /tmp/az.deb && rm /tmp/az.deb \
 
 # RELEASE_BUILD_SHELL tells release-build.sh it runs in this image (its
 # host check then reads this image's arch, not the host kernel's).
+# DOCKER_DEFAULT_PLATFORM: the lane's Docker steps that name no platform
+# build and run linux/amd64 images, also on the Docker of an arm64 host.
 ENV PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     GOTOOLCHAIN=local \
     RELEASE_BUILD_SHELL=1 \
+    DOCKER_DEFAULT_PLATFORM=linux/amd64 \
     LC_ALL=C.UTF-8 \
     TZ=UTC

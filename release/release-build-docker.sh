@@ -11,6 +11,8 @@
 # IMAGE_VARIANT, DVT, RELEASE_BUILDER_IMAGE, RELEASE_BUILDER_ID,
 # SOURCE_DATE_EPOCH). The shell talks to the host's Docker through its
 # socket, so the lane's own containers run on the host as in a plain lane.
+# The shell sets DOCKER_DEFAULT_PLATFORM=linux/amd64 for them: the Docker
+# of an arm64 host would run a step that names no platform as arm64.
 # Those containers bind-mount paths the shell names, so the shell mounts
 # the checkout (and its git folder, for a git worktree), the folder that
 # holds DIST, and its temporary folder at the same absolute paths as on
@@ -84,5 +86,6 @@ docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/amd64 --privileged --pid=
   "${mounts[@]}" -v "$OUTER:$OUTER" -v "$TMP:$TMP" -w "$ROOT" \
   -e HOME="$TMP/home" -e TMPDIR="$TMP" -e AZURE_CONFIG_DIR="$TMP/azure" \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="$ROOT" \
+  -e DOCKER_DEFAULT_PLATFORM=linux/amd64 \
   ${env_args[@]+"${env_args[@]}"} \
   "$image" bash -c 'mkdir -p "$HOME" "$AZURE_CONFIG_DIR" && exec bash release/release-build.sh "$1"' _ "$DIST"

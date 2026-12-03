@@ -97,8 +97,12 @@
 # Docker Desktop with "Use containerd for pulling and storing images" and
 # "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" on, and 8 GB or
 # more of memory for its VM; the checkout and DIST in a folder it shares
-# (under /Users). The output is the same as a plain lane's (CI's
-# release-shell job compares the two).
+# (under /Users). The shell sets DOCKER_DEFAULT_PLATFORM=linux/amd64, so
+# the lane's Docker steps that name no platform (the builder image and its
+# runs, the nitro-cli image) are amd64 on an arm64 Docker too. On x86_64
+# Linux the output is the same as a plain lane's (CI's release-shell job
+# compares the two). On macOS and arm64 hosts no compared run has
+# verified that yet.
 set -euo pipefail
 umask 022
 DIST="${1:?usage: release-build.sh DIST}"
@@ -123,6 +127,10 @@ cd "$ROOT"
 . "$ROOT/scripts/common.sh"
 [ "$HOST_ARCH" = x86_64 ] ||
   die "this host is $HOST_ARCH: the build host must be x86_64 (arm64 images are cross-built)"
+# In the build shell the Docker is the host's, and an arm64 Docker runs a
+# step that names no platform as arm64: the shell sets the default.
+[ "${RELEASE_BUILD_SHELL:-}" != 1 ] || [ "${DOCKER_DEFAULT_PLATFORM:-}" = linux/amd64 ] ||
+  die "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell, it is '${DOCKER_DEFAULT_PLATFORM:-}' (run the lane with release/release-build-docker.sh)"
 
 AZ_CONFCOM_VERSION=2.3.0
 IMAGE_VARIANT="${IMAGE_VARIANT:-prod}"

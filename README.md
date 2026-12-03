@@ -96,6 +96,8 @@ A release builds the dvt images only on request:
 On macOS (Docker Desktop, Apple silicon) or a host without the lane's
 programs, `release/release-build-docker.sh DIST` runs the same lane in a
 pinned linux/amd64 build shell; see the header of `release/release-build.sh`.
+CI compares the shell's output with a plain lane's on x86_64 Linux only. No
+compared run has verified a macOS or arm64 host yet.
 
 To move a running cluster to a new image, see [docs/upgrade.md](docs/upgrade.md).
 

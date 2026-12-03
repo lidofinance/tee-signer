@@ -8,7 +8,8 @@
 # Sections:
 #   measurements  release/measurements.py and release/image-variant.py
 #   lane          release/build.sh fetch, and the checks at the start of
-#                 release/release-build.sh
+#                 release/release-build.sh, and the docker run of
+#                 release/release-build-docker.sh
 #   compare       release/compare.sh
 #   frontend      the first line of the measured image Dockerfiles, and
 #                 need_frontend_pin (scripts/common.sh) in the image builds
@@ -246,6 +247,14 @@ if [ "$1" = -m ] && [ -n "$FAKE_UNAME" ]; then echo "$FAKE_UNAME"; exit 0; fi
 for u in /usr/bin/uname /bin/uname; do [ -x "$u" ] && exec "$u" "$@"; done
 exit 1
 EOF
+  # The wrapper release-build-docker.sh asks for the group of the Docker
+  # socket; a test host may have none.
+  cat >"$hstub/stat" <<'EOF'
+#!/bin/sh
+if [ "$*" = "-c %g /var/run/docker.sock" ]; then echo 0; exit 0; fi
+for u in /usr/bin/stat /bin/stat; do [ -x "$u" ] && exec "$u" "$@"; done
+exit 1
+EOF
   cat >"$hstub/unshare" <<'EOF'
 #!/bin/sh
 [ -z "$FAKE_UNSHARE_FAIL" ] || { echo "unshare: write failed /proc/self/uid_map: Operation not permitted" >&2; exit 1; }
@@ -287,7 +296,7 @@ EOF
     rm -rf "$d/repo"
     mkdir -p "$d/repo/scripts" "$d/repo/release"
     cp "$HERE/../scripts/common.sh" "$d/repo/scripts/"
-    cp "$HERE"/*.sh "$HERE"/*.py "$HERE/builder.Dockerfile" "$d/repo/release/"
+    cp "$HERE"/*.sh "$HERE"/*.py "$HERE"/*.Dockerfile "$d/repo/release/"
     cp "$HERE/../.gitignore" "$d/repo/"
     if [ "${1:-}" = full ]; then
       mkdir -p "$d/repo/platform-azure/deploy" "$d/repo/sub"
@@ -437,8 +446,47 @@ EOF
   # In the build shell (release/release-build-docker.sh) the kernel may be
   # an arm64 host's under amd64 emulation: the lane goes by the shell's own
   # programs (bash's HOSTTYPE), which are amd64 here.
+  # The lane's Docker steps name no platform, and the Docker of an arm64
+  # host would run them as arm64: the shell sets DOCKER_DEFAULT_PLATFORM,
+  # and the lane refuses a shell without it.
   repo
-  lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
+  lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
+  repo
+  lane "release-build: refuses a build shell without DOCKER_DEFAULT_PLATFORM" stop FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
+  says "release-build: names DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64"
+  repo
+  lane "release-build: refuses a build shell with another DOCKER_DEFAULT_PLATFORM" stop RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/arm64
+  if grep -qE '^(ENV| ) *DOCKER_DEFAULT_PLATFORM=linux/amd64( |$)' "$HERE/build-shell.Dockerfile"; then
+    ok "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  else
+    bad "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  fi
+  # The wrapper release-build-docker.sh with the docker stub: the stub has
+  # the shell image (image inspect) and logs the docker run of the shell.
+  # shell_run NAME [VAR=VALUE...]: runs the wrapper in the repo with DIST
+  # $d/shell-out/dist; it must get to its docker run.
+  shell_run() {
+    local name="$1" rc=0
+    shift
+    : >"$TMP/docker.log"
+    rm -rf "$d/shell-out"
+    (cd "$d/repo" && env -u BUILDKIT_BUILDER -u DOCKER_DEFAULT_PLATFORM DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" FAKE_RUN_OK= \
+      PATH="$hostbin" "$@" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
+    if [ "$rc" = 97 ] && [ "$(grep -c '^run ' "$TMP/docker.log")" = 1 ]; then ok "$name"; else bad "$name (exit $rc): $(tail -n 2 "$TMP/out")"; fi
+  }
+  # shell_arg NAME yes|no TEXT: the docker run of the shell has TEXT or not.
+  shell_arg() {
+    local has=no
+    ! grep '^run ' "$TMP/docker.log" | grep -qF -- " $3 " || has=yes
+    if [ "$has" = "$2" ]; then ok "$1"; else bad "$1: $(grep '^run ' "$TMP/docker.log")"; fi
+  }
+  repo
+  shell_run "build shell: the wrapper runs the lane in the shell" CHAIN=hoodi IMAGE_VARIANT=test
+  shell_arg "build shell: the shell runs as linux/amd64" yes "--platform linux/amd64"
+  shell_arg "build shell: the shell's Docker steps default to linux/amd64" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  shell_arg "build shell: the lane gets CHAIN" yes "-e CHAIN"
+  shell_run "build shell: the wrapper runs with another DOCKER_DEFAULT_PLATFORM of the caller" DOCKER_DEFAULT_PLATFORM=linux/arm64
+  shell_arg "build shell: linux/amd64 whatever the caller's DOCKER_DEFAULT_PLATFORM" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
 
   # The tree check must see every change to a tracked file.
   local bit
