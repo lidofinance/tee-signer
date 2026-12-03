@@ -101,8 +101,8 @@
 # the lane's Docker steps that name no platform (the builder image and its
 # runs, the nitro-cli image) are amd64 on an arm64 Docker too. On x86_64
 # Linux the output is the same as a plain lane's (CI's release-shell job
-# compares the two). On macOS and arm64 hosts no compared run has
-# verified that yet.
+# compares the two). A hoodi test lane built in the shell on a Mac with
+# Apple silicon gave the same fingerprints as on x86_64 Linux.
 set -euo pipefail
 umask 022
 DIST="${1:?usage: release-build.sh DIST}"
