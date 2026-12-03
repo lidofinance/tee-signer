@@ -3,7 +3,9 @@
 package server
 
 import (
+	"crypto/rsa"
 	"fmt"
+	"sync"
 
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	"github.com/lidofinance/tee-signer/signer-protocol"
@@ -34,8 +36,13 @@ func CheckSigningMode(m setupwire.SigningMode) error {
 	return nil
 }
 
-// dvState is the dv_share state of a Server.
+// dvState is the dv_share and ssv_share state of a Server.
 type dvState struct {
+	// operatorKey is the SSV operator key of an ssv_share runner once
+	// imported or loaded (operator.go); operatorMu guards it.
+	operatorMu  sync.Mutex
+	operatorKey *rsa.PrivateKey
+
 	// groups maps the group key of each dv_share key this runner stores,
 	// loads or is adding to that key: one share per distributed validator
 	// (claimGroups). shares is the other direction, key to group key.
@@ -81,9 +88,11 @@ func (r *shareRecord) setGroupKey(group *backend.Pubkey) { r.GroupPubkey = group
 // groupKey is the record's group key, nil outside dv_share mode.
 func (r *shareRecord) groupKey() *backend.Pubkey { return r.GroupPubkey }
 
-// dvShare reports whether the setup says signing_mode = dv_share.
+// dvShare reports whether the setup says signing_mode = dv_share or
+// ssv_share, whose shares are the same but for the SSV operator key and
+// the share index (operator.go, checkSplit).
 func (s *Server) dvShare() bool {
-	return s.Updates != nil && s.Updates.SetupWire().SigningMode == setupwire.SigningModeDVShare
+	return s.Updates != nil && s.Updates.SetupWire().SigningMode.Distributed()
 }
 
 // importKey is the key a checked sealed import files the share under, and

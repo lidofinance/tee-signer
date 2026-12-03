@@ -96,3 +96,12 @@ func (s *Server) claimGroups(pks []backend.Pubkey, groups []*backend.Pubkey) ([]
 }
 
 func (s *Server) unclaimGroups([]backend.Pubkey) {}
+
+// The SSV operator key messages (operator.go) are refused.
+func (s *Server) importOperatorKey([]byte) ([]byte, error) { return nil, noOperatorKey() }
+func (s *Server) operatorIdentity() ([]byte, error)        { return nil, noOperatorKey() }
+func (s *Server) operatorSign([]byte) ([]byte, error)      { return nil, noOperatorKey() }
+
+func noOperatorKey() error {
+	return backend.Refused(backend.StatusUnsupported, "the SSV operator key needs signing_mode = ssv_share: %s", noDVT)
+}

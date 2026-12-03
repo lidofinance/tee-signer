@@ -1015,6 +1015,12 @@ func (s *Server) dispatch(ctx context.Context, f wire.Frame) ([]byte, error) {
 			return nil, err
 		}
 		return wire.AppendKey(nil, k), nil
+	case wireadmin.TypeImportOperatorKey:
+		return s.importOperatorKey(f.Payload)
+	case wire.TypeOperatorIdentity:
+		return s.operatorIdentity()
+	case wire.TypeOperatorSign:
+		return s.operatorSign(f.Payload)
 	case wireadmin.TypeImportBatch:
 		return s.importBatch(f.Payload)
 	case wireadmin.TypeConfigUpdate:
@@ -1601,8 +1607,9 @@ func (s *Server) checkWholeKeyOf(pk, got backend.Pubkey) error {
 		return nil
 	}
 	switch mode := s.Updates.SetupWire().SigningMode; mode {
-	case setupwire.SigningModeSingle, setupwire.SigningModeDVShare:
-		// A dv_share key is filed under its own public key (importKey).
+	case setupwire.SigningModeSingle, setupwire.SigningModeDVShare, setupwire.SigningModeSSVShare:
+		// A dv_share or ssv_share key is filed under its own public key
+		// (importKey).
 		if got != pk {
 			return backend.Refused(backend.StatusBadKey, "the setup says signing_mode = %s, so this signer holds keys under their own public key only: the key is not %s",
 				mode, pk.String()[:18])
