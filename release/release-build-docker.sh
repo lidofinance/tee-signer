@@ -14,12 +14,14 @@
 # The shell sets DOCKER_DEFAULT_PLATFORM=linux/amd64 for them: the Docker
 # of an arm64 host would run a step that names no platform as arm64.
 # Those containers bind-mount paths the shell names, so the shell mounts
-# the checkout (and its git folder, for a git worktree), the folder that
-# holds DIST, and its temporary folder at the same absolute paths as on
-# the host. It runs privileged (the Azure policy step needs unshare -rn)
-# and in the host's PID namespace, so the stale-builder cleanup of
-# scripts/common.sh sees the pids of lanes outside the shell, and they
-# see its pid.
+# the checkout (and its git folder, for a git worktree), DIST, and its
+# temporary folder at the same absolute paths as on the host. It does not
+# mount the folder that holds DIST: that may be the caller's home, or a
+# folder such as /opt or /usr/local, where the mount would hide the
+# shell's own programs. It runs privileged (the Azure policy step needs
+# unshare -rn) and in the host's PID namespace, so the stale-builder
+# cleanup of scripts/common.sh sees the pids of lanes outside the shell,
+# and they see its pid.
 # BUILDKIT_BUILDER stays unset; release-build.sh refuses it.
 #
 # The host needs Docker with the containerd image store, buildx, and the
@@ -42,9 +44,6 @@ command -v docker >/dev/null || die "docker not found"
 case "$DIST" in /*) ;; *) DIST="$PWD/$DIST" ;; esac
 mkdir -p "$DIST"
 DIST="$(cd "$DIST" && pwd -P)"
-# release-build.sh writes SHA256SUMS through a temporary file next to DIST,
-# so the shell mounts the folder that holds DIST.
-OUTER="$(dirname "$DIST")"
 # A checkout made by git worktree keeps its git data in the main repo:
 # the shell mounts that folder too, at its own path.
 mounts=(-v "$ROOT:$ROOT")
@@ -83,7 +82,7 @@ tty=()
 docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/amd64 --privileged --pid=host \
   ${user[@]+"${user[@]}"} \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  "${mounts[@]}" -v "$OUTER:$OUTER" -v "$TMP:$TMP" -w "$ROOT" \
+  "${mounts[@]}" -v "$DIST:$DIST" -v "$TMP:$TMP" -w "$ROOT" \
   -e HOME="$TMP/home" -e TMPDIR="$TMP" -e AZURE_CONFIG_DIR="$TMP/azure" \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="$ROOT" \
   -e DOCKER_DEFAULT_PLATFORM=linux/amd64 \

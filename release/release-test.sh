@@ -485,6 +485,11 @@ EOF
   shell_arg "build shell: the shell runs as linux/amd64" yes "--platform linux/amd64"
   shell_arg "build shell: the shell's Docker steps default to linux/amd64" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
   shell_arg "build shell: the lane gets CHAIN" yes "-e CHAIN"
+  # The shell mounts DIST, not the folder that holds it: that folder may
+  # be the caller's home, or /opt or /usr/local, whose mount would hide the
+  # shell's own programs.
+  shell_arg "build shell: the shell mounts DIST" yes "-v $d/shell-out/dist:$d/shell-out/dist"
+  shell_arg "build shell: the shell does not mount the folder that holds DIST" no "-v $d/shell-out:$d/shell-out"
   shell_run "build shell: the wrapper runs with another DOCKER_DEFAULT_PLATFORM of the caller" DOCKER_DEFAULT_PLATFORM=linux/arm64
   shell_arg "build shell: linux/amd64 whatever the caller's DOCKER_DEFAULT_PLATFORM" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
 
@@ -518,6 +523,20 @@ EOF
   rm -rf "$d/empty-dist" && mkdir -p "$d/empty-dist"
   dist="$d/empty-dist"
   lane "release-build: takes an empty existing DIST" end FAKE_RUN_OK=1
+  # The lane writes into DIST only, SHA256SUMS too: the folder that holds
+  # DIST may be one it cannot or must not write to.
+  repo full
+  rm -rf "$d/ro" && mkdir -p "$d/ro/dist" && chmod 0555 "$d/ro"
+  dist="$d/ro/dist"
+  lane "release-build: writes nothing next to DIST" end FAKE_RUN_OK=1
+  chmod 0755 "$d/ro"
+  if [ "$(ls -A "$d/ro")" = dist ]; then ok "release-build: the folder that holds DIST has only DIST"; else bad "release-build: the folder that holds DIST has only DIST: $(ls -A "$d/ro" | tr '\n' ' ')"; fi
+  if [ "$(cd "$d/ro/dist" && find . -mindepth 1 ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort)" = "$(awk '{print $2}' "$d/ro/dist/SHA256SUMS" 2>/dev/null)" ] &&
+    (cd "$d/ro/dist" && sha256sum --quiet --strict -c SHA256SUMS) >/dev/null 2>&1; then
+    ok "release-build: SHA256SUMS lists every other file of DIST, sorted, and nothing else"
+  else
+    bad "release-build: SHA256SUMS lists every other file of DIST, sorted, and nothing else"
+  fi
   repo full
   cwd="$d/repo/sub" dist=out
   lane "release-build: a relative DIST is relative to the caller's folder" end FAKE_RUN_OK=1

@@ -314,7 +314,9 @@ cp "$az_out/runner.inputs" "$DIST/runner-azure-$c.inputs.txt"
 cp "$BUILD/gcp$sfx/runner.oci.tar" "$DIST/runner-gcp-$c.oci.tar"
 cp "$BUILD/gcp$sfx/runner.inputs" "$DIST/runner-gcp-$c.inputs.txt"
 docker run --rm "$SIGNER_BUILDER_IMAGE" cat /builder-packages.txt >"$DIST/builder-packages-$c.txt"
-# Into a temporary name first: the redirect of the pipe can create
-# SHA256SUMS before the glob runs, which would list the empty file.
-(cd "$DIST" && sha256sum -- * | LC_ALL=C sort -k2 >../.SHA256SUMS.$$ && mv ../.SHA256SUMS.$$ SHA256SUMS)
+# The sums first, then the file: a redirect of the pipe can create
+# SHA256SUMS before the glob runs, which would list the empty file. The
+# lane writes nothing outside DIST.
+sums="$(cd "$DIST" && sha256sum -- * | LC_ALL=C sort -k2)"
+printf '%s\n' "$sums" >"$DIST/SHA256SUMS"
 log "release lane done in $(( $(date +%s) - start )) s: $DIST"
