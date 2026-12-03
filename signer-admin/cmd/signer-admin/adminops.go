@@ -116,6 +116,9 @@ type splitFile struct {
 type splitValidator struct {
 	Pubkey      cloud.Pubkey   `json:"pubkey"`
 	Commitments []cloud.Pubkey `json:"commitments"`
+	// ids, not in the file, are the x coordinates of the public shares in
+	// the lock or keyshares file the validator was read from.
+	ids []uint64
 }
 
 func readSplit(path string) (*splitFile, error) {
@@ -126,7 +129,9 @@ func readSplit(path string) (*splitFile, error) {
 	if s.T == 0 || s.N < s.T || len(s.Validators) == 0 {
 		return nil, fmt.Errorf("%s: want t, n with 1 <= t <= n and at least one validator", path)
 	}
-	if err := setupwire.CheckShareIndices(int(s.N), s.Shares); err != nil {
+	// No bound here: an index above n is an SSV operator ID, which
+	// import-draft takes for an ssv_share signer only.
+	if err := setupwire.CheckShareIndices(0, s.Shares); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	for i, v := range s.Validators {
@@ -244,6 +249,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	outPath := fs.String("out", "import.bin", "the order body to sign; the target's setup and locked values in force go to the same name with .active")
 	allowGCPSingle := fs.Bool("allow-gcp-unsafe-single-key", false, "confirm a 1 of 1 order to a GCP signer whose setup accepts it; UNSAFE: "+setupwire.UnsafeSingleKeyWarning)
 	lockPath := fs.String("lock", "", "for a dv_share signer (required): the Charon cluster-lock.json the split file came from")
+	ksPath := fs.String("keyshares", "", "for an ssv_share signer (required): the SSV keyshares file the split file came from")
 	beacon := fs.String("beacon", "", "for a dv_share signer: a beacon node API URL for the chain check; refuse a share key that is a validator, warn on a group key that is not an active one (on a prod chain: refuse)")
 	chainFile := fs.String("chain-file", "", "for a dv_share signer: the chain check offline, from the file of signer-admin chain-export (at most 24h old)")
 	yes := fs.Bool("yes", false, "for a dv_share signer on a non-prod chain: confirm without a question that the keys are shares from a Charon cluster when no chain check backs them")
@@ -251,7 +257,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 || *target == "" || *splitPath == "" {
-		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]")
+		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json|-keyshares FILE [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]")
 	}
 	split, err := readSplit(*splitPath)
 	if err != nil {
@@ -263,8 +269,17 @@ func cmdImportDraft(args []string, out io.Writer) error {
 		return err
 	}
 	m := c.members[0]
+	// Share indices 1 to n; an ssv_share split has SSV operator IDs, which
+	// may be above n (order v2).
+	bound := int(split.N)
+	if m.setup.SigningMode == setupwire.SigningModeSSVShare {
+		bound = 0
+	}
+	if err := setupwire.CheckShareIndices(bound, split.Shares); err != nil {
+		return fmt.Errorf("%s: %w", *splitPath, err)
+	}
 	idx, ok := split.Shares[m.name]
-	if !ok || idx == 0 || idx > uint64(split.N) {
+	if !ok {
 		return fmt.Errorf("%s: no share index 1 to %d for %s", *splitPath, split.N, m.name)
 	}
 	// The target's own rule, so an order its runner refuses is not drafted
@@ -276,19 +291,24 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	if err := setupwire.CheckThresholdOn(m.setup, int(split.T), int(split.N)); err != nil {
 		return fmt.Errorf("%s (signing_mode %s): %w", m.name, m.setup.SigningMode, err)
 	}
-	if m.setup.SigningMode != setupwire.SigningModeDVShare {
-		if *lockPath != "" || *beacon != "" || *chainFile != "" || *yes {
-			return fmt.Errorf("%s: -lock, -beacon, -chain-file and -yes are for a dv_share signer, its setup says signing_mode = %s", m.name, m.setup.SigningMode)
+	if !m.setup.SigningMode.Distributed() {
+		if *lockPath != "" || *ksPath != "" || *beacon != "" || *chainFile != "" || *yes {
+			return fmt.Errorf("%s: -lock, -keyshares, -beacon, -chain-file and -yes are for a dv_share or ssv_share signer, its setup says signing_mode = %s", m.name, m.setup.SigningMode)
 		}
 	} else {
-		if *lockPath == "" {
-			return fmt.Errorf("%s: a dv_share signer: -lock is required, the Charon cluster lock the split file came from", m.name)
+		ls, from, err := sourceSplit(m.setup.SigningMode, *lockPath, *ksPath, idx)
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.name, err)
 		}
-		shares, err := checkLockSplit(split, *lockPath, idx)
+		shares, err := checkLockSplit(split, ls, from, idx)
 		if err != nil {
 			return err
 		}
-		fprintf(out, "%s: %d validators of the split are in the lock, share %d of each is the lock's public share\n", *lockPath, len(shares), idx)
+		what := "lock"
+		if m.setup.SigningMode == setupwire.SigningModeSSVShare {
+			what = "keyshares file"
+		}
+		fprintf(out, "%s: %d validators of the split are in the %s, share %d of each is the %s's public share\n", from, len(shares), what, idx, what)
 		if err := checkDVChain(m.name, &m.setup.Chain, shares, *beacon, *chainFile, *yes, out); err != nil {
 			return err
 		}
@@ -716,7 +736,7 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}()
 	if o != nil {
-		n, err := fileDVShares(shares, split, o.Body.ShareIndex, mode == setupwire.SigningModeDVShare)
+		n, err := fileDVShares(shares, split, o.Body.ShareIndex, mode.Distributed())
 		if err != nil {
 			return err
 		}

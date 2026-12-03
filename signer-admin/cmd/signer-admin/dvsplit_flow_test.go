@@ -24,12 +24,19 @@ type dvRun struct {
 	gvr                    string // the chain's genesis_validators_root, 0x hex
 }
 
-// startDVRun starts the runner of dvRun: a setup that says
-// signing_mode = dv_share, dv-split from the lock, import-draft and two
-// approvers. SIGNER_ADMIN_DVT_RUNNER names a dev runner binary of this
-// repo built with the tag dvt (a default runner refuses a dv_share setup);
-// without it the test is skipped. make test-dvt sets it.
-func startDVRun(t *testing.T) *dvRun {
+// devRun is a dev runner of a setup with a signing_mode of the tag dvt:
+// signer d1 of cluster.json, with three approvers (two sign).
+type devRun struct {
+	dir, cl string
+	keys    []approver
+	setup   *setupwire.Setup
+}
+
+// startDevRun starts the runner of devRun with signing_mode = mode.
+// SIGNER_ADMIN_DVT_RUNNER names a dev runner binary of this repo built
+// with the tag dvt (a default runner refuses a dv_share or ssv_share
+// setup); without it the test is skipped. make test-dvt sets it.
+func startDevRun(t *testing.T, mode string) *devRun {
 	t.Helper()
 	bin := os.Getenv("SIGNER_ADMIN_DVT_RUNNER")
 	if bin == "" {
@@ -41,7 +48,7 @@ func startDVRun(t *testing.T) *dvRun {
 	pki.issue(t, signCert, signKey, false)
 	keys := approvers(t, dir, 3)
 	genesis := genesisTime()
-	text := strings.Replace(setupText(dir, ca, genesis, lockedText(keys, 2, 0, fee1), "d1"), "signing_mode = single", "signing_mode = dv_share", 1)
+	text := strings.Replace(setupText(dir, ca, genesis, lockedText(keys, 2, 0, fee1), "d1"), "signing_mode = single", "signing_mode = "+mode, 1)
 	conf := writeFile(t, filepath.Join(dir, "setup.conf"), text)
 	hashes := setupHashes(mustTool(t, "setup", "-out", filepath.Join(dir, "setups"), conf))
 
@@ -74,16 +81,53 @@ func startDVRun(t *testing.T) *dvRun {
 	}
 	cl := writeJSONFile(t, filepath.Join(dir, "cluster.json"), map[string]any{"signers": []map[string]string{
 		{"name": "d1", "cloud": "d1/cloud.json", "setup": "setups/d1.setup"}}})
+	setup, err := setupwire.DecodeSetup(mustRead(t, filepath.Join(dir, "setups", "d1.setup")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &devRun{dir: dir, cl: cl, keys: keys, setup: setup}
+}
 
+// approve has approvers 1 and 3 sign the order body and assembles it.
+func (d *devRun) approve(t *testing.T, body string) string {
+	t.Helper()
+	var sigs []string
+	for _, i := range []int{0, 2} {
+		mustTool(t, "sign", "-key", d.keys[i].file, "-expect-sha256", expectOf(t, body), body)
+		sigs = append(sigs, fmt.Sprintf("%s.%s.sig", body, d.keys[i].pub[2:10]))
+	}
+	signed := filepath.Join(d.dir, "import.signed")
+	mustTool(t, append([]string{"assemble", "-out", signed, body}, sigs...)...)
+	return signed
+}
+
+// lane is a connection of the signing client to the runner.
+func (d *devRun) lane(t *testing.T) *runnerclient.Client {
+	t.Helper()
+	conn, err := loadConn(filepath.Join(d.dir, "d1-lane", "cloud.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := conn.New(runnerclient.WithTimeout(10 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+// startDVRun starts the runner of dvRun: a setup that says
+// signing_mode = dv_share, dv-split from the lock, import-draft and two
+// approvers.
+func startDVRun(t *testing.T) *dvRun {
+	t.Helper()
+	d := startDevRun(t, "dv_share")
+	dir, cl, setup := d.dir, d.cl, d.setup
 	c := newCharonCluster(t, 2, 3, 4)
 	lock := c.lock(t, filepath.Join(dir, "cluster-lock.json"), nil)
 	splitPath := filepath.Join(dir, "split.json")
 	mustTool(t, "dv-split", "-lock", lock, "-signers", "d1=2", "-out", splitPath)
 
-	setup, err := setupwire.DecodeSetup(mustRead(t, filepath.Join(dir, "setups", "d1.setup")))
-	if err != nil {
-		t.Fatal(err)
-	}
 	body := filepath.Join(dir, "import.bin")
 	wantIn(t, failTool(t, "import-draft", "-cluster", cl, "-signer", "d1", "-split", splitPath, "-out", body), "-lock is required")
 	other := newCharonCluster(t, 2, 3, 4).lock(t, filepath.Join(dir, "other-lock.json"), nil)
@@ -119,14 +163,7 @@ func startDVRun(t *testing.T) *dvRun {
 	if asked.Len() != 0 {
 		t.Fatalf("asked with -yes: %q", asked.String())
 	}
-	var sigs []string
-	for _, i := range []int{0, 2} {
-		mustTool(t, "sign", "-key", keys[i].file, "-expect-sha256", expectOf(t, body), body)
-		sigs = append(sigs, fmt.Sprintf("%s.%s.sig", body, keys[i].pub[2:10]))
-	}
-	signed := filepath.Join(dir, "import.signed")
-	mustTool(t, append([]string{"assemble", "-out", signed, body}, sigs...)...)
-	return &dvRun{dir: dir, cl: cl, split: splitPath, signed: signed, c: c,
+	return &dvRun{dir: dir, cl: cl, split: splitPath, signed: d.approve(t, body), c: c,
 		gvr: "0x" + hex.EncodeToString(setup.Chain.GenesisValidatorsRoot[:])}
 }
 

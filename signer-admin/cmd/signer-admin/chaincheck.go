@@ -17,7 +17,8 @@ import (
 
 // ---- chain-export: a beacon node's answer for the keys of a Charon lock ----
 //
-// On a prod chain import-draft for a dv_share signer needs the chain
+// On a prod chain import-draft for a dv_share or ssv_share signer (the
+// keys of an SSV keyshares file, -keyshares) needs the chain
 // check: every group key of the order is a validator, and no share key
 // is. -beacon asks a node at draft time. For a drafting machine without
 // network, chain-export asks the node on a machine that has one and writes
@@ -73,22 +74,30 @@ func cmdChainExport(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("chain-export", flag.ContinueOnError)
 	beacon := fs.String("beacon", "", "a beacon node API URL of the cluster's chain, synced")
 	lockPath := fs.String("lock", "", "the Charon cluster-lock.json: each group key and public share is looked up")
+	ksPath := fs.String("keyshares", "", "the SSV keyshares file, in place of -lock")
 	outPath := fs.String("out", "chain.json", "the chain file to write, for import-draft -chain-file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *beacon == "" || *lockPath == "" {
-		return errors.New("usage: signer-admin chain-export -beacon URL -lock cluster-lock.json [-out chain.json]")
+	if fs.NArg() != 0 || *beacon == "" || (*lockPath == "") == (*ksPath == "") {
+		return errors.New("usage: signer-admin chain-export -beacon URL -lock cluster-lock.json|-keyshares FILE [-out chain.json]")
 	}
-	ls, err := dvSplit(*lockPath)
+	var ls *splitFile
+	var err error
+	if *ksPath != "" {
+		*lockPath = *ksPath // named in the output
+		ls, _, err = ssvSplit(*ksPath, 0, nil)
+	} else {
+		ls, err = dvSplit(*lockPath)
+	}
 	if err != nil {
 		return err
 	}
 	var keys []cloud.Pubkey
 	for _, v := range ls.Validators {
 		keys = append(keys, v.Pubkey)
-		for i := range uint64(ls.N) {
-			s, err := threshold.FeldmanEval(v.Commitments, i+1)
+		for _, x := range v.ids {
+			s, err := threshold.FeldmanEval(v.Commitments, x)
 			if err != nil {
 				return fmt.Errorf("validator %s: %w", v.Pubkey, err)
 			}
