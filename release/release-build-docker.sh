@@ -19,9 +19,13 @@
 # mount the folder that holds DIST: that may be the caller's home, or a
 # folder such as /opt or /usr/local, where the mount would hide the
 # shell's own programs. It runs privileged (the Azure policy step needs
-# unshare -rn) and in the host's PID namespace, so the stale-builder
-# cleanup of scripts/common.sh sees the pids of lanes outside the shell,
-# and they see its pid.
+# unshare -rn), in its own PID namespace. Each run has a new temporary
+# HOME, so its buildx knows only the builder this lane makes: the
+# stale-builder cleanup of scripts/common.sh finds no builder of another
+# run, and no other run finds this one's. The lane removes its builder
+# when it ends. A shell run that was killed leaves its BuildKit container
+# (docker ps -a --filter name=buildx_buildkit_signer-buildkit- lists it,
+# docker rm -f removes it).
 # BUILDKIT_BUILDER stays unset; release-build.sh refuses it.
 #
 # The host needs Docker with the containerd image store, buildx, and the
@@ -79,7 +83,7 @@ for v in CHAIN IMAGE_VARIANT DVT RELEASE_BUILDER_IMAGE RELEASE_BUILDER_ID SOURCE
 done
 tty=()
 [ ! -t 1 ] || tty=(-t)
-docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/amd64 --privileged --pid=host \
+docker run --rm ${tty[@]+"${tty[@]}"} --platform linux/amd64 --privileged \
   ${user[@]+"${user[@]}"} \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "${mounts[@]}" -v "$DIST:$DIST" -v "$TMP:$TMP" -w "$ROOT" \

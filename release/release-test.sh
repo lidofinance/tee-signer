@@ -490,6 +490,10 @@ EOF
   # shell's own programs.
   shell_arg "build shell: the shell mounts DIST" yes "-v $d/shell-out/dist:$d/shell-out/dist"
   shell_arg "build shell: the shell does not mount the folder that holds DIST" no "-v $d/shell-out:$d/shell-out"
+  # The shell keeps its own PID namespace: the host's would not help the
+  # stale-builder cleanup, which reads the buildx config of the shell's
+  # new HOME and finds no builder of another run there.
+  shell_arg "build shell: the shell does not run in the host's PID namespace" no "--pid=host"
   shell_run "build shell: the wrapper runs with another DOCKER_DEFAULT_PLATFORM of the caller" DOCKER_DEFAULT_PLATFORM=linux/arm64
   shell_arg "build shell: linux/amd64 whatever the caller's DOCKER_DEFAULT_PLATFORM" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
 
