@@ -35,14 +35,30 @@
 #   min_days_* mark_min_lock_days refuses 0 and a part day, and is
 #              required with mark_bucket
 #
+# platform-aws/deploy/target/main.tf, in its own folder and state:
+#
+#   target_defaults
+#              an unlocked target's parent has no termination or stop
+#              protection
+#   target_protection
+#              both variables reach the target's parent
+#   target_locked
+#              key_policy_locked = true makes the key at target_locked and
+#              protects the parent from termination and stop
+#   target_locked_unprotected_*
+#              with key_policy_locked, false for either is refused
+#
 # The provider comes from TF_PLUGIN_DIR (a folder with
 # registry.terraform.io/hashicorp/aws/...), or terraform init downloads it
-# into build/tf-test/.terraform once, as in tf-validate.sh.
+# into build/tf-test/.terraform (and build/tf-test-target/.terraform) once,
+# as in tf-validate.sh.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 dir="$BUILD/tf-test"
-mkdir -p "$dir/tests"
+tdir="$BUILD/tf-test-target"
+mkdir -p "$dir/tests" "$tdir/tests"
 cp "$ROOT/platform-aws/deploy/main.tf" "$dir/main.tf"
+cp "$ROOT/platform-aws/deploy/target/main.tf" "$tdir/main.tf"
 plug=()
 if [ -n "${TF_PLUGIN_DIR:-}" ]; then
   [ -d "$TF_PLUGIN_DIR/registry.terraform.io" ] || { echo "TF_PLUGIN_DIR=$TF_PLUGIN_DIR has no registry.terraform.io folder" >&2; exit 1; }
@@ -51,9 +67,12 @@ fi
 # With a local provider nothing needs the network.
 net=()
 [ ${#plug[@]} -eq 0 ] || net=(--network none)
-tf() {
+# tfin runs terraform in the folder it is given first.
+tfin() {
+  local d=$1
+  shift
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TF_IN_AUTOMATION=1 ${plug[@]+"${plug[@]}"} ${net[@]+"${net[@]}"} \
-    -v "$dir:/w" -w /w "$TERRAFORM_IMAGE" "$@"
+    -v "$d:/w" -w /w "$TERRAFORM_IMAGE" "$@"
 }
 
 h() { printf '%096d' "$1"; } # a 96-digit PCR value
@@ -327,12 +346,103 @@ run "min_days_frac" {
 }
 EOF
 
-if [ ! -d "$dir/.terraform/providers" ]; then
-  if [ ${#plug[@]} -gt 0 ]; then
-    tf init -backend=false -input=false -no-color -plugin-dir=/plugins >/dev/null
-  else
-    tf init -backend=false -input=false -no-color >/dev/null
+cat >"$tdir/tests/main.tftest.hcl" <<EOF
+mock_provider "aws" {
+  mock_data "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111122223333:role/signer-parent" }
+  }
+  mock_data "aws_iam_instance_profile" {
+    defaults = { name = "signer-parent" }
+  }
+  mock_data "aws_subnet" {
+    defaults = { vpc_id = "vpc-00000000000000000" }
+  }
+  mock_data "aws_security_group" {
+    defaults = { id = "sg-00000000000000000" }
+  }
+  mock_resource "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:eu-west-1:111122223333:key/00000000-0000-4000-8000-000000000001" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { creation_date = "2026-11-05T16:14:45Z" }
+  }
+}
+
+variables {
+  instance          = true
+  ami_id            = "ami-00000000000000000"
+  subnet_id         = "subnet-00000000000000000"
+  pcr0              = "$(h 1)"
+  pcr1              = "$(h 2)"
+  pcr2              = "$(h 3)"
+  pcr3              = "$(h 4)"
+  admin_role_arn    = "arn:aws:iam::111122223333:role/admin"
+  key_pair_name     = ""
+  key_policy_locked = false
+}
+
+run "target_defaults" {
+  command = plan
+  assert {
+    condition     = !aws_instance.target[0].disable_api_termination && !aws_instance.target[0].disable_api_stop
+    error_message = "a target parent whose key is not locked is protected by default"
+  }
+}
+
+run "target_protection" {
+  command = plan
+  variables {
+    disable_api_termination = true
+    disable_api_stop        = true
+  }
+  assert {
+    condition     = aws_instance.target[0].disable_api_termination && aws_instance.target[0].disable_api_stop
+    error_message = "disable_api_termination or disable_api_stop does not reach the target parent"
+  }
+}
+
+run "target_locked" {
+  command = plan
+  variables {
+    key_policy_locked = true
+  }
+  assert {
+    condition     = length(aws_kms_key.target) == 0 && length(aws_kms_key.target_locked) == 1
+    error_message = "a locked target key is not at target_locked"
+  }
+  assert {
+    condition     = aws_instance.target[0].disable_api_termination && aws_instance.target[0].disable_api_stop
+    error_message = "the target parent of a locked key is not protected from termination and stop"
+  }
+}
+
+run "target_locked_unprotected_termination" {
+  command = plan
+  variables {
+    key_policy_locked       = true
+    disable_api_termination = false
+  }
+  expect_failures = [var.disable_api_termination]
+}
+
+run "target_locked_unprotected_stop" {
+  command = plan
+  variables {
+    key_policy_locked = true
+    disable_api_stop  = false
+  }
+  expect_failures = [var.disable_api_stop]
+}
+EOF
+
+for d in "$dir" "$tdir"; do
+  if [ ! -d "$d/.terraform/providers" ]; then
+    if [ ${#plug[@]} -gt 0 ]; then
+      tfin "$d" init -backend=false -input=false -no-color -plugin-dir=/plugins >/dev/null
+    else
+      tfin "$d" init -backend=false -input=false -no-color >/dev/null
+    fi
   fi
-fi
-tf test -no-color
+  tfin "$d" test -no-color
+done
 echo "aws-tf-test: all cases as expected"

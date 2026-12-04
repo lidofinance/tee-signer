@@ -1090,6 +1090,39 @@ outside Terraform. An organization SCP that denies that call,
 locked node made before these variables gets both in place at its next
 apply, with no replacement.
 
+The protection needs hashicorp/aws 6.8.0 or later, which both files
+require: older providers turn `disable_api_termination` off themselves
+before they terminate, so a replacement would still delete the store.
+`force_destroy` on the instance does the same, so neither file sets it.
+
+To retire a locked parent, for example the running node once a
+`target/main.tf` node has taken over after a new image, first check that
+the new node's runner is ready with every share loaded. Terminating
+deletes the old store, and its shares open under no other key. The
+variables refuse `false` with a locked key, so turn termination protection
+off in AWS, then let Terraform delete the instance. The plan reads the
+attribute from AWS first. Stop protection does not block a terminate.
+
+    aws ec2 modify-instance-attribute --instance-id <id> --no-disable-api-termination
+    terraform apply -var instance=false                  # a target/main.tf parent
+    terraform apply -destroy -target=aws_instance.node   # the main.tf parent
+
+`main.tf` has no switch for its instance, so its next plan without
+`-target` creates a new parent.
+
+To change a locked parent's instance type, turn stop protection off
+first. The provider stops and starts the instance for the new type before
+it sets `disable_api_stop`, so with the protection on the apply fails. One
+apply then changes the type and turns stop protection on again:
+
+    aws ec2 modify-instance-attribute --instance-id <id> --no-disable-api-stop
+    terraform apply -var instance_type=<type>
+
+The signer is down while the instance restarts, and the store stays. Pick
+a type of the same architecture (arm64 for the Graviton default): another
+architecture replaces the instance, which termination protection refuses,
+and needs an EIF built for it anyway.
+
 `parent-run.sh` starts the processes on the parent (`vsock-proxy` for each
 route, `hostagent`, `udprelay`, `forwarder`) with `nohup`. Run by hand, a
 reboot ends them and needs `parent-run.sh` again. `signer-runner.service`

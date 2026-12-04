@@ -20,7 +20,7 @@ terraform {
   # made before count to [0].
   required_version = ">= 1.9"
   required_providers {
-    aws = { source = "hashicorp/aws" }
+    aws = { source = "hashicorp/aws", version = ">= 6.8.0" }
   }
 }
 
