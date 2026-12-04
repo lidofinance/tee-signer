@@ -46,6 +46,9 @@ cluster with one `cluster_id`. `signer-admin/cmd/setup-tool encode` makes one
 binary setup from a human `key = value` file
 (`governance/setuptext/testdata/setup-azure.conf` is an example), and
 `setup-tool chain-lines CHAIN_JSON` prints the chain lines of a chain.
+The example file comes from the tests. Do not copy its values as they are.
+Leave out the `time_policy` keys to use the defaults.
+Its `time_policy` (plain NTP, 150 ms) is a test value.
 
 ```sh
 setup-tool encode signer-1.conf signer-1.bin
