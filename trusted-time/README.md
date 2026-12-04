@@ -1,8 +1,6 @@
 # trusted-time
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 The runner clock (`clock`: system, HTTPS Date quorum, NTS) and the NTS client: a Rust crate (`rust/`, `signer-nts` with its `no_std` core `signer-nts-core`) behind a C ABI, and its Go binding (`nts`, build tag `nts`). `nts/ntstest` holds loopback NTS servers for tests. `ntscatalog` is the image's list of NTS servers (host, operator, pinned root files, Nitro route, a note on the operator's terms), kept in `ntscatalog/catalog.json` and embedded in the binary, with no build tag and no cgo.
 

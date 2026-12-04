@@ -1,8 +1,6 @@
 # platform-azure
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 Azure confidential containers (SEV-SNP): the platform (`azure`: SNP report, MAA token, Key Vault secure key release) and the mark log in a Blob Storage container under a locked time-based retention policy (`azlog`).
 

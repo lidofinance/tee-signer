@@ -1,8 +1,6 @@
 # platform-aws
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 AWS Nitro Enclaves: the platform (`nitro`: NSM attestation, KMS key release bound to PCRs, vsock), the mark log on S3 with Object Lock (`s3log`), and the parent instance side, which is not trusted: the host agent (`hostagent`, `cmd/hostagent`), the TCP to vsock forwarder (`forward`, `cmd/forwarder`) and the NTP relay (`udprelay`, `cmd/udprelay`).
 
