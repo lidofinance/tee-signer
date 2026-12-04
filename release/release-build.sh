@@ -131,6 +131,12 @@ cd "$ROOT"
 # step that names no platform as arm64: the shell sets the default.
 [ "${RELEASE_BUILD_SHELL:-}" != 1 ] || [ "${DOCKER_DEFAULT_PLATFORM:-}" = linux/amd64 ] ||
   die "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell, it is '${DOCKER_DEFAULT_PLATFORM:-}' (run the lane with release/release-build-docker.sh)"
+# Outside the shell an exported platform other than amd64 would build the
+# builder image and its runs for that platform.
+case "${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" in
+  linux/amd64) ;;
+  *) die "DOCKER_DEFAULT_PLATFORM must be unset or linux/amd64, it is '$DOCKER_DEFAULT_PLATFORM'" ;;
+esac
 
 AZ_CONFCOM_VERSION=2.3.0
 IMAGE_VARIANT="${IMAGE_VARIANT:-prod}"

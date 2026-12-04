@@ -465,6 +465,7 @@ EOF
   says "release-build: names DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64"
   repo
   lane "release-build: refuses a build shell with another DOCKER_DEFAULT_PLATFORM" stop RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/arm64
+  lane "release-build: refuses a plain run with another DOCKER_DEFAULT_PLATFORM" stop DOCKER_DEFAULT_PLATFORM=linux/arm64
   if grep -qE '^(ENV| ) *DOCKER_DEFAULT_PLATFORM=linux/amd64( |$)' "$HERE/build-shell.Dockerfile"; then
     ok "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
   else
