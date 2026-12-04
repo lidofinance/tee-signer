@@ -4,7 +4,7 @@
 
 The Lido contributors appreciate your efforts to disclose your findings responsibly and will make every effort to acknowledge your contributions.
 
-To report a security issue, please use the [Lido Bug Bounty program on Immunefi](https://immunefi.com/bounty/lido). This platform enables efficient tracking and response to vulnerabilities while offering rewards for valid submissions.
+To report a security issue, use GitHub's [private vulnerability reporting](https://github.com/lidofinance/tee-signer/security/advisories/new) or email [teesigner-security@lido.fi](mailto:teesigner-security@lido.fi). This repository is not covered by a bug bounty program.
 
 > [!IMPORTANT]
 > Please DO NOT file a public issue or pull request on GitHub or disclose the vulnerability publicly in any way before it has been addressed by the Lido contributors.
@@ -20,16 +20,12 @@ Please include:
 
 ## Scope
 
-Please refer to the [Lido Bug Bounty page on Immunefi](https://immunefi.com/bounty/lido) for details on what is considered within the bug bounty program's scope.
-
 Issues affecting key custody, slashing safety or approval checks are especially
 important in this repository.
 
-This code is pre-release and not for production use yet. Test keys and test networks only.
-
 ## Process
 
-1. Submit your report through the Immunefi platform.
+1. Submit your report through GitHub's private vulnerability reporting or to teesigner-security@lido.fi.
 2. The Lido contributors will evaluate your report and may request additional information or clarification.
 3. Once validated, the team will work on a fix and coordinate the release process.
 4. After the fix is deployed, a security advisory will be published, and your contribution will be acknowledged (if you wish to be credited).
