@@ -36,7 +36,7 @@ import (
 const splitUsage = "usage: signer-admin split -keystores DIR -password-file FILE -t T -n N -signers NAME,... [-chain mainnet|hoodi|devnet|ci-test] [-expect FILE] [-allow-swap] -out DIR"
 
 // splitOutFS checks that the output folder's parent keeps the shares off a
-// disk: tmpfs, on macOS a volume other than the startup disk's (checkOutFS).
+// disk: tmpfs, on macOS a RAM disk (checkOutFS).
 // Tests replace it.
 var splitOutFS = checkOutFS
 
@@ -65,7 +65,7 @@ var (
 // OUT must be a new folder on tmpfs. split refuses to run with swap on,
 // unless -allow-swap says the swap device is safe (zram, encrypted), and
 // turns core dumps off and locks its memory first (lockdown.Secrets). On
-// macOS OUT must be off the startup disk (a RAM disk, checkOutFS), there
+// macOS OUT must be on a RAM disk (checkOutFS), there
 // is no swap check and no memory lock (lockdown_darwin.go). With
 // -expect, exactly the listed keys are split, in that order, and every one
 // must be found.

@@ -416,7 +416,7 @@ func TestSplitRefuses(t *testing.T) {
 		{"not tmpfs", func(t *testing.T, e *splitEnv) []string {
 			splitOutFS = func(dir string) error { return checkOutFS(dir) }
 			if checkOutFS(e.dir) == nil {
-				t.Skip("the test folder is on tmpfs (macOS: not on the startup disk)")
+				t.Skip("the test folder is on tmpfs (macOS: on a RAM disk)")
 			}
 			return e.args(tn...)
 		}, "split writes the shares only to"},

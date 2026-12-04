@@ -4,6 +4,7 @@ package lockdown
 
 import (
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 
@@ -61,5 +62,22 @@ func TestParseSwapUsage(t *testing.T) {
 		if _, err := parseSwapUsage(make([]byte, n)); err == nil {
 			t.Fatalf("%d bytes: no error", n)
 		}
+	}
+}
+
+// Secrets denies debugger attach before anything else, and stops if it
+// cannot.
+func TestSecretsDeniesAttach(t *testing.T) {
+	old := denyAttach
+	t.Cleanup(func() { denyAttach = old })
+	calls := 0
+	denyAttach = func() error { calls++; return nil }
+	var b strings.Builder
+	if err := Secrets(&b); err != nil || calls != 1 {
+		t.Fatalf("Secrets: %v, %d PT_DENY_ATTACH calls, want nil and 1", err, calls)
+	}
+	denyAttach = func() error { return errors.New("refused") }
+	if err := Secrets(&b); err == nil || !strings.Contains(err.Error(), "PT_DENY_ATTACH") {
+		t.Fatalf("Secrets with PT_DENY_ATTACH refused: %v, want an error", err)
 	}
 }

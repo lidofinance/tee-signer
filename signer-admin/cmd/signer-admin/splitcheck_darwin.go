@@ -4,7 +4,7 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 )
@@ -13,20 +13,48 @@ import (
 // swap off. lockdown.Secrets reports whether the swap is encrypted.
 const osSwaps = ""
 
-// checkOutFS refuses a folder on a volume of the startup disk: the system
-// volume or one under /System/Volumes (Data, where the home folders and
-// /tmp are). It cannot tell a RAM disk from another disk, so for any other
-// volume it prints a note on stderr and goes on.
+// checkOutFS refuses a folder that is not on a RAM disk, so the shares never
+// reach a disk. The volume's device, or for APFS its one physical store
+// (diskutil info), must be an attached image whose path is ram:// (hdiutil
+// info). The startup disk is refused first, by its mount point.
 func checkOutFS(dir string) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return err
 	}
-	on, from := statfsString(st.Mntonname[:]), statfsString(st.Mntfromname[:])
+	on, from, fs := statfsString(st.Mntonname[:]), statfsString(st.Mntfromname[:]), statfsString(st.Fstypename[:])
 	if on == "/" || strings.HasPrefix(on, "/System/Volumes/") {
 		return fmt.Errorf("%s is on the startup disk (%s); split writes the shares only to a RAM disk", dir, on)
 	}
-	fmt.Fprintf(os.Stderr, "signer-admin split: note: %s is on %s (%s); split does not check that it is a RAM disk\n", dir, on, from)
+	notRAM := func(why string) error {
+		return fmt.Errorf("%s is on %s (%s, %s), %s; split writes the shares only to a RAM disk (signer-admin/README.md)", dir, on, from, fs, why)
+	}
+	disk := wholeDisk(from)
+	if disk == "" {
+		return notRAM("not a local disk")
+	}
+	if fs == "apfs" {
+		out, err := exec.Command("/usr/sbin/diskutil", "info", "-plist", from).Output()
+		if err != nil {
+			return fmt.Errorf("diskutil info %s: %w", from, err)
+		}
+		store, err := apfsPhysicalStore(out)
+		if err != nil {
+			return notRAM(err.Error())
+		}
+		disk = wholeDisk(store)
+	}
+	out, err := exec.Command("/usr/bin/hdiutil", "info", "-plist").Output()
+	if err != nil {
+		return fmt.Errorf("hdiutil info: %w", err)
+	}
+	ram, err := ramDisks(out)
+	if err != nil {
+		return err
+	}
+	if !ram[disk] {
+		return notRAM(disk + " is not a ram:// image")
+	}
 	return nil
 }
 

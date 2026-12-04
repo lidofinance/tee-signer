@@ -11,16 +11,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Secrets on macOS: core dumps off, then what LockMemory says about the
-// memory on warn. macOS has no switch like Linux's PR_SET_DUMPABLE, and
-// Secrets does not stop a debugger of the same user.
+// Secrets on macOS: no debugger attach (PT_DENY_ATTACH), core dumps off,
+// then what LockMemory says about the memory on warn.
 func Secrets(warn io.Writer) error {
+	if err := denyAttach(); err != nil {
+		return fmt.Errorf("PT_DENY_ATTACH: %w", err)
+	}
 	if err := disableCoreDumps(); err != nil {
 		return err
 	}
 	LockMemory(warn)
 	return nil
 }
+
+// denyAttach makes the kernel refuse a debugger's attach to this process
+// from now on, also from root, as PR_SET_DUMPABLE 0 does on Linux. A
+// process with a debugger already attached is killed. Tests replace it.
+var denyAttach = unix.PtraceDenyAttach
 
 // disableCoreDumps sets RLIMIT_CORE to 0, soft and hard: a crash or a
 // kill -SEGV writes no core file with the keys in it.
