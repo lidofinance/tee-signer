@@ -104,3 +104,11 @@ func TestWholeDisk(t *testing.T) {
 		}
 	}
 }
+
+func TestRAMDiskFS(t *testing.T) {
+	for fs, want := range map[string]bool{"apfs": true, "hfs": true, "macfuse": false, "osxfuse": false, "msdos": false, "smbfs": false, "": false} {
+		if ramDiskFS[fs] != want {
+			t.Errorf("ramDiskFS[%q] = %v, want %v", fs, ramDiskFS[fs], want)
+		}
+	}
+}

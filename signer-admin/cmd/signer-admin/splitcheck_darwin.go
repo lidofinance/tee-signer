@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -29,6 +30,9 @@ func checkOutFS(dir string) error {
 	notRAM := func(why string) error {
 		return fmt.Errorf("%s is on %s (%s, %s), %s; split writes the shares only to a RAM disk (signer-admin/README.md)", dir, on, from, fs, why)
 	}
+	if !ramDiskFS[fs] {
+		return notRAM("not an APFS or HFS+ volume")
+	}
 	disk := wholeDisk(from)
 	if disk == "" {
 		return notRAM("not a local disk")
@@ -36,7 +40,7 @@ func checkOutFS(dir string) error {
 	if fs == "apfs" {
 		out, err := exec.Command("/usr/sbin/diskutil", "info", "-plist", from).Output()
 		if err != nil {
-			return fmt.Errorf("diskutil info %s: %w", from, err)
+			return fmt.Errorf("diskutil info %s: %w", from, withStderr(err))
 		}
 		store, err := apfsPhysicalStore(out)
 		if err != nil {
@@ -46,7 +50,7 @@ func checkOutFS(dir string) error {
 	}
 	out, err := exec.Command("/usr/bin/hdiutil", "info", "-plist").Output()
 	if err != nil {
-		return fmt.Errorf("hdiutil info: %w", err)
+		return fmt.Errorf("hdiutil info: %w", withStderr(err))
 	}
 	ram, err := ramDisks(out)
 	if err != nil {
@@ -56,6 +60,15 @@ func checkOutFS(dir string) error {
 		return notRAM(disk + " is not a ram:// image")
 	}
 	return nil
+}
+
+// withStderr adds a failed command's stderr to its error.
+func withStderr(err error) error {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+	}
+	return err
 }
 
 // statfsString is the C string in a name field of syscall.Statfs_t.

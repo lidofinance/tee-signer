@@ -67,6 +67,10 @@ func apfsPhysicalStore(diskutilInfo []byte) (string, error) {
 	return store, nil
 }
 
+// ramDiskFS are the file systems a RAM disk is formatted with. Any other
+// type (a FUSE mount names its own device) is refused.
+var ramDiskFS = map[string]bool{"apfs": true, "hfs": true}
+
 var diskName = regexp.MustCompile(`^(?:/dev/)?(disk[0-9]+)(?:s[0-9]+)*$`)
 
 // wholeDisk returns the whole disk of a device name: disk4 for /dev/disk4,

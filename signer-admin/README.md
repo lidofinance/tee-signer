@@ -117,7 +117,7 @@ What signer-admin does on macOS, and what it does not:
 - They do not lock memory: macOS has no `mlockall`. They read from the kernel whether swap is encrypted (`vm.swapusage`) and print one line: a note when it is, a warning when it is not.
 - `split` has no swap check, because macOS has no supported way to turn swap off; `-allow-swap` changes nothing.
 - `split` refuses an `-out` that is not on a RAM disk: the volume's disk, or for APFS its physical store, must be an image attached from `ram://` (`hdiutil info`). A USB stick, an external disk or a disk image file is refused.
-- `split` and `import` set `PT_DENY_ATTACH`, so no debugger can attach to them, root included. A debugger already attached kills the process.
+- `split` and `import` set `PT_DENY_ATTACH`, which blocks a debugger's attach (lldb, ptrace). Root can still read the process memory by other means, so use a machine and an account that run nothing else.
 
 macOS has no `shred`, and overwriting a file in place does not erase it on APFS or on flash media. Treat removable media that held a shares file as a secret: keep it locked away or destroy it.
 

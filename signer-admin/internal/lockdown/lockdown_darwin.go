@@ -24,9 +24,9 @@ func Secrets(warn io.Writer) error {
 	return nil
 }
 
-// denyAttach makes the kernel refuse a debugger's attach to this process
-// from now on, also from root, as PR_SET_DUMPABLE 0 does on Linux. A
-// process with a debugger already attached is killed. Tests replace it.
+// denyAttach makes the kernel refuse a debugger's ptrace attach to this
+// process from now on. Root can still read its memory through the Mach
+// task port, so this stops only a debugger. Tests replace it.
 var denyAttach = unix.PtraceDenyAttach
 
 // disableCoreDumps sets RLIMIT_CORE to 0, soft and hard: a crash or a
