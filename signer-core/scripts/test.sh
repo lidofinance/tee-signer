@@ -92,6 +92,8 @@ CROSS_CC=""
 [ "$ARCH" = "$HOST_ARCH" ] || CROSS_CC="CC=${ARCH}-linux-gnu-gcc"
 # shellcheck disable=SC2086
 syms="$(make -s -C "$CORE_DIR" ARCH="$ARCH" $CROSS_CC symbols)"
+# Mach-O (macOS) puts an underscore before every C name; compare C names.
+if [ "$(uname -s)" = Darwin ]; then syms="$(sed 's/^_//' <<<"$syms")"; fi
 extra="$(echo "$syms" | grep -v -E '^(blst_[a-z0-9_]+|memcpy|memset|memcmp|__stack_chk_fail|__stack_chk_guard|_GLOBAL_OFFSET_TABLE_)$' || true)"
 echo "  undefined symbols in core objects: $(echo "$syms" | grep -c . ) ($(echo "$syms" | grep -v '^blst_' | tr '\n' ' ')+ blst_*)"
 if [ -n "$extra" ]; then

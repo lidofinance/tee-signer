@@ -84,11 +84,12 @@ for arch in "${archs[@]}"; do
   if [ ! -f "$out/lib/libblst.a" ] || [ "${BASH_SOURCE[0]}" -nt "$out/lib/libblst.a" ]; then
     flags=()
     # Runtime ADX detection keeps x86_64 binaries portable between CPUs.
+    # The expansion below is empty-safe for bash 3.2 (macOS) under set -u.
     [ "$arch" = x86_64 ] && flags+=(-D__BLST_PORTABLE__)
     # blst's own default flags plus the stack protector, so the canary does
     # not depend on the compiler's default.
     (cd "$out/blst" && CC="$cc" CFLAGS="-O2 -fno-builtin -fPIC -Wall -Wextra -Werror -fstack-protector-strong" \
-      "$BLST_DIR/build.sh" "${flags[@]}" >build.log 2>&1) \
+      "$BLST_DIR/build.sh" ${flags[@]+"${flags[@]}"} >build.log 2>&1) \
       || { cat "$out/blst/build.log"; exit 1; }
     cp "$out/blst/libblst.a" "$out/lib/libblst.a"
     log "blst built for $arch"
