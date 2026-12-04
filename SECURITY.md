@@ -25,7 +25,7 @@ important in this repository.
 
 ## Process
 
-1. Submit your report through GitHub's private vulnerability reporting or to teesigner-security@lido.fi.
+1. Submit your report through one of the channels above.
 2. The Lido contributors will evaluate your report and may request additional information or clarification.
 3. Once validated, the team will work on a fix and coordinate the release process.
 4. After the fix is deployed, a security advisory will be published, and your contribution will be acknowledged (if you wish to be credited).
