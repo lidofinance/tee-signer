@@ -96,6 +96,20 @@ class BundleTests(unittest.TestCase):
             self.assertIn(required, (licenses.HASHTREE_NOTICES / name).read_text())
         self.assertIn("dependency licence", text)
 
+    def test_missing_pinned_hashtree_notice_is_rejected(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.hashtree_module(pinned)
+        for name in licenses.HASHTREE_NOTICE_FILES:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp)
+                for path in licenses.HASHTREE_NOTICES.iterdir():
+                    if path.name != name:
+                        (copy / path.name).write_bytes(path.read_bytes())
+                with patch.object(licenses, "HASHTREE_NOTICES", copy):
+                    with self.assertRaisesRegex(ValueError, name):
+                        licenses.bundle(self.binary, {})
+                self.assertFalse(Path(str(self.binary) + ".licenses").exists())
+
     def test_native_archive_at_another_commit_is_rejected(self):
         for commit in ("0" * 40, None):
             with self.subTest(commit=commit):

@@ -26,6 +26,7 @@ BLST = ROOT / "signer-core/third_party/blst"
 # in the module: this folder pins them for the commit in its HASHTREE_VERSION.
 HASHTREE_BINDINGS = "github.com/pk910/hashtree-bindings"
 HASHTREE_NOTICES = ROOT / "third_party/notices/hashtree"
+HASHTREE_NOTICE_FILES = ("LICENSE", "LICENSE.intel-ipsec-mb", "NOTICE.source-headers")
 NOTICE_NAME = re.compile(r"^(licen[sc]e|copying|copyright|notice|patents)([._-].*)?$", re.I)
 
 
@@ -58,6 +59,9 @@ def add_hashtree_notices(sections, module_dir):
         raise ValueError(f"hashtree-bindings: libhashtree.a is built from hashtree {built}, the pinned"
                          f" notices are for {pinned}: review the notices of the new commit and pin"
                          f" them in {HASHTREE_NOTICES.relative_to(ROOT)}")
+    for name in HASHTREE_NOTICE_FILES:
+        if not (HASHTREE_NOTICES / name).is_file():
+            raise ValueError(f"hashtree-bindings: pinned notice {name} is missing from {HASHTREE_NOTICES}")
     add_notices(sections, f"hashtree (native libhashtree.a, OffchainLabs/hashtree@{pinned[:12]})",
                 HASHTREE_NOTICES)
 
