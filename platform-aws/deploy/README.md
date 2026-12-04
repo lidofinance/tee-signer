@@ -1072,6 +1072,57 @@ parent keeps the key it has. The resource address does not change, so no
 by name: set its `key_pair_name` to the `key_pair_name` output of
 `main.tf`. Its instance ignores a new `key_name` too.
 
+The parent's root disk holds the host store, and on Nitro the sealed
+shares have no other copy (the runner keeps a state copy on Azure and GCP
+only, "State copy" in `tee-signer/docs/runner.md`). Terminating the
+instance deletes the disk, and the node then needs every share imported
+again. So `main.tf` and `target/main.tf` turn on `disable_api_termination`
+and `disable_api_stop` for a node with `key_policy_locked = true`, and
+refuse `false` for either there: a terminate or stop call fails, and so
+does an apply that would replace the instance (a new `ami_id` or
+`subnet_id`), instead of losing the store. Without a locked key both are
+off unless set, so a test node can still be torn down. A stop keeps the
+store, but the signer is down until the instance starts again; AWS can
+still stop it for a scheduled retirement. Neither binds a principal that
+may call `ModifyInstanceAttribute`: an account admin can turn both off
+outside Terraform. An organization SCP that denies that call,
+`TerminateInstances` and `StopInstances` on the parents closes that gap. A
+locked node made before these variables gets both in place at its next
+apply, with no replacement.
+
+The protection needs hashicorp/aws 6.8.0 or later, which both files
+require: older providers turn `disable_api_termination` off themselves
+before they terminate, so a replacement would still delete the store.
+`force_destroy` on the instance does the same, so neither file sets it.
+
+To retire a locked parent, for example the running node once a
+`target/main.tf` node has taken over after a new image, first check that
+the new node's runner is ready with every share loaded. Terminating
+deletes the old store, and its shares open under no other key. The
+variables refuse `false` with a locked key, so turn termination protection
+off in AWS, then let Terraform delete the instance. The plan reads the
+attribute from AWS first. Stop protection does not block a terminate.
+
+    aws ec2 modify-instance-attribute --instance-id <id> --no-disable-api-termination
+    terraform apply -var instance=false                  # a target/main.tf parent
+    terraform apply -destroy -target=aws_instance.node   # the main.tf parent
+
+`main.tf` has no switch for its instance, so its next plan without
+`-target` creates a new parent.
+
+To change a locked parent's instance type, turn stop protection off
+first. The provider stops and starts the instance for the new type before
+it sets `disable_api_stop`, so with the protection on the apply fails. One
+apply then changes the type and turns stop protection on again:
+
+    aws ec2 modify-instance-attribute --instance-id <id> --no-disable-api-stop
+    terraform apply -var instance_type=<type>
+
+The signer is down while the instance restarts, and the store stays. Pick
+a type of the same architecture (arm64 for the Graviton default): another
+architecture replaces the instance, which termination protection refuses,
+and needs an EIF built for it anyway.
+
 `parent-run.sh` starts the processes on the parent (`vsock-proxy` for each
 route, `hostagent`, `udprelay`, `forwarder`) with `nohup`. Run by hand, a
 reboot ends them and needs `parent-run.sh` again. `signer-runner.service`
