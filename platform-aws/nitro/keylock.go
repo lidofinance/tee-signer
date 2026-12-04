@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -54,6 +55,15 @@ const encryptAction = "kms:Encrypt"
 // are skipped. A policy that does not parse is not locked. Grants that
 // already exist on the key are not in the policy: KeyRule reads them and
 // grantLock decides on them (AWS-KMS-01).
+//
+// The policy must also keep to these rules, or the key is not locked.
+// Every member name and string value is printable ASCII
+// (checkPolicyASCII). Every member name is one the check knows
+// (policyTopNames, statementNames), and the policy has at least one
+// statement. Every Effect is exactly Allow or Deny. An Allow names at
+// least one Action, each a plain pattern (actionPattern), and has no
+// NotAction, NotPrincipal or NotResource. The deploy's policy keeps to
+// them (kms-key-policy.json.tmpl, main.tf, target/main.tf).
 func policyLock(policy, origin string, multiRegion bool) (backend.KeyLock, string) {
 	switch {
 	case origin != "AWS_KMS":
@@ -66,12 +76,27 @@ func policyLock(policy, origin string, multiRegion bool) (backend.KeyLock, strin
 		return backend.KeyLockNotLocked, err.Error()
 	}
 	for i, s := range stmts {
-		if !strings.EqualFold(s.Effect, "Allow") {
-			continue
-		}
 		name := s.Sid
 		if name == "" {
 			name = fmt.Sprintf("number %d", i+1)
+		}
+		switch s.Effect {
+		case "Deny":
+			continue
+		case "Allow":
+		default:
+			return backend.KeyLockNotLocked, fmt.Sprintf("statement %s has the Effect %q, not exactly Allow or Deny", name, s.Effect)
+		}
+		for _, a := range s.Action {
+			if !actionPattern.MatchString(a) {
+				return backend.KeyLockNotLocked, fmt.Sprintf("statement %s has the Action %q, which is not a plain action pattern (service:Name with * and ?)", name, a)
+			}
+		}
+		if el := s.notElement(); el != "" {
+			return backend.KeyLockNotLocked, fmt.Sprintf("statement %s is an Allow with %s: a locked key policy names what it allows", name, el)
+		}
+		if len(s.Action) == 0 {
+			return backend.KeyLockNotLocked, fmt.Sprintf("statement %s is an Allow with no Action: a locked key policy names what it allows", name)
 		}
 		for _, a := range lockActions {
 			if s.grants(a) {
@@ -99,25 +124,67 @@ func policyLock(policy, origin string, multiRegion bool) (backend.KeyLock, strin
 	return backend.KeyLockLocked, ""
 }
 
+// policyTopNames and statementNames are the member names of a key policy
+// and of one statement. A policy with any other name, or with one of
+// these in another spelling, is not locked.
+var (
+	policyTopNames = []string{"Version", "Id", "Statement"}
+	statementNames = []string{"Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition"}
+)
+
+// unknownMember is the first name of obj, in sorted order, that is not in
+// names, exactly as written.
+func unknownMember(obj map[string]json.RawMessage, names []string) (string, bool) {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !slices.Contains(names, k) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
 // parseStatements reads the Statement list of a key policy (one statement
-// not in a list counts too), after checkPolicyMembers.
+// not in a list counts too), after checkPolicyASCII and checkPolicyMembers.
+// It refuses a member name outside policyTopNames and statementNames, and
+// a policy without a statement.
 func parseStatements(policy string) ([]keyPolicyStatement, error) {
+	if err := checkPolicyASCII([]byte(policy)); err != nil {
+		return nil, err
+	}
 	if err := checkPolicyMembers([]byte(policy)); err != nil {
 		return nil, fmt.Errorf("the key policy does not parse: %v", err)
 	}
-	var doc struct {
-		Statement json.RawMessage
-	}
+	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(policy), &doc); err != nil {
 		return nil, fmt.Errorf("the key policy does not parse: %v", err)
 	}
-	var stmts []keyPolicyStatement
-	if err := json.Unmarshal(doc.Statement, &stmts); err != nil {
-		var one keyPolicyStatement
-		if err := json.Unmarshal(doc.Statement, &one); err != nil {
+	if k, bad := unknownMember(doc, policyTopNames); bad {
+		return nil, fmt.Errorf("the key policy has the member %q at the top level: a locked key policy has only %s there", k, strings.Join(policyTopNames, ", "))
+	}
+	var raws []json.RawMessage
+	if err := json.Unmarshal(doc["Statement"], &raws); err != nil {
+		raws = []json.RawMessage{doc["Statement"]}
+	}
+	if len(raws) == 0 {
+		return nil, errors.New("the key policy has no statement")
+	}
+	stmts := make([]keyPolicyStatement, len(raws))
+	for i, raw := range raws {
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &members); err != nil || members == nil {
+			return nil, fmt.Errorf("the key policy's Statement does not parse: statement number %d is not an object", i+1)
+		}
+		if k, bad := unknownMember(members, statementNames); bad {
+			return nil, fmt.Errorf("statement number %d has the member %q: a statement of a locked key policy has only %s", i+1, k, strings.Join(statementNames, ", "))
+		}
+		if err := json.Unmarshal(raw, &stmts[i]); err != nil {
 			return nil, fmt.Errorf("the key policy's Statement does not parse: %v", err)
 		}
-		stmts = []keyPolicyStatement{one}
 	}
 	return stmts, nil
 }
@@ -143,7 +210,7 @@ func policyImages(policy string) [][]byte {
 	}
 	var ids [][]byte
 	for _, s := range stmts {
-		if !strings.EqualFold(s.Effect, "Allow") {
+		if s.Effect != "Allow" {
 			continue
 		}
 		if bound, _ := s.enclaveBinding(); !bound {
@@ -164,11 +231,11 @@ func policyImages(policy string) [][]byte {
 func (s keyPolicyStatement) imageIDs() [][]byte {
 	var ids [][]byte
 	for op, keys := range s.Condition {
-		if !strings.EqualFold(op, "StringEquals") && !strings.EqualFold(op, "StringEqualsIgnoreCase") {
+		if !asciiEqualFold(op, "StringEquals") && !asciiEqualFold(op, "StringEqualsIgnoreCase") {
 			continue
 		}
 		for k, raw := range keys {
-			name, ok := strings.CutPrefix(strings.ToLower(k), recipientPrefix)
+			name, ok := strings.CutPrefix(asciiLower(k), recipientPrefix)
 			if !ok || (name != "pcr0" && name != "imagesha384") {
 				continue
 			}
@@ -189,6 +256,55 @@ func (s keyPolicyStatement) imageIDs() [][]byte {
 // policyNames are the policy element names policyLock reads or skips.
 var policyNames = []string{"Version", "Id", "Statement", "Sid", "Effect", "Principal", "NotPrincipal",
 	"Action", "NotAction", "Resource", "NotResource", "Condition"}
+
+// actionPattern is an Action entry the lock check reads the way IAM does:
+// "*", or a service prefix, a colon and a name of letters, digits, * and ?.
+var actionPattern = regexp.MustCompile(`^(\*|[A-Za-z0-9-]+:[A-Za-z0-9*?]+)$`)
+
+// checkPolicyASCII refuses a policy with a character outside printable
+// ASCII (U+0020 to U+007E) in a member name or a string value, at any
+// depth. It reads the decoded strings, so a JSON escape counts as the
+// character it names. Bytes that are not UTF-8 decode to U+FFFD and are
+// refused too. The policy of a locked key is printable ASCII only, and
+// the names below compare by ASCII letters only (asciiLower,
+// asciiEqualFold).
+//
+// A text that is not JSON passes: checkPolicyMembers reports it.
+func checkPolicyASCII(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		t, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		s, ok := t.(string)
+		if !ok {
+			continue
+		}
+		for _, r := range s {
+			if r < 0x20 || r >= 0x7F {
+				return fmt.Errorf("the key policy has the character %U, outside printable ASCII, in %+q: a locked key policy is printable ASCII only", r, s)
+			}
+		}
+	}
+}
+
+// asciiLower is s with A to Z in lower case. Every other byte stays.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// asciiEqualFold reports whether a and b are equal when A to Z and a to z
+// count as the same letters and every other byte compares as it is.
+func asciiEqualFold(a, b string) bool {
+	return asciiLower(a) == asciiLower(b)
+}
 
 // checkPolicyMembers refuses a member that appears twice in one object, at
 // any depth, also when the two differ only in case, and a member that
@@ -217,12 +333,12 @@ func checkPolicyMembers(b []byte) error {
 					return err
 				}
 				k := kt.(string)
-				if seen[strings.ToLower(k)] {
+				if seen[asciiLower(k)] {
 					return fmt.Errorf("member %q appears twice", k)
 				}
-				seen[strings.ToLower(k)] = true
+				seen[asciiLower(k)] = true
 				for _, n := range policyNames {
-					if strings.EqualFold(k, n) && k != n {
+					if asciiEqualFold(k, n) && k != n {
 						return fmt.Errorf("member %q, want %q", k, n)
 					}
 				}
@@ -243,7 +359,25 @@ type keyPolicyStatement struct {
 	Effect    string
 	Action    stringOrList
 	NotAction stringOrList
-	Condition map[string]map[string]json.RawMessage
+	// Only whether the member is there counts (notElement).
+	NotPrincipal json.RawMessage
+	NotResource  json.RawMessage
+	Condition    map[string]map[string]json.RawMessage
+}
+
+// notElement names the first of NotAction, NotPrincipal and NotResource
+// the statement has, with any value (an empty list and null count), or ""
+// when it has none.
+func (s keyPolicyStatement) notElement() string {
+	switch {
+	case s.NotAction != nil:
+		return "NotAction"
+	case s.NotPrincipal != nil:
+		return "NotPrincipal"
+	case s.NotResource != nil:
+		return "NotResource"
+	}
+	return ""
 }
 
 // recordCredsOnly reports whether the statement's condition fixes the
@@ -251,11 +385,11 @@ type keyPolicyStatement struct {
 // kms:EncryptionContext:purpose with that one value.
 func (s keyPolicyStatement) recordCredsOnly() bool {
 	for op, keys := range s.Condition {
-		if !strings.EqualFold(op, "StringEquals") {
+		if !asciiEqualFold(op, "StringEquals") {
 			continue
 		}
 		for k, raw := range keys {
-			if !strings.EqualFold(k, "kms:EncryptionContext:"+ctxPurpose) {
+			if !asciiEqualFold(k, "kms:EncryptionContext:"+ctxPurpose) {
 				continue
 			}
 			var vals stringOrList
@@ -301,9 +435,9 @@ var zeroImageKeys = []string{"pcr0", "pcr1", "pcr2", "imagesha384"}
 func (s keyPolicyStatement) enclaveBinding() (bound bool, bad string) {
 	fixed := map[string]bool{}
 	for op, keys := range s.Condition {
-		exact := strings.EqualFold(op, "StringEquals") || strings.EqualFold(op, "StringEqualsIgnoreCase")
+		exact := asciiEqualFold(op, "StringEquals") || asciiEqualFold(op, "StringEqualsIgnoreCase")
 		for k, raw := range keys {
-			lk := strings.ToLower(k)
+			lk := asciiLower(k)
 			name, ok := strings.CutPrefix(lk, recipientPrefix)
 			if !ok {
 				continue
@@ -397,7 +531,9 @@ func grantLock(grants []types.GrantListEntry) (backend.KeyLock, string) {
 }
 
 // grants reports whether an Allow statement covers action: Action names it
-// (by a pattern), or NotAction is present and does not name it.
+// (by a pattern), or NotAction is present and does not name it. policyLock
+// refuses an Allow with NotAction before it asks, so that branch only
+// keeps a call from elsewhere on the safe side.
 func (s keyPolicyStatement) grants(action string) bool {
 	if s.NotAction != nil {
 		return !matchAny(s.NotAction, action)
@@ -405,14 +541,15 @@ func (s keyPolicyStatement) grants(action string) bool {
 	return matchAny(s.Action, action)
 }
 
-// matchAny matches action against IAM action patterns: case-insensitive,
-// with * and ? as wildcards.
+// matchAny matches action against IAM action patterns: A to Z in any case
+// (asciiLower; the policy is ASCII, checkPolicyASCII), with * and ? as
+// wildcards.
 func matchAny(patterns []string, action string) bool {
 	for _, p := range patterns {
 		// path.Match gives * and ? their IAM meaning here: action names
 		// have no slash. A pattern with [ or \ matches nothing in IAM;
 		// path.Match may read it as a class, so those count as literals.
-		lp, la := strings.ToLower(p), strings.ToLower(action)
+		lp, la := asciiLower(p), asciiLower(action)
 		if strings.ContainsAny(lp, `[\`) {
 			if lp == la {
 				return true
