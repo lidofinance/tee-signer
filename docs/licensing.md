@@ -13,7 +13,8 @@ files against the build context. The bundle contains:
 - `LICENSE`: this project's Apache-2.0 licence.
 - `THIRD_PARTY_NOTICES`: licence, notice, copyright and patent files from the
   binary's Go modules, the Go standard library's vendored dependencies, blst when
-  linked, and the Rust crates of `trusted-time/rust/Cargo.lock` for NTS builds.
+  linked, the native hashtree library when its bindings are linked, and the Rust
+  crates of `trusted-time/rust/Cargo.lock` for NTS builds.
 - `RUST_STANDARD_LIBRARY.html`: the standard library's copyright and licence
   notices from the pinned Rust toolchain, for NTS builds.
 
@@ -23,6 +24,14 @@ notice files or requires a separate native-code review. Some upstream notice
 sets cover more code than the binary uses; the bundle is not an audit scope list.
 Build with the same Go toolchain used to collect the notices. If a packaged Go
 toolchain stores `LICENSE` elsewhere, set `GO_LICENSE_DIR` to its directory.
+
+The `github.com/pk910/hashtree-bindings` module links a prebuilt `libhashtree.a`
+whose upstream notices are not in the module. `third_party/notices/hashtree`
+pins them for one OffchainLabs/hashtree commit, with the Intel licence that the
+hashtree sources cite. The collector adds them when the module's
+`lib/HASHTREE_VERSION` names that commit and fails otherwise. After a module
+update, review the notices of the new commit and pin them as that folder's
+`README.md` describes.
 
 When distributing a binary built another way, generate the bundle explicitly:
 

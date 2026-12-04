@@ -76,13 +76,65 @@ class BundleTests(unittest.TestCase):
             licenses.bundle(self.binary, {})
         self.assertFalse(Path(str(self.binary) + ".licenses").exists())
 
-    def test_native_archive_without_reviewed_notices_is_rejected(self):
-        self.info["Deps"][0]["Path"] = "github.com/pk910/hashtree-bindings"
-        with self.assertRaisesRegex(ValueError, "native upstream notices"):
-            licenses.bundle(self.binary, {})
+    def hashtree_module(self, commit):
+        """Makes the fixture module hashtree-bindings with a library built from commit."""
+        self.info["Deps"][0]["Path"] = licenses.HASHTREE_BINDINGS
+        if commit is not None:
+            (self.module / "lib").mkdir()
+            (self.module / "lib/HASHTREE_VERSION").write_text(commit + "\n")
+
+    def test_native_archive_at_the_pinned_commit_gets_the_pinned_notices(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.assertRegex(pinned, "^[0-9a-f]{40}$")
+        self.hashtree_module(pinned)
+        licenses.bundle(self.binary, {})
+        text = (Path(str(self.binary) + ".licenses") / "THIRD_PARTY_NOTICES").read_text()
+        label = f"hashtree (native libhashtree.a, OffchainLabs/hashtree@{pinned[:12]}) / "
+        for name, required in (("LICENSE", "Prysmatic Labs"), ("LICENSE.intel-ipsec-mb", "Intel Corporation"),
+                               ("NOTICE.source-headers", "Offchain Labs")):
+            self.assertIn(label + name + "\n", text)
+            self.assertIn(required, (licenses.HASHTREE_NOTICES / name).read_text())
+        self.assertIn("dependency licence", text)
+
+    def test_missing_pinned_hashtree_notice_is_rejected(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.hashtree_module(pinned)
+        for name in licenses.HASHTREE_NOTICE_FILES:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp)
+                for path in licenses.HASHTREE_NOTICES.iterdir():
+                    if path.name != name:
+                        (copy / path.name).write_bytes(path.read_bytes())
+                with patch.object(licenses, "HASHTREE_NOTICES", copy):
+                    with self.assertRaisesRegex(ValueError, name):
+                        licenses.bundle(self.binary, {})
+                self.assertFalse(Path(str(self.binary) + ".licenses").exists())
+
+    def test_native_archive_at_another_commit_is_rejected(self):
+        for commit in ("0" * 40, None):
+            with self.subTest(commit=commit):
+                self.hashtree_module(commit)
+                with self.assertRaisesRegex(ValueError, "review the notices of the new commit"):
+                    licenses.bundle(self.binary, {})
+                self.assertFalse(Path(str(self.binary) + ".licenses").exists())
 
     def test_external_local_replacement_is_rejected(self):
         self.info["Deps"][0]["Replace"] = {"Path": "../external"}
+        with self.assertRaisesRegex(ValueError, "external local replacements"):
+            licenses.bundle(self.binary, {})
+
+    def test_blst_replaced_by_the_repo_copy_gets_its_notices_once(self):
+        self.info["Main"] = {"Path": licenses.FIRST_PARTY + "gateway"}
+        self.info["Deps"] = [
+            {"Path": licenses.FIRST_PARTY + "signer-core", "Version": "v0.0.0"},
+            {"Path": "github.com/supranational/blst", "Version": "v0.3.17",
+             "Replace": {"Path": "../signer-core/third_party/blst", "Version": "(devel)"}},
+        ]
+        licenses.bundle(self.binary, {})
+        text = (Path(str(self.binary) + ".licenses") / "THIRD_PARTY_NOTICES").read_text()
+        self.assertEqual(text.count("blst (signer-core/third_party/blst) / LICENSE"), 1)
+        # Any other folder under that module path is still a local replacement.
+        self.info["Deps"][1]["Replace"]["Path"] = "../signer-core/third_party"
         with self.assertRaisesRegex(ValueError, "external local replacements"):
             licenses.bundle(self.binary, {})
 
