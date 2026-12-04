@@ -28,16 +28,35 @@ import (
 // runner checks only that the share is the commitments' value at the
 // order's index.
 
-// checkLockSplit checks the split file of an order for share index idx
-// against the Charon cluster lock it came from: the same t and n, every
-// validator one of the lock's with the commitments dv-split makes from it,
-// so the share at idx is the lock's public share at idx. It returns each
-// validator's share key at idx, by group key.
-func checkLockSplit(split *splitFile, lockPath string, idx uint8) (map[cloud.Pubkey]cloud.Pubkey, error) {
-	ls, err := dvSplit(lockPath)
-	if err != nil {
-		return nil, err
+// sourceSplit reads the public file the split of a signer of this mode
+// came from: the Charon cluster lock (-lock) for dv_share, the SSV
+// keyshares file (-keyshares) for ssv_share, with the validators of
+// operator idx. It returns the file's path too.
+func sourceSplit(mode setupwire.SigningMode, lockPath, ksPath string, idx uint64) (*splitFile, string, error) {
+	switch {
+	case mode == setupwire.SigningModeSSVShare && ksPath == "":
+		return nil, "", errors.New("an ssv_share signer: -keyshares is required, the SSV keyshares file the split file came from")
+	case mode == setupwire.SigningModeSSVShare && lockPath != "":
+		return nil, "", errors.New("an ssv_share signer: -lock is for a dv_share signer; give -keyshares only")
+	case mode == setupwire.SigningModeSSVShare:
+		ls, _, err := ssvSplit(ksPath, idx, nil)
+		return ls, ksPath, err
+	case lockPath == "":
+		return nil, "", errors.New("a dv_share signer: -lock is required, the Charon cluster lock the split file came from")
+	case ksPath != "":
+		return nil, "", errors.New("a dv_share signer: -keyshares is for an ssv_share signer; give -lock only")
 	}
+	ls, err := dvSplit(lockPath)
+	return ls, lockPath, err
+}
+
+// checkLockSplit checks the split file of an order for share index idx
+// against ls, the cluster lock or keyshares file at lockPath it came from
+// (sourceSplit): the same t and n, every validator one of the file's with
+// the commitments dv-split or ssv-split makes from it, so the share at idx
+// is the file's public share at idx. It returns each validator's share key
+// at idx, by group key.
+func checkLockSplit(split, ls *splitFile, lockPath string, idx uint64) (map[cloud.Pubkey]cloud.Pubkey, error) {
 	if ls.T != split.T || ls.N != split.N {
 		return nil, fmt.Errorf("%s is a %d of %d cluster, the split file says %d of %d", lockPath, ls.T, ls.N, split.T, split.N)
 	}
@@ -50,7 +69,7 @@ func checkLockSplit(split *splitFile, lockPath string, idx uint8) (map[cloud.Pub
 		if !slices.Equal(comm, v.Commitments) {
 			return nil, fmt.Errorf("validator %s: the split file's commitments are not those of %s", v.Pubkey, lockPath)
 		}
-		p, err := threshold.FeldmanEval(comm, uint64(idx))
+		p, err := threshold.FeldmanEval(comm, idx)
 		if err != nil {
 			return nil, fmt.Errorf("validator %s: %w", v.Pubkey, err)
 		}

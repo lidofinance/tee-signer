@@ -433,7 +433,11 @@ func cmdDVExit(args []string, out io.Writer) error {
 	if !ok {
 		return fmt.Errorf("%s has no share index in %s", *name, *splitPath)
 	}
-	shares, err := checkLockSplit(split, *lockPath, idx)
+	ls, err := dvSplit(*lockPath)
+	if err != nil {
+		return err
+	}
+	shares, err := checkLockSplit(split, ls, *lockPath, idx)
 	if err != nil {
 		return err
 	}

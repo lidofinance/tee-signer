@@ -23,9 +23,9 @@ import (
 // that is the same for all (allowed_client_ca, for example). A section
 // holds the keys of one signer: platform, stores, sealing key release,
 // network entry names. NAME becomes the signer's signer_name. signing_mode
-// (threshold, single or dv_share) is shared: a single-mode file has one
-// section, and a dv_share file may have fewer signers than the Charon
-// cluster has operators. The tool draws cluster_id and the salts: the
+// (threshold, single, dv_share or ssv_share) is shared: a single-mode file
+// has one section, and a dv_share or ssv_share file may have fewer signers
+// than the Charon or SSV cluster has operators. The tool draws cluster_id and the salts: the
 // policy salts once for the cluster, so every signer with the same public
 // values has the same policy_root, and one platform salt per signer. So
 // the file names neither signer_name nor cluster_id nor any salt.
@@ -197,9 +197,10 @@ func cmdSetup(args []string, out io.Writer) error {
 	// the operator sees it when the setup is made, not only in the file.
 	for _, s := range setups {
 		k := &s.Platform.SealingKeyRelease
-		// A dv_share cluster holds some shares of a Charon split whose other
-		// shares sit in signers outside this file, so its size bounds no split.
-		if err := setupwire.CheckThresholdOn(s, len(setups), len(setups)); err != nil && s.SigningMode != setupwire.SigningModeDVShare {
+		// A dv_share or ssv_share cluster holds some shares of a Charon or
+		// SSV split whose other shares sit in signers outside this file, so
+		// its size bounds no split.
+		if err := setupwire.CheckThresholdOn(s, len(setups), len(setups)); err != nil && !s.SigningMode.Distributed() {
 			return fmt.Errorf("signer %s: a cluster of %d signer(s) can hold no key: %w", s.SignerName, len(setups), err)
 		}
 		if err := setupwire.CheckSingleKeyProd(&s.Platform, &s.Chain); err != nil {

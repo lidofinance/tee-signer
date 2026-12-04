@@ -70,7 +70,8 @@ func singleKey(p *setupwire.PlatformConfig) string {
 var infinity = backend.Pubkey{0xc0}
 
 // checkSplit checks the share against the split the order names (issue #5
-// R1 and R5): the request's t, n and share index are the order's, the
+// R1 and R5): the request's t, n and share index are the order's (an index
+// above n, an SSV operator ID, only under signing_mode = ssv_share), the
 // split fits the setup's signing_mode (1 of 1 only in a single-mode setup,
 // never in a threshold-mode one: setupwire.CheckThresholdOn, issue #23), 2t > n,
 // its commitments hash to the order's entry, commitment 0 is the
@@ -93,6 +94,10 @@ func (s *Server) checkSplit(req *backend.SealedImportRequest, b *importorder.Bod
 	case req.T != b.T || req.N != b.N || req.ShareIndex != b.ShareIndex:
 		return backend.Refused(backend.StatusBadKey, "split %d of %d, share index %d; the import order names %d of %d, index %d",
 			req.T, req.N, req.ShareIndex, b.T, b.N, b.ShareIndex)
+	case req.ShareIndex > uint64(req.N) && w.SigningMode != setupwire.SigningModeSSVShare:
+		// Only an SSV share's index, its operator ID, may be above n.
+		return backend.Refused(backend.StatusBadKey, "share index %d of a %d-of-%d split: an index above n is an SSV operator ID, for signing_mode = ssv_share only",
+			req.ShareIndex, req.T, req.N)
 	case 2*int(req.T) <= int(req.N):
 		return backend.Refused(backend.StatusBadKey, "threshold %d of %d: two disjoint groups of signers could both sign", req.T, req.N)
 	case thresholdErr != nil:
@@ -106,7 +111,7 @@ func (s *Server) checkSplit(req *backend.SealedImportRequest, b *importorder.Bod
 	case slices.Contains(req.Commitments, infinity):
 		return backend.Refused(backend.StatusBadKey, "a commitment of validator %s is the point at infinity: the split is degenerate", req.Pubkey.String()[:18])
 	}
-	want, err := threshold.FeldmanEval(req.Commitments, uint64(req.ShareIndex))
+	want, err := threshold.FeldmanEval(req.Commitments, req.ShareIndex)
 	if err != nil {
 		return backend.Refused(backend.StatusBadKey, "commitments: %v", err)
 	}

@@ -114,6 +114,12 @@ var (
 	// data takes it after the header, so nobody can drop or change the
 	// carried part without every share failing to open.
 	CtxHandoverCarry = Context{"signer-handover-carry-v1"}
+
+	// The SSV operator key of an ssv_share runner: the AAD of its stored
+	// record, and of its import sealed to the import key (package
+	// wire/admin holds the import's name itself).
+	CtxOperatorKey       = Context{"signer-operator-key-v1"}
+	CtxOperatorKeyImport = Context{"signer-operator-key-import-v1"}
 )
 
 // hashedForm maps each approver context to its hash-then-sign context.
@@ -181,7 +187,7 @@ var Contexts = []Context{
 	CtxHandoverShare, CtxHandoverOrigin, CtxHandoverOriginKey,
 	CtxImportOrder, CtxImportCommitments,
 	CtxConfigUpdateHash, CtxHandoverOrderHash, CtxImportOrderHash,
-	CtxHandoverCarry,
+	CtxHandoverCarry, CtxOperatorKey, CtxOperatorKeyImport,
 }
 
 func (c Context) String() string { return c.name }

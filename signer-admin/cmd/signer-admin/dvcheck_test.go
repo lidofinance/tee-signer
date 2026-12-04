@@ -19,7 +19,7 @@ import (
 
 // testSplit is the split file dv-split makes from c, for share index 2.
 func testSplit(c *charonCluster) *splitFile {
-	sf := &splitFile{T: uint8(c.t), N: uint8(c.n), Shares: map[string]uint8{"d1": 2}}
+	sf := &splitFile{T: uint8(c.t), N: uint8(c.n), Shares: map[string]uint64{"d1": 2}}
 	for v, g := range c.groups {
 		sf.Validators = append(sf.Validators, splitValidator{Pubkey: g, Commitments: c.commitments[v]})
 	}
@@ -33,7 +33,7 @@ func TestCheckLockSplit(t *testing.T) {
 	dir := t.TempDir()
 	c := newCharonCluster(t, 2, 3, 4)
 	lock := c.lock(t, filepath.Join(dir, "lock.json"), nil)
-	shares, err := checkLockSplit(testSplit(c), lock, 2)
+	shares, err := checkLock(testSplit(c), lock, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestCheckLockSplit(t *testing.T) {
 		}(), lock, "commitments are not those"},
 		{"another t", testSplit(c), otherT.lock(t, filepath.Join(dir, "lock-t2.json"), nil), "2 of 4 cluster"},
 	} {
-		if _, err := checkLockSplit(x.sf, x.lock, 2); err == nil || !strings.Contains(err.Error(), x.want) {
+		if _, err := checkLock(x.sf, x.lock, 2); err == nil || !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%s: %v, want %q", x.name, err, x.want)
 		}
 	}
@@ -375,4 +375,13 @@ func TestBeaconValidatorsNot200(t *testing.T) {
 			t.Fatalf("HTTP %d: known %v, err %v", code, known, err)
 		}
 	}
+}
+
+// checkLock is checkLockSplit against the lock at path.
+func checkLock(split *splitFile, path string, idx uint64) (map[cloud.Pubkey]cloud.Pubkey, error) {
+	ls, err := dvSplit(path)
+	if err != nil {
+		return nil, err
+	}
+	return checkLockSplit(split, ls, path, idx)
 }

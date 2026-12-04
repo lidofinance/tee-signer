@@ -37,7 +37,7 @@ func configApprover(id byte) ed25519.PrivateKey {
 func importOrder(t *testing.T, s *setupwire.Setup, hash [32]byte, pk backend.Pubkey, tt, n, idx uint8, commitments []backend.Pubkey) []byte {
 	t.Helper()
 	b := importorder.Body{ClusterID: s.ClusterID, ChainHash: s.Chain.Hash(), Target: hash, NotAfter: uint64(time.Now().Unix()) + 3600,
-		T: tt, N: n, ShareIndex: idx, Validators: []importorder.Entry{{Pubkey: pk, CommitmentsHash: importorder.CommitmentsHash(commitments)}}}
+		T: tt, N: n, ShareIndex: uint64(idx), Validators: []importorder.Entry{{Pubkey: pk, CommitmentsHash: importorder.CommitmentsHash(commitments)}}}
 	enc, err := b.Encode()
 	if err != nil {
 		t.Fatal(err)
