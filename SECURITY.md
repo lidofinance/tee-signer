@@ -4,7 +4,7 @@
 
 The Lido contributors appreciate your efforts to disclose your findings responsibly and will make every effort to acknowledge your contributions.
 
-To report a security issue, use GitHub's [private vulnerability reporting](https://github.com/lidofinance/tee-signer/security/advisories/new) or email [teesigner-security@lido.fi](mailto:teesigner-security@lido.fi). This repository is not covered by a bug bounty program.
+To report a vulnerability, [open a private security advisory](https://github.com/lidofinance/tee-signer/security/advisories/new) or write to [teesigner-security@lido.fi](mailto:teesigner-security@lido.fi). There is no bug bounty program for this repository, but valuable, high-quality reports may still be rewarded.
 
 > [!IMPORTANT]
 > Please DO NOT file a public issue or pull request on GitHub or disclose the vulnerability publicly in any way before it has been addressed by the Lido contributors.
