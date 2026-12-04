@@ -16,21 +16,26 @@ BLST_TAG="v0.3.17"
 BLST_COMMIT="54e6e55674722fc2797ebb4bbb71b26d881eb4b8"
 BLST_DIR="$THIRD_PARTY/blst"
 
-# ethereum/consensus-spec-tests.
-# ssz_static comes from v1.6.0-beta.0, the newest release on the releases
-# page (sha256 = the digest GitHub publishes for the asset).
-# v1.6.0-beta.0 general.tar.gz no longer ships phase0/bls/sign, so the BLS
-# sign vectors come from v1.5.0, the newest release that has them. GitHub
+# Spec test vectors.
+# ssz_static comes from the minimal.tar.gz asset of the ethereum/consensus-specs
+# release v1.7.0-beta.5 (sha256 = the digest GitHub publishes for the asset).
+# ethereum/consensus-spec-tests stopped at v1.6.0-beta.0; later vectors ship
+# as assets of the consensus-specs releases. Check that releases page for a
+# newer pin, not the consensus-spec-tests one.
+CS_RELEASES="https://github.com/ethereum/consensus-specs/releases/download"
+CS_SSZ_VERSION="v1.7.0-beta.5"
+CS_SSZ_ASSET="minimal.tar.gz"
+CS_SSZ_SHA256="d27cebe9faf09dc688abd6fd046434b45a13687e3b2c7bae18fe750ac58f3bc5"
+CS_SSZ_DIR="$VECTORS_DIR/consensus-specs/$CS_SSZ_VERSION/tests/minimal"
+# The consensus-specs general.tar.gz has no phase0/bls/sign, and neither has
+# consensus-spec-tests v1.6.0-beta.0, so the BLS sign vectors come from
+# consensus-spec-tests v1.5.0, the newest release that has them. GitHub
 # publishes no digest for v1.5.0 assets; that sha256 was recorded on first
 # download.
 CST_RELEASES="https://github.com/ethereum/consensus-spec-tests/releases/download"
-CST_SSZ_VERSION="v1.6.0-beta.0"
-CST_SSZ_ASSET="minimal.tar.gz"
-CST_SSZ_SHA256="c28c30c32bddd0a24bb04fa80ceb4f92b859c899dd26927495b5d8b0b1fa5c1c"
 CST_BLS_VERSION="v1.5.0"
 CST_BLS_ASSET="general.tar.gz"
 CST_BLS_SHA256="708f8325edc15e567496bdbcc375128b696760e5147dd8bf619de726e4628985"
-CST_SSZ_DIR="$VECTORS_DIR/consensus-spec-tests/$CST_SSZ_VERSION/tests/minimal"
 CST_BLS_DIR="$VECTORS_DIR/consensus-spec-tests/$CST_BLS_VERSION/tests/general/phase0/bls/sign"
 
 # eth-clients/slashing-protection-interchange-tests (EIP-3076)
@@ -39,8 +44,10 @@ SPIT_TAG="v5.3.0"
 SPIT_COMMIT="bb7900688eecd287d8723154faac6addb5e63336"
 SPIT_DIR="$VECTORS_DIR/slashing-protection-interchange-tests"
 
-# Containers the core implements that also have ssz_static vectors.
-SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData"
+# Containers the core implements that also have ssz_static vectors. Each
+# needs a runner in tests/test_ssz_static.c: the test fails on a container
+# directory it has no runner for.
+SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData ProposerPreferences AggregateAndProof ExecutionPayloadEnvelope"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in

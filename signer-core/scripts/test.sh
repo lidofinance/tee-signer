@@ -18,7 +18,7 @@ export DVT
 if [ "${NO_BUILD:-0}" != 1 ]; then
   make -C "$CORE_DIR" -j"$(nproc)" ARCH="$ARCH" DVT="$DVT" all >/dev/null
 fi
-for d in "$CST_SSZ_DIR" "$CST_BLS_DIR" "$SPIT_DIR/tests/generated"; do
+for d in "$CS_SSZ_DIR" "$CST_BLS_DIR" "$SPIT_DIR/tests/generated"; do
   [ -d "$d" ] || { echo "missing $d; run scripts/fetch.sh" >&2; exit 1; }
 done
 mkdir -p "$LOGS"
@@ -54,7 +54,7 @@ else
   echo "FAIL variant: want $want, the library is $got, the unit log says '$(grep '^variant' "$LOGS/unit.log" || true)'"
   status=1
 fi
-run ssz_static '^SSZ_STATIC' "$BUILD/test_ssz_static" "$CST_SSZ_DIR"
+run ssz_static '^SSZ_STATIC' "$BUILD/test_ssz_static" "$CS_SSZ_DIR"
 run bls_sign '^BLS_SIGN' "$BUILD/test_bls_sign" "$CST_BLS_DIR"
 # The converter must refuse a malformed vector: tests/data/eip3076-bad holds
 # one vector per fault (a signed number, a number with a space, one above

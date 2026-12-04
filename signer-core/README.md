@@ -46,11 +46,11 @@ That runs, in order:
 | Script | What it does |
 | --- | --- |
 | `scripts/deps.sh` | apt packages. On x86_64 also `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross` and `qemu-user` (no binfmt registration). |
-| `scripts/fetch.sh` | Clones blst into `signer-core/third_party/blst` and the EIP-3076 tests into `signer-core/vectors/`, downloads two consensus-spec-tests tarballs, checks their sha256 and extracts only the vectors used. `--no-vectors` fetches blst only. |
+| `scripts/fetch.sh` | Clones blst into `signer-core/third_party/blst` and the EIP-3076 tests into `signer-core/vectors/`, downloads the consensus-specs `minimal.tar.gz` and the consensus-spec-tests `general.tar.gz`, checks their sha256 and extracts only the vectors used. `--no-vectors` fetches blst only. |
 | `scripts/test.sh` | `make`, then the four test suites, the symbol check and 5 s per fuzz target (`scripts/fuzz.sh ci`, `FUZZ=0` skips it). Exits non-zero on any failure. |
 | `scripts/cross-aarch64.sh` | On x86_64: cross-builds blst, the core and the tests for aarch64 (static) and runs all suites under `qemu-aarch64`. On aarch64 it does nothing, since `test.sh` already runs natively there. |
 | `scripts/xcheck-go.sh` | Regenerates `tests/data/registration_go.txt` with attestantio go-builder-client and diffs it with the committed copy. Skipped if Go is missing. |
-| `scripts/negative-controls.sh` | Builds 24 copies of the core, each with one deliberate bug, and checks that a test suite fails for each (for one, that the `config` fuzz target crashes within 60 s from an empty corpus). |
+| `scripts/negative-controls.sh` | Builds 27 copies of the core, each with one deliberate bug, and checks that a test suite fails for each (for one, that the `config` fuzz target crashes within 60 s from an empty corpus). |
 
 `make core-test` in the repo root runs the same script.
 `SKIP_DEPS=1 scripts/run-all.sh` skips apt. Every script is idempotent and
@@ -517,28 +517,30 @@ root: 1 miss, 63 hits.
 | Input | Version | Integrity |
 | --- | --- | --- |
 | supranational/blst | v0.3.17 | commit 54e6e55674722fc2797ebb4bbb71b26d881eb4b8 |
-| consensus-spec-tests `minimal.tar.gz` (ssz_static) | v1.6.0-beta.0 | sha256 c28c30c3... (GitHub asset digest) |
+| consensus-specs release asset `minimal.tar.gz` (ssz_static) | v1.7.0-beta.5 | sha256 d27cebe9... (GitHub asset digest) |
 | consensus-spec-tests `general.tar.gz` (bls/sign) | v1.5.0 | sha256 708f8325... (recorded on first download) |
 | eth-clients/slashing-protection-interchange-tests | v5.3.0 | commit bb7900688eecd287d8723154faac6addb5e63336 |
 | attestantio/go-builder-client (xcheck only) | v0.8.0 | `tools/xcheck-go/go.sum` |
 
-v1.6.0-beta.0 `general.tar.gz` does not ship `phase0/bls/sign`, so the BLS
-vectors come from v1.5.0. Full hashes and
-URLs are in `scripts/common.sh`.
+ethereum/consensus-spec-tests stopped at v1.6.0-beta.0; later vectors ship as
+assets of the ethereum/consensus-specs releases. Neither that last release
+nor the consensus-specs `general.tar.gz` has `phase0/bls/sign`, so the BLS
+vectors come from consensus-spec-tests v1.5.0. Full hashes and URLs are in
+`scripts/common.sh`.
 
 ## Test suites
 
 | Suite | Source | What runs |
 | --- | --- | --- |
-| `test_ssz_static` | consensus-spec-tests ssz_static, minimal preset, all 9 forks in the release | Checkpoint, AttestationData, BeaconBlockHeader, VoluntaryExit, ForkData, SigningData, and Gloas PayloadAttestationData: snappy decode, SSZ decode, re-encode byte-equal, hash_tree_root equal to `roots.yaml`. |
-| `test_unit` Gloas part | `tests/data/gloas_go.txt` from `tools/xcheck-gloas` (go-eth2-client v0.30.3, `scripts/xcheck-gloas.sh` regenerates and compares) | PayloadAttestationData, ProposerPreferences and full ExecutionPayloadEnvelope roots; progressive merkleization by hand; fork gate, equivocation, exact repeats, envelope block binding, preference policy, restart from the block bound with both mark scopes. |
+| `test_ssz_static` | consensus-specs ssz_static, minimal preset, all 9 forks in the release (phase0 to Heze) | Checkpoint, AttestationData, BeaconBlockHeader, VoluntaryExit, ForkData, SigningData, and from Gloas on PayloadAttestationData and ProposerPreferences: snappy decode, SSZ decode, re-encode byte-equal, hash_tree_root equal to `roots.yaml`. AggregateAndProof in every fork (phase0, Electra and Gloas forms): the root and the fields `sc_decode_aggregate_and_proof` reports. ExecutionPayloadEnvelope (Gloas, Heze): the test hashes the variable-size fields, the core computes the payload and envelope roots from the summary. |
+| `test_unit` Gloas part | `tests/data/gloas_go.txt` from `tools/xcheck-gloas` (go-eth2-client v0.30.3, `scripts/xcheck-gloas.sh` regenerates and compares) | PayloadAttestationData, ProposerPreferences and full ExecutionPayloadEnvelope roots, a second check next to the spec vectors; progressive merkleization by hand; fork gate, equivocation, exact repeats, envelope block binding, preference policy, restart from the block bound with both mark scopes. |
 | `test_bls_sign` | consensus-spec-tests general/phase0/bls/sign | Signature bytes equal, verify passes, cached hash path gives the same bytes; zero key refused. |
 | `test_eip3076` | slashing-protection-interchange-tests | All 38 tests, using `should_succeed` (the minimal-strategy field), in four modes against `sc_slashing_*`: no window, window, restart before every op, window plus restart. The same four modes again through `sc_sign_block` and `sc_sign_attestation` with the vectors' signing roots carried in the message, so the exact-repeat shortcut runs: every signed op is sent once more and must sign again with the same signature and no write; in the restart modes it is then sent after a restart and the marks must refuse it, as the roots live in RAM only; the resign tests' imported roots stay refused. |
 | `test_unit` | this repo | Builder domain known answer, ValidatorRegistrationV1 against go-builder-client, policy refusals, policy replacement with `sc_signer_set_policy`, fork schedule updates with `sc_signer_set_schedule` (the epoch limit, `activate_at`, started forks, Gloas state, saturation), slot time changes (`sc_slot_at` piece by piece, the value rules, the clock horizon of `sc_signer_init_ext`, the rule of `sc_signer_set_slot_times`), both rules after the clock steps back below a reading a signing call made, the same results as the rule before it while the clock only moves forward (random sequences), an exhaustive model of signing calls, sets and clock steps up to depth `SC_MODEL_DEPTH` (default 3), marks that refuse a vote and a block signed again under another fork version, commit-ahead write counts, restart behaviour, import, cache hits, validator table errors, fork version selection, exact repeats in one run and refused after a restart or an import (both mark scopes), per-device marks, `sc_signer_cover_epoch`, marks at the top of the u64 range (a window past `UINT64_MAX` saturates and a restart from it refuses everything, per validator, per device and for an import of `UINT64_MAX` values; the signer's clock horizon refuses such epochs first unless `max_epochs_ahead` reaches them), mark write counts for 1, 16 and 1,000 keys, and randomized restart-safety property tests for per-validator and per-device marks. |
 | fuzz targets | `fuzz/`, seeds from the vectors above | One target per decoder entry point with ASan and UBSan: SSZ decoders, stored mark records, AggregateAndProof (all forms) and ContributionAndProof against a second merkleization, BuilderRequestAuth, BLS inputs, config and update readers, and the signer driven through every request kind with a slashing-safety oracle. `scripts/test.sh` runs 5 s per target; `scripts/fuzz.sh long` runs 30 min (fuzz/README.md). |
 
-ValidatorRegistrationV1 is a builder-specs container, so consensus-spec-tests
-has no vectors for it. `tests/data/registration_go.txt` holds 64 registrations
+ValidatorRegistrationV1 is a builder-specs container, so the spec releases
+have no vectors for it. `tests/data/registration_go.txt` holds 64 registrations
 hashed by go-builder-client (fastssz) instead.
 
 No EIP-3076 test is skipped. Two notes on how they apply:

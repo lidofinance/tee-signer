@@ -8,7 +8,7 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 UP="$SIGNER_CORE"
-if [ ! -f "$UP/tests/test_unit.c" ] || [ ! -d "$UP/vectors/consensus-spec-tests" ]; then
+if [ ! -f "$UP/tests/test_unit.c" ] || [ ! -d "$UP/vectors/consensus-specs" ]; then
   log "upstream signer-core tests or vectors not found at $UP; skipped"
   exit 0
 fi
@@ -23,7 +23,7 @@ for t in test_unit test_ssz_static test_bls_sign test_eip3076; do
     -I"$ROOT/markformat" -I"$SRC/src" -I"$SRC/include" -I"$BLST_DIR/bindings" -I"$UP/tests" \
     "$UP/tests/$t.c" "$ROOT/markformat/markformat.c" -o "$OUT/$t" "$LIB/libsigner_core.a" "$LIB/libblst.a"
 done
-ssz="$(ls -d "$UP"/vectors/consensus-spec-tests/v1.6.0-beta.0/tests/minimal)"
+ssz="$(ls -d "$UP"/vectors/consensus-specs/v1.7.0-beta.5/tests/minimal)"
 bls="$(ls -d "$UP"/vectors/consensus-spec-tests/v1.5.0/tests/general/phase0/bls/sign)"
 python3 -I "$UP/tests/eip3076_convert.py" "$UP/vectors/slashing-protection-interchange-tests/tests/generated" >"$OUT/eip3076.txt"
 status=0

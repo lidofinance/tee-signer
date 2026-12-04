@@ -34,11 +34,11 @@ make -C "$CORE_DIR" -j"$JOBS" FUZZ_ENGINE="${FUZZ_ENGINE:-auto}" fuzz >"$FB/logs
 }
 ENGINE="$(cat "$FB/engine")"
 TARGETS="${FUZZ_TARGETS:-$(make -s -C "$CORE_DIR" fuzz-targets | tr '\n' ' ')}"
-for d in "$CST_SSZ_DIR" "$CST_BLS_DIR"; do
+for d in "$CS_SSZ_DIR" "$CST_BLS_DIR"; do
   [ -d "$d" ] || { echo "missing $d; run scripts/fetch.sh" >&2; exit 1; }
 done
 rm -rf "$FB/seeds"
-"$FB/mkseeds" "$FB/seeds" "$CORE_DIR/tests/data" "$CST_SSZ_DIR" "$CST_BLS_DIR" >/dev/null
+"$FB/mkseeds" "$FB/seeds" "$CORE_DIR/tests/data" "$CS_SSZ_DIR" "$CST_BLS_DIR" >/dev/null
 
 # Inputs longer than this are cut; aggregates and builder auth data are long.
 max_len() {
