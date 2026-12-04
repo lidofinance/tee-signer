@@ -307,5 +307,47 @@ refuse "a chain this repo does not build" "$T/fp-lane-chain.txt"
 { cat "$T/fp-release.txt"; echo "chain mainnet"; } >"$T/fp-lane-twice.txt"
 refuse "a lane line given twice" "$T/fp-lane-twice.txt"
 
+# ---- the links of the offline namespace (offline_links, scripts/common.sh) --
+# The text is what "ip -o link" prints in a new network namespace. mac is
+# the output in the build shell on Docker Desktop for macOS, whose kernel
+# has the tunnel modules built in.
+links() { bash -c '. "$1/scripts/common.sh" && offline_links' _ "$R" >"$T/out" 2>&1; }
+lo='1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00'
+mac="$lo"'
+2: tunl0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0
+3: gre0@NONE: <NOARP> mtu 1476 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/gre 0.0.0.0 brd 0.0.0.0
+4: gretap0@NONE: <BROADCAST,MULTICAST> mtu 1462 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff
+5: erspan0@NONE: <BROADCAST,MULTICAST> mtu 1450 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff
+6: ip_vti0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0
+7: ip6_vti0@NONE: <NOARP> mtu 1428 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/tunnel6 :: brd :: permaddr 1e03:6d38:c8a8::
+8: sit0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/sit 0.0.0.0 brd 0.0.0.0
+9: ip6tnl0@NONE: <NOARP> mtu 1452 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/tunnel6 :: brd :: permaddr 76d8:a6c9:91b6::
+10: ip6gre0@NONE: <NOARP> mtu 1448 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/gre6 :: brd :: permaddr eec0:3c31:f55b::'
+links_ok() { # links_ok DESCRIPTION TEXT
+  if printf '%s\n' "$2" | links; then ok "links: $1"; else bad "links: $1 is refused"; show; fi
+}
+links_refused() { # links_refused DESCRIPTION LINK TEXT: refused with a message that names LINK
+  if printf '%s\n' "$3" | links; then
+    bad "links: $1 is accepted"
+  elif grep -q "link $2\$" "$T/out"; then
+    ok "links: $1 is refused"
+  else
+    bad "links: $1 is refused without naming $2"; show
+  fi
+}
+links_ok "lo alone" "$lo"
+links_ok "lo and the kernel's fallback tunnels (Docker Desktop for macOS)" "$mac"
+links_refused "lo and eth0" eth0@if7 "$lo"'
+2: eth0@if7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default\    link/ether 02:42:ac:11:00:02 brd ff:ff:ff:ff:ff:ff link-netnsid 0'
+links_refused "a fallback tunnel that is up" tunl0@NONE "$lo"'
+2: tunl0@NONE: <NOARP,UP,LOWER_UP> mtu 1480 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0'
+links_refused "an unknown name that is down, with @NONE" tun9@NONE "$lo"'
+2: tun9@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0'
+links_refused "a fallback name on another device" gre0@eth0 "$lo"'
+2: gre0@eth0: <NOARP> mtu 1476 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/gre 0.0.0.0 brd 0.0.0.0'
+links_refused "a name that ends in lo" foo-lo "$lo"'
+2: foo-lo: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff'
+if printf '' | links; then bad "links: no output of ip is accepted"; else ok "links: no output of ip is refused"; fi
+
 echo "generic-images-test: $pass passed, $fail failed"
 [ "$fail" = 0 ]

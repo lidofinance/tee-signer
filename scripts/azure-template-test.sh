@@ -17,8 +17,8 @@
 #            without a subnet and a log workspace, stdio on and off. Each
 #            policy that confcom writes passes cce-policy-check.py, so the
 #            check's model of confcom matches the installed confcom.
-#            az confcom runs in a network namespace with only lo (unshare
-#            -rn), so it reads the local image and nothing else. Skipped,
+#            az confcom runs in a network namespace with no link out
+#            (unshare -rn), so it reads the local image and nothing else. Skipped,
 #            with a line saying so, when az confcom, Docker or unshare is
 #            missing
 #
@@ -122,9 +122,8 @@ else
   cp "$BUILD/azure-hoodi/runner.digest" "$out_az/runner.digest"
   echo "image $(cat "$out_az/runner.digest")"
 
-  # Network namespace with only lo: the policy tool reads the local image.
-  # shellcheck disable=SC2016 # the inner script's "$@", expanded by the inner bash
-  offline() { unshare -rn bash -c 'ip -o link | grep -qv "lo:" && { echo "a link besides lo" >&2; exit 1; }; exec "$@"' _ "$@"; }
+  # The policy tool runs under offline_run (scripts/common.sh), a network
+  # namespace with no link out: it reads the local image.
   # A fake az for group-deploy: the identity, then a copy of the template
   # and parameters file it would deploy, and the file's mode.
   cat >"$work/bin/az" <<EOF
@@ -160,7 +159,7 @@ EOF
   "$TOOL" encode "$work/setup.conf" "$work/signer-1.bin" >/dev/null
 
   for stdio in enable disable; do
-    run_rc offline env "${base[@]}" STDIO="$stdio" bash "$DEPLOY" policy
+    run_rc offline_run env "${base[@]}" STDIO="$stdio" bash "$DEPLOY" policy
     h="$(sed -n 's/^one policy for every signer: \([0-9a-f]\{64\}\) .*/\1/p' <<<"$out")"
     if [ "$rc" = 0 ] && [ -n "$h" ]; then ok "policy, stdio $stdio: one policy for the three signers: $h"; else bad "deploy.sh policy, stdio $stdio: rc $rc $out"; continue; fi
     for v in none subnet workspace both; do
@@ -171,7 +170,7 @@ EOF
         both) env=(SUBNET_ID_1="$SUBNET" LOG_WORKSPACE_ID="$WS_ID" LOG_WORKSPACE_KEY_FILE="$work/ws.key") ;;
       esac
       rm -f "$work"/deployed-*
-      run_rc offline env "${base[@]}" STDIO="$stdio" CONFIRM=yes EXPECT_POLICY_SHA256="$h" SETUP_FILE_1="$work/signer-1.bin" \
+      run_rc offline_run env "${base[@]}" STDIO="$stdio" CONFIRM=yes EXPECT_POLICY_SHA256="$h" SETUP_FILE_1="$work/signer-1.bin" \
         ${env[@]+"${env[@]}"} bash "$DEPLOY" group-deploy 1
       if [ "$rc" != 0 ] || [ ! -s "$work/deployed-parameters.json" ]; then bad "group-deploy 1, $v, stdio $stdio: rc $rc $out"; continue; fi
       [ "$(cat "$work/deployed-mode")" = 600 ] || bad "group-deploy 1, $v: parameters file mode $(cat "$work/deployed-mode")"
@@ -189,7 +188,7 @@ EOF
       # setup instead of the wildcard rule (README, "CCE policy and secrets").
       jq '.resources[0].properties.confidentialComputeProperties.ccePolicy = ""' "$work/deployed-template.json" >"$work/re.json"
       jq 'del(.parameters.signerSetup)' "$work/deployed-parameters.json" >"$work/re-parameters.json"
-      if got="$(offline az confcom acipolicygen -a "$work/re.json" -p "$work/re-parameters.json" -y --omit-id "--$stdio-stdio" </dev/null 2>"$work/confcom.log")" &&
+      if got="$(offline_run az confcom acipolicygen -a "$work/re.json" -p "$work/re-parameters.json" -y --omit-id "--$stdio-stdio" </dev/null 2>"$work/confcom.log")" &&
         [ "$got" = "$h" ]; then
         ok "policy, stdio $stdio, $v: the deployed template and parameters give $h"
       else

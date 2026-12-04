@@ -189,6 +189,61 @@ jobs:
             logs/
             signer-core/build/*-dvt/test-logs/
 
+  # One release lane (hoodi test, default variant) built twice, plainly and
+  # in the release build shell (release/release-build-docker.sh), and
+  # compared (release/compare.sh): the shell must give the same bytes, so
+  # it cannot drift from a plain lane. Needs the network (Docker Hub, the
+  # Debian snapshot, the pinned downloads), as a release lane does.
+  release-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The history, for the diff against the base branch.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Sets CI_MODULES, FUZZ_MODULES, CI_CORE, CI_E2E, CI_E2E_GATEWAY, CI_TESTS, CI_AWS_TF and CI_DVT.
+      - name: scope
+        # shell: bash runs with pipefail, so a failing ci-scope.sh fails the step.
+        shell: bash
+        run: bash scripts/ci-scope.sh | tee -a "$GITHUB_ENV"
+      - name: no tests
+        if: env.CI_TESTS != '1'
+        run: echo "Only docs changed, nothing to test."
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: env.CI_TESTS == '1'
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - if: env.CI_TESTS == '1'
+        run: bash scripts/deps.sh
+      # The release lane wants the containerd image store and user
+      # namespaces for the Azure policy step.
+      - name: host
+        if: env.CI_TESTS == '1'
+        run: |
+          echo '{"features": {"containerd-snapshotter": true}}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: env.CI_TESTS == '1'
+        run: bash platform-azure/deploy/deploy.sh confcom-install
+      - name: plain lane
+        if: env.CI_TESTS == '1'
+        run: CHAIN=hoodi IMAGE_VARIANT=test release/release-build.sh "$RUNNER_TEMP/plain"
+      - if: env.CI_TESTS == '1'
+        run: chmod -R u+w build && rm -rf build
+      - name: lane in the build shell
+        if: env.CI_TESTS == '1'
+        run: CHAIN=hoodi IMAGE_VARIANT=test release/release-build-docker.sh "$RUNNER_TEMP/shell"
+      - if: env.CI_TESTS == '1'
+        run: release/compare.sh "$RUNNER_TEMP/plain" "$RUNNER_TEMP/shell"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: logs-release-shell
+          path: logs/
+
   # terraform validate and terraform test (mock provider) of
   # platform-aws/deploy. No AWS account is used.
   aws-terraform:

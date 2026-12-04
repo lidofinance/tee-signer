@@ -8,7 +8,8 @@
 # Sections:
 #   measurements  release/measurements.py and release/image-variant.py
 #   lane          release/build.sh fetch, and the checks at the start of
-#                 release/release-build.sh
+#                 release/release-build.sh, and the docker run of
+#                 release/release-build-docker.sh
 #   compare       release/compare.sh
 #   frontend      the first line of the measured image Dockerfiles, and
 #                 need_frontend_pin (scripts/common.sh) in the image builds
@@ -169,7 +170,16 @@ t_lane() {
 #!/bin/sh
 echo "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
-  "image inspect") echo "$FAKE_ID" ;;
+  # FAKE_NO_SHELL_IMAGE: the host has no build shell image yet, so the
+  # wrapper release-build-docker.sh builds it.
+  "image inspect")
+    case "$FAKE_NO_SHELL_IMAGE:$*" in ?*:*signer-release-build-shell:*) exit 1 ;; esac
+    echo "$FAKE_ID" ;;
+  # The active context is FAKE_CONTEXT (default: default).
+  # FAKE_CONTEXT_FAIL: docker cannot name it.
+  "context show")
+    [ -z "$FAKE_CONTEXT_FAIL" ] || exit 1
+    echo "${FAKE_CONTEXT:-default}" ;;
   "buildx build") ;;
   "buildx version") echo "github.com/docker/buildx v0.30.0" ;;
   # pinned_builder: buildx create makes the builder whose name the file
@@ -246,6 +256,14 @@ if [ "$1" = -m ] && [ -n "$FAKE_UNAME" ]; then echo "$FAKE_UNAME"; exit 0; fi
 for u in /usr/bin/uname /bin/uname; do [ -x "$u" ] && exec "$u" "$@"; done
 exit 1
 EOF
+  # The wrapper release-build-docker.sh asks for the group of the Docker
+  # socket; a test host may have none.
+  cat >"$hstub/stat" <<'EOF'
+#!/bin/sh
+if [ "$*" = "-c %g /var/run/docker.sock" ]; then echo 0; exit 0; fi
+for u in /usr/bin/stat /bin/stat; do [ -x "$u" ] && exec "$u" "$@"; done
+exit 1
+EOF
   cat >"$hstub/unshare" <<'EOF'
 #!/bin/sh
 [ -z "$FAKE_UNSHARE_FAIL" ] || { echo "unshare: write failed /proc/self/uid_map: Operation not permitted" >&2; exit 1; }
@@ -287,7 +305,7 @@ EOF
     rm -rf "$d/repo"
     mkdir -p "$d/repo/scripts" "$d/repo/release"
     cp "$HERE/../scripts/common.sh" "$d/repo/scripts/"
-    cp "$HERE"/*.sh "$HERE"/*.py "$HERE/builder.Dockerfile" "$d/repo/release/"
+    cp "$HERE"/*.sh "$HERE"/*.py "$HERE"/*.Dockerfile "$d/repo/release/"
     cp "$HERE/../.gitignore" "$d/repo/"
     if [ "${1:-}" = full ]; then
       mkdir -p "$d/repo/platform-azure/deploy" "$d/repo/sub"
@@ -434,6 +452,85 @@ EOF
   lane "release-build: takes a hoodi test lane" run CHAIN=hoodi IMAGE_VARIANT=test
   lane "release-build: refuses a host that is not x86_64" stop FAKE_UNAME=aarch64
   says "release-build: says the lane needs an x86_64 host" "build host must be x86_64 \(arm64 images are cross-built\)"
+  # In the build shell (release/release-build-docker.sh) the kernel may be
+  # an arm64 host's under amd64 emulation: the lane goes by the shell's own
+  # programs (bash's HOSTTYPE), which are amd64 here.
+  # The lane's Docker steps name no platform, and the Docker of an arm64
+  # host would run them as arm64: the shell sets DOCKER_DEFAULT_PLATFORM,
+  # and the lane refuses a shell without it.
+  repo
+  lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
+  repo
+  lane "release-build: refuses a build shell without DOCKER_DEFAULT_PLATFORM" stop FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
+  says "release-build: names DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64"
+  repo
+  lane "release-build: refuses a build shell with another DOCKER_DEFAULT_PLATFORM" stop RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/arm64
+  lane "release-build: refuses a plain run with another DOCKER_DEFAULT_PLATFORM" stop DOCKER_DEFAULT_PLATFORM=linux/arm64
+  if grep -qE '^(ENV| ) *DOCKER_DEFAULT_PLATFORM=linux/amd64( |$)' "$HERE/build-shell.Dockerfile"; then
+    ok "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  else
+    bad "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  fi
+  # The wrapper release-build-docker.sh with the docker stub: the stub has
+  # the shell image (image inspect) and logs the docker run of the shell.
+  # shell_run NAME [VAR=VALUE...]: runs the wrapper in the repo with DIST
+  # $d/shell-out/dist; it must get to its docker run.
+  shell_run() {
+    local name="$1" rc=0
+    shift
+    : >"$TMP/docker.log"
+    rm -rf "$d/shell-out"
+    (cd "$d/repo" && env -u BUILDKIT_BUILDER -u DOCKER_DEFAULT_PLATFORM DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" FAKE_RUN_OK= \
+      PATH="$hostbin" "$@" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
+    if [ "$rc" = 97 ] && [ "$(grep -c '^run ' "$TMP/docker.log")" = 1 ]; then ok "$name"; else bad "$name (exit $rc): $(tail -n 2 "$TMP/out")"; fi
+  }
+  # shell_arg NAME yes|no TEXT: the docker run of the shell has TEXT or not.
+  shell_arg() {
+    local has=no
+    ! grep '^run ' "$TMP/docker.log" | grep -qF -- " $3 " || has=yes
+    if [ "$has" = "$2" ]; then ok "$1"; else bad "$1: $(grep '^run ' "$TMP/docker.log")"; fi
+  }
+  repo
+  shell_run "build shell: the wrapper runs the lane in the shell" CHAIN=hoodi IMAGE_VARIANT=test
+  shell_arg "build shell: the shell runs as linux/amd64" yes "--platform linux/amd64"
+  shell_arg "build shell: the shell's Docker steps default to linux/amd64" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  shell_arg "build shell: the lane gets CHAIN" yes "-e CHAIN"
+  # The shell mounts DIST, not the folder that holds it: that folder may
+  # be the caller's home, or /opt or /usr/local, whose mount would hide the
+  # shell's own programs.
+  shell_arg "build shell: the shell mounts DIST" yes "-v $d/shell-out/dist:$d/shell-out/dist"
+  shell_arg "build shell: the shell does not mount the folder that holds DIST" no "-v $d/shell-out:$d/shell-out"
+  # The shell keeps its own PID namespace: the host's would not help the
+  # stale-builder cleanup, which reads the buildx config of the shell's
+  # new HOME and finds no builder of another run there.
+  shell_arg "build shell: the shell does not run in the host's PID namespace" no "--pid=host"
+  shell_run "build shell: the wrapper runs with another DOCKER_DEFAULT_PLATFORM of the caller" DOCKER_DEFAULT_PLATFORM=linux/arm64
+  shell_arg "build shell: linux/amd64 whatever the caller's DOCKER_DEFAULT_PLATFORM" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  # A host without the shell image builds it on the builder of the active
+  # context. Docker Desktop on macOS runs in the context desktop-linux,
+  # where buildx refuses the builder "default" of the context default.
+  # shell_builder NAME BUILDER: the one build of the shell names BUILDER.
+  shell_builder() {
+    if [ "$(grep -c '^buildx build ' "$TMP/docker.log")" = 1 ] && grep -q -- "^buildx build --builder $2 " "$TMP/docker.log"; then
+      ok "$1"
+    else
+      bad "$1: $(grep -E '^(context|buildx) ' "$TMP/docker.log" | tr '\n' ';')"
+    fi
+  }
+  shell_run "build shell: the wrapper builds a missing shell image in the context desktop-linux" FAKE_NO_SHELL_IMAGE=1 FAKE_CONTEXT=desktop-linux
+  shell_builder "build shell: the build uses the builder of the context desktop-linux" desktop-linux
+  shell_run "build shell: the wrapper builds a missing shell image in the context default" FAKE_NO_SHELL_IMAGE=1
+  shell_builder "build shell: the build uses the builder of the context default" default
+  # Without the name of the active context the wrapper stops before a build.
+  local rc=0
+  : >"$TMP/docker.log"
+  (cd "$d/repo" && env -u BUILDKIT_BUILDER DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" FAKE_NO_SHELL_IMAGE=1 FAKE_CONTEXT_FAIL=1 \
+    PATH="$hostbin" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && grep -q "docker context show failed" "$TMP/out" && ! grep -qE '^(buildx build|run) ' "$TMP/docker.log"; then
+    ok "build shell: the wrapper stops when docker cannot name its context"
+  else
+    bad "build shell: the wrapper stops when docker cannot name its context (exit $rc): $(tail -n 2 "$TMP/out")"
+  fi
 
   # The tree check must see every change to a tracked file.
   local bit
@@ -465,6 +562,20 @@ EOF
   rm -rf "$d/empty-dist" && mkdir -p "$d/empty-dist"
   dist="$d/empty-dist"
   lane "release-build: takes an empty existing DIST" end FAKE_RUN_OK=1
+  # The lane writes into DIST only, SHA256SUMS too: the folder that holds
+  # DIST may be one it cannot or must not write to.
+  repo full
+  rm -rf "$d/ro" && mkdir -p "$d/ro/dist" && chmod 0555 "$d/ro"
+  dist="$d/ro/dist"
+  lane "release-build: writes nothing next to DIST" end FAKE_RUN_OK=1
+  chmod 0755 "$d/ro"
+  if [ "$(ls -A "$d/ro")" = dist ]; then ok "release-build: the folder that holds DIST has only DIST"; else bad "release-build: the folder that holds DIST has only DIST: $(ls -A "$d/ro" | tr '\n' ' ')"; fi
+  if [ "$(cd "$d/ro/dist" && find . -mindepth 1 ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort)" = "$(awk '{print $2}' "$d/ro/dist/SHA256SUMS" 2>/dev/null)" ] &&
+    (cd "$d/ro/dist" && sha256sum --quiet --strict -c SHA256SUMS) >/dev/null 2>&1; then
+    ok "release-build: SHA256SUMS lists every other file of DIST, sorted, and nothing else"
+  else
+    bad "release-build: SHA256SUMS lists every other file of DIST, sorted, and nothing else"
+  fi
   repo full
   cwd="$d/repo/sub" dist=out
   lane "release-build: a relative DIST is relative to the caller's folder" end FAKE_RUN_OK=1

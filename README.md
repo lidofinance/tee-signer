@@ -91,6 +91,14 @@ make test-dvt      # both cores, the link checks, the dvt Go tests, the DVT C su
 
 A release builds the dvt images only on request:
 `DVT=1 release/release-build.sh DIST`. Their names carry `-dvt`.
+On macOS (Docker Desktop, Apple silicon) or a host without the lane's
+programs, `release/release-build-docker.sh DIST` runs the same lane in a
+pinned linux/amd64 build shell; see the header of `release/release-build.sh`.
+On a Mac, Docker Desktop needs "Use containerd for pulling and storing
+images" and "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" on,
+and 8 GB or more of memory for its VM. CI compares the shell's output with
+a plain lane's on x86_64 Linux. A hoodi test lane built in the shell on a
+Mac with Apple silicon gave the same fingerprints as on x86_64 Linux.
 
 To move a running cluster to a new image, see [docs/upgrade.md](docs/upgrade.md).
 

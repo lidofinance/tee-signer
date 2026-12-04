@@ -89,6 +89,20 @@
 #     turns them off; turn them on with
 #     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 #     (/etc/sysctl.d/ to keep it after a reboot).
+#
+# On macOS, or any host without these programs: release/release-build-docker.sh
+# DIST runs this lane, with the same settings, in a pinned linux/amd64 build
+# shell (release/build-shell.Dockerfile) that holds the host programs above.
+# The host then needs only Docker. On a Mac with Apple silicon that is
+# Docker Desktop with "Use containerd for pulling and storing images" and
+# "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" on, and 8 GB or
+# more of memory for its VM; the checkout and DIST in a folder it shares
+# (under /Users). The shell sets DOCKER_DEFAULT_PLATFORM=linux/amd64, so
+# the lane's Docker steps that name no platform (the builder image and its
+# runs, the nitro-cli image) are amd64 on an arm64 Docker too. On x86_64
+# Linux the output is the same as a plain lane's (CI's release-shell job
+# compares the two). A hoodi test lane built in the shell on a Mac with
+# Apple silicon gave the same fingerprints as on x86_64 Linux.
 set -euo pipefail
 umask 022
 DIST="${1:?usage: release-build.sh DIST}"
@@ -113,6 +127,16 @@ cd "$ROOT"
 . "$ROOT/scripts/common.sh"
 [ "$HOST_ARCH" = x86_64 ] ||
   die "this host is $HOST_ARCH: the build host must be x86_64 (arm64 images are cross-built)"
+# In the build shell the Docker is the host's, and an arm64 Docker runs a
+# step that names no platform as arm64: the shell sets the default.
+[ "${RELEASE_BUILD_SHELL:-}" != 1 ] || [ "${DOCKER_DEFAULT_PLATFORM:-}" = linux/amd64 ] ||
+  die "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell, it is '${DOCKER_DEFAULT_PLATFORM:-}' (run the lane with release/release-build-docker.sh)"
+# Outside the shell an exported platform other than amd64 would build the
+# builder image and its runs for that platform.
+case "${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" in
+  linux/amd64) ;;
+  *) die "DOCKER_DEFAULT_PLATFORM must be unset or linux/amd64, it is '$DOCKER_DEFAULT_PLATFORM'" ;;
+esac
 
 AZ_CONFCOM_VERSION=2.3.0
 IMAGE_VARIANT="${IMAGE_VARIANT:-prod}"
@@ -296,7 +320,9 @@ cp "$az_out/runner.inputs" "$DIST/runner-azure-$c.inputs.txt"
 cp "$BUILD/gcp$sfx/runner.oci.tar" "$DIST/runner-gcp-$c.oci.tar"
 cp "$BUILD/gcp$sfx/runner.inputs" "$DIST/runner-gcp-$c.inputs.txt"
 docker run --rm "$SIGNER_BUILDER_IMAGE" cat /builder-packages.txt >"$DIST/builder-packages-$c.txt"
-# Into a temporary name first: the redirect of the pipe can create
-# SHA256SUMS before the glob runs, which would list the empty file.
-(cd "$DIST" && sha256sum -- * | LC_ALL=C sort -k2 >../.SHA256SUMS.$$ && mv ../.SHA256SUMS.$$ SHA256SUMS)
+# The sums first, then the file: a redirect of the pipe can create
+# SHA256SUMS before the glob runs, which would list the empty file. The
+# lane writes nothing outside DIST.
+sums="$(cd "$DIST" && sha256sum -- * | LC_ALL=C sort -k2)"
+printf '%s\n' "$sums" >"$DIST/SHA256SUMS"
 log "release lane done in $(( $(date +%s) - start )) s: $DIST"
