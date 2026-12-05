@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -846,11 +847,13 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}
 	if len(batch) > 0 {
-		n, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
+		n, held, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
 		imported += n
 		if err != nil {
 			failed = true
 			fprintf(out, "%s: %v\n", name, err)
+		} else if held > 0 {
+			fprintf(out, "%s: %d shares held by the runner, not loaded yet: send the other listed shares to complete the latch exit\n", name, held)
 		}
 	}
 	fprintf(out, "%s: imported %d shares, skipped %d already held, in %s\n", name, imported, skipped, time.Since(start).Round(time.Millisecond))
@@ -863,23 +866,57 @@ func cmdImport(args []string, out io.Writer) error {
 // importBatches seals the shares of batch to the runner's import key and
 // sends them in IMPORT_SHARES_SEALED requests under order, one after
 // another, until one is refused. Each request is stored all or none. It
-// returns how many shares the runner took; each one if list is set.
+// returns how many shares the runner took, each one if list is set, and
+// how many it holds without loading them.
+//
+// A runner in the load latch holds a batch that holds some of the shares
+// it listed as a part of the latch exit and loads none of it until the
+// parts hold every listed share (tee-signer/server/exitparts.go). Its
+// answer is the same as for a stored batch; HEALTH load_failed tells them
+// apart ("exit: N of M listed held"), so the tool reads HEALTH after each
+// batch.
 func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte, batch []cloud.SealedImportRequest, secrets [][32]byte,
-	timeout time.Duration, out io.Writer, name string, list bool) (int, error) {
+	timeout time.Duration, out io.Writer, name string, list bool) (int, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	batches, err := ac.SealBatches(ctx, order, batch, secrets, cl.Verify)
 	cancel()
 	if err != nil {
-		return 0, fmt.Errorf("seal the shares: %w", err)
+		return 0, 0, fmt.Errorf("seal the shares: %w", err)
 	}
-	done := 0
+	done, held, sent := 0, 0, 0
 	for i, b := range batches {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		keys, err := ac.ImportBatch(ctx, order, b)
 		cancel()
 		if err != nil {
-			return done, fmt.Errorf("batch %d of %d (%d shares, from %s) refused, it and the %d shares after it are not imported: %w",
-				i+1, len(batches), len(b), b[0].Pubkey, len(batch)-done-len(b), err)
+			err = fmt.Errorf("batch %d of %d (%d shares, from %s) refused, it and the %d shares after it are not imported: %w",
+				i+1, len(batches), len(b), b[0].Pubkey, len(batch)-sent-len(b), err)
+			if held > 0 {
+				switch n, m, inExit, herr := exitProgress(ac, timeout); {
+				case herr != nil:
+					err = fmt.Errorf("%w; HEALTH unreadable (%v): the %d shares of earlier batches the runner held may be dropped", err, herr, held)
+				case inExit:
+					err = fmt.Errorf("%w; the runner still holds %d of %d listed shares, not loaded yet", err, n, m)
+				default:
+					err = fmt.Errorf("%w; the runner dropped the %d shares of earlier batches it held, send them again", err, held)
+				}
+			}
+			return done, 0, err
+		}
+		sent += len(b)
+		n, m, inExit, herr := exitProgress(ac, timeout)
+		switch {
+		case herr != nil:
+			fprintf(out, "%s batch %d of %d taken, but HEALTH is unreadable (%v): check load_failed, the runner may hold the batch without loading it\n", name, i+1, len(batches), herr)
+		case inExit:
+			held += len(b)
+			fprintf(out, "%s batch %d of %d: held by the runner, %d of %d listed shares held, not loaded yet\n", name, i+1, len(batches), n, m)
+			continue
+		case held > 0:
+			fprintf(out, "%s batch %d of %d completed the latch exit: the runner loaded %d keys\n", name, i+1, len(batches), len(keys))
+			done += held + len(b)
+			held = 0
+			continue
 		}
 		for _, k := range keys {
 			if list {
@@ -888,7 +925,28 @@ func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte
 		}
 		done += len(keys)
 	}
-	return done, nil
+	return done, held, nil
+}
+
+// exitRe is how HEALTH load_failed shows a latch exit in parts.
+var exitRe = regexp.MustCompile(`exit: (\d+) of (\d+) listed held`)
+
+// exitProgress reads HEALTH: inExit says the runner holds parts of a
+// latch exit, n of the m listed shares.
+func exitProgress(ac *remoteadmin.Client, timeout time.Duration) (n, m int, inExit bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	h, err := ac.Health(ctx)
+	cancel()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	g := exitRe.FindStringSubmatch(h.LoadFailed)
+	if g == nil {
+		return 0, 0, false, nil
+	}
+	n, _ = strconv.Atoi(g[1])
+	m, _ = strconv.Atoi(g[2])
+	return n, m, true, nil
 }
 
 // ---- sign and assemble of import orders ----

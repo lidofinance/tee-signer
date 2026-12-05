@@ -174,6 +174,10 @@ type Server struct {
 	// holds the write or may (platform.ErrMaybeStored). Share writes stop
 	// until a restart.
 	shareWritesStopped bool
+	// exit is the latch exit in parts held so far (exitparts.go); exitMu
+	// guards it and orders the parts.
+	exitMu sync.Mutex
+	exit   *latchExit
 	// carried: the start found the stored set at the log's current root
 	// while the log also vouched for a pending one, on a store with a
 	// state copy. The previous process may have a commit of that pending
@@ -399,9 +403,10 @@ func sharePubkey(k string) (backend.Pubkey, error) {
 // the start did not load, the runner refuses imports (loadRefusal) until
 // a restart: an import would record a set without the stored records,
 // and the log would never vouch for them again. One import is taken: a
-// batch that holds every share the start listed (batchLoadRefusal). It
-// replaces the stored records, so none is left out of the new set. The
-// decision is the start's listing, not a later one.
+// batch that holds every share the start listed (batchLoadRefusal), which
+// may come in parts (exitparts.go). It replaces the stored records, so
+// none is left out of the new set. The decision is the start's listing,
+// not a later one.
 func (s *Server) LoadListedShares(keys []string) (int, error) {
 	if err := s.checkLogID(); err != nil {
 		return 0, s.failLoad(err)
@@ -1758,9 +1763,9 @@ func (s *Server) health() (*backend.Health, error) {
 		h.Ready, h.RequestPanic = false, *why
 	}
 	if why := s.loadFailed.Load(); why != nil {
-		h.Ready, h.LoadFailed = false, *why
+		h.Ready, h.LoadFailed = false, *why+s.exitProgress()
 	} else if why := s.noShares.Load(); why != nil {
-		h.Ready, h.LoadFailed = false, *why
+		h.Ready, h.LoadFailed = false, *why+s.exitProgress()
 	}
 	if why := s.copyFailed.Load(); why != nil {
 		h.Ready, h.StateCopyFailed = false, *why

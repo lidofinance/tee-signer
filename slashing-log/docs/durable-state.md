@@ -246,7 +246,8 @@ shares it holds, never in a mark:
   set"). An older commit is not that set, so a restart from it loads no
   key, reports `load_failed` in HEALTH and refuses imports, but one: the
   operator imports every share the start listed again in one
-  IMPORT_SHARES_SEALED batch, which replaces the restored records. The
+  IMPORT_SHARES_SEALED batch, which may come in parts, and replaces the
+  restored records. The
   copy puts those records back at every start, so removing them is no
   way out here. That costs liveness, never safety.
 - The sealing key in an older commit is the one the shares of that commit

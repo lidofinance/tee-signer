@@ -40,6 +40,10 @@ import (
 	"github.com/lidofinance/tee-signer/tee-signer/state"
 )
 
+// exitStoreHook, if set, runs when a latch exit completes, before the
+// union is stored. Tests only.
+var exitStoreHook func()
+
 // shareWriters is how many share records a batch writes at once.
 const shareWriters = 16
 
@@ -138,6 +142,24 @@ func (s *Server) importBatch(p []byte) ([]byte, error) {
 			return nil, backend.Refused(backend.StatusOf(err), "share %d, validator %s: %s", i, pks[i].String()[:18], detail)
 		}
 	}
+	// A latch exit in parts (exitparts.go): the part is held, or the
+	// parts held so far complete it and the union is stored here.
+	x, err := s.exitPart(reqs, pks, groups, secrets)
+	if err != nil {
+		return nil, err
+	}
+	if x != nil {
+		if x.held {
+			return x.answer, nil
+		}
+		defer clear(x.secrets)
+		defer x.release()
+		defer func() { x.finish(stored) }()
+		reqs, pks, groups, secrets = x.reqs, x.pks, x.groups, x.secrets
+		if exitStoreHook != nil {
+			exitStoreHook()
+		}
+	}
 	floor, floorOn, err := s.Hooks.ImportFloor()
 	if err != nil {
 		return nil, backend.Refused(backend.StatusPlatform, "%v", err)
@@ -146,6 +168,9 @@ func (s *Server) importBatch(p []byte) ([]byte, error) {
 		return nil, err
 	}
 	stored = true
+	if x != nil {
+		x.finish(true)
+	}
 	out := make([]backend.ValidatorKey, 0, len(reqs))
 	var failed []error
 	for i := range reqs {

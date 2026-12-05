@@ -823,8 +823,8 @@ func TestNilSetDeletedRecordsLoadAtReset(t *testing.T) {
 // commit (A, and B before its re-import), not the set the log vouches
 // for, and the operator cannot remove them. A batch that imports every
 // share the start listed is taken and replaces the stored set; a batch
-// that leaves one listed share out is refused. The keys load and sign
-// after a restart.
+// that leaves one listed share out is held as a part of the exit, writes
+// nothing and loads no key. The keys load and sign after a restart.
 func TestBatchOfEveryListedKeyReplacesTheSet(t *testing.T) {
 	e := newVariantEnv(t, "dev", nil)
 	e.looseLoad = true
@@ -843,10 +843,11 @@ func TestBatchOfEveryListedKeyReplacesTheSet(t *testing.T) {
 	e.restart()
 	wantNoLoad(e, pka, pkb)
 	n := len(e.records())
-	_, err := e.importBatch([][32]byte{ska}, []backend.Pubkey{pka})
-	wantNotReady(t, err)
-	if len(e.records()) != n {
-		t.Fatal("a refused batch wrote a log record")
+	if _, err := e.importBatch([][32]byte{ska}, []backend.Pubkey{pka}); err != nil {
+		t.Fatalf("a part of the exit: %v", err)
+	}
+	if h, _ := e.srv.health(); len(e.records()) != n || len(e.signer.Keys()) != 0 || h.Ready || !strings.Contains(h.LoadFailed, "exit: 1 of 2 listed held") {
+		t.Fatalf("a held part wrote, loaded or did not show: health %+v", h)
 	}
 	if _, err := e.importBatch([][32]byte{ska, skb}, []backend.Pubkey{pka, pkb}); err != nil {
 		t.Fatalf("a batch of every listed share: %v", err)
@@ -869,7 +870,7 @@ func TestBatchOfEveryListedKeyReplacesTheSet(t *testing.T) {
 }
 
 // The same with every record listed but unreadable: the batch of every
-// listed share is taken, one that leaves a share out is refused.
+// listed share is taken, one that leaves a share out is held.
 func TestBatchOfEveryListedKeyWhileRecordsHidden(t *testing.T) {
 	e := newVariantEnv(t, "dev", nil)
 	e.looseLoad = true
@@ -883,8 +884,9 @@ func TestBatchOfEveryListedKeyWhileRecordsHidden(t *testing.T) {
 	if h, err := e.srv.health(); err != nil || h.Ready || !strings.Contains(h.LoadFailed, "no readable share record") {
 		t.Fatalf("health with every record hidden: %+v %v", h, err)
 	}
-	_, err := e.importBatch([][32]byte{skb}, []backend.Pubkey{pkb})
-	wantNotReady(t, err)
+	if _, err := e.importBatch([][32]byte{skb}, []backend.Pubkey{pkb}); err != nil || len(e.signer.Keys()) != 0 {
+		t.Fatalf("a part of the exit: %v, %d keys loaded", err, len(e.signer.Keys()))
+	}
 	if _, err := e.importBatch([][32]byte{ska, skb}, []backend.Pubkey{pka, pkb}); err != nil {
 		t.Fatalf("a batch of every listed share: %v", err)
 	}

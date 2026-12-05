@@ -19,6 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -64,6 +65,27 @@ type Runner struct {
 	image *cloud.ImageCheck
 	// conns are the open connections (DropConns).
 	conns map[net.Conn]struct{}
+	// exitNeed, if set (SetLatched), are the listed shares of a runner in
+	// the load latch: it holds the parts of a batch of them in exitHeld
+	// and loads them all once they hold every one (a latch exit in
+	// parts). exitFailAt, if set, refuses that batch request and drops
+	// the held parts.
+	exitNeed   map[cloud.Pubkey]bool
+	exitHeld   map[cloud.Pubkey]cloud.ValidatorKey
+	exitFailAt int
+	batches    int
+}
+
+// SetLatched makes the runner one in the load latch with the listed
+// shares of need; with failAt > 0, its failAt-th batch request is refused
+// and drops the held parts, as a conflicting part does.
+func (r *Runner) SetLatched(need []cloud.Pubkey, failAt int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.exitNeed, r.exitHeld, r.exitFailAt = map[cloud.Pubkey]bool{}, map[cloud.Pubkey]cloud.ValidatorKey{}, failAt
+	for _, pk := range need {
+		r.exitNeed[pk] = true
+	}
 }
 
 // DropConns closes every open connection, as a runner does with one that
@@ -277,6 +299,19 @@ func (r *Runner) serve(c net.Conn) {
 				h.ClockSource, h.ClockTrusted = "fake", true
 			}
 			h.Image = r.image
+			if r.exitNeed != nil {
+				h.Ready = false
+				h.LoadFailed = "no key loaded: the stored share records are not the set the mark log vouches for"
+				if len(r.exitHeld) > 0 {
+					n := 0
+					for pk := range r.exitNeed {
+						if _, ok := r.exitHeld[pk]; ok {
+							n++
+						}
+					}
+					h.LoadFailed += fmt.Sprintf(" (exit: %d of %d listed held)", n, len(r.exitNeed))
+				}
+			}
 			r.mu.Unlock()
 			body, _ := wire.EncodeHealth(h)
 			answer = wire.EncodeOK(body)
@@ -363,9 +398,45 @@ func (r *Runner) importBatch(p []byte) []byte {
 		keys = append(keys, cloud.ValidatorKey{Pubkey: reqs[i].Pubkey, SharePubkey: reqs[i].SharePubkey, Index: reqs[i].Index})
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.exitNeed != nil && len(keys) > 0 {
+		return r.exitPart(keys)
+	}
 	r.keys = append(r.keys, keys...)
-	r.mu.Unlock()
 	return wire.EncodeOK(wire.EncodeKeys(keys))
+}
+
+// exitPart holds a batch of a latched runner as a part of the exit, or
+// loads every held key once the parts hold every listed share. The
+// caller holds mu.
+func (r *Runner) exitPart(keys []cloud.ValidatorKey) []byte {
+	r.batches++
+	if r.batches == r.exitFailAt {
+		clear(r.exitHeld)
+		return wire.EncodeError(cloud.Refused(cloud.StatusBadRequest, "conflicting part: every held part of the latch exit is dropped"))
+	}
+	some := false
+	for _, k := range keys {
+		some = some || r.exitNeed[k.Pubkey]
+	}
+	if !some {
+		return wire.EncodeError(cloud.Refused(cloud.StatusNotReady, "no key loaded: a batch with no listed share"))
+	}
+	for _, k := range keys {
+		r.exitHeld[k.Pubkey] = k
+	}
+	for pk := range r.exitNeed {
+		if _, ok := r.exitHeld[pk]; !ok {
+			return wire.EncodeOK(wire.EncodeKeys(keys))
+		}
+	}
+	var all []cloud.ValidatorKey
+	for _, k := range r.exitHeld {
+		all = append(all, k)
+	}
+	r.keys = append(r.keys, all...)
+	r.exitNeed, r.exitHeld = nil, nil
+	return wire.EncodeOK(wire.EncodeKeys(all))
 }
 
 // importSealed opens the share and keeps its key. It does not check the
