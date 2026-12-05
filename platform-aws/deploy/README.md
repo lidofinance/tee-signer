@@ -159,9 +159,12 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   `purpose=record-creds`, and every `PutKeyPolicy` reviewed. CloudTrail
   must have logged KMS management events in the key's region for the
   whole mutable phase, or the history proves nothing. With a locked
-  creation, the history to check is one `CreateKey` whose policy, in
+  creation, the history to check is one `CreateKey` whose policy says
+  the same as the key's policy from `get-key-policy`. That policy, in
   canonical form (attestation-statement.md, section 5), hashes to the
-  `key_release_sha256` the verifiers pin.
+  `key_release_sha256` the verifiers pin. The `CreateKey` text can hash
+  differently, since KMS stores a list of one item as a plain value, so
+  compare the two policies, not their hashes.
 - KMS grants are eventually consistent: a grant can take some minutes to
   show in `ListGrants`, and AWS gives no upper bound. The runner reads the
   grants once at start and cannot tell a grant that is not listed yet
@@ -262,9 +265,12 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
      the `CreateKey` event whose `responseElements.keyMetadata.arn` is the
      key has `requestParameters.bypassPolicyLockoutSafetyCheck` set to
      `true` and a `requestParameters.policy` that is the locked policy:
-     it passes the lock check and, in canonical form
+     it passes the lock check and says the same as the key's policy from
+     `aws kms get-key-policy`, once a list of one item and its plain value
+     count as the same. The `get-key-policy` text, in canonical form
      (attestation-verify/docs/attestation-statement.md, section 5), hashes
-     to the `key_release_sha256` the verifiers pin.
+     to the `key_release_sha256` the verifiers pin; the `CreateKey` text
+     itself can hash differently.
   2. No `PutKeyPolicy` event for the key without an `errorCode` follows
      it.
   3. `aws kms describe-key --key-id ARN` gives a `CreationDate` at the
