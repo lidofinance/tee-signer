@@ -942,6 +942,23 @@ func (n *NTS) CoarseNow() (time.Time, error) {
 	return n.Coarse.Now()
 }
 
+// CoarseWindow is the interval real time lies in by the coarse clock
+// (Anchored.Window), also while Now fails. The runner checks client
+// certificate dates against both ends while it has no NTS time, for the
+// messages a corrective config update needs (tee-signer/server,
+// stillValid). It fails when Coarse cannot bound its error, or its last
+// reading does not qualify (every source answered and agreed, and one of
+// them is independent of the cloud).
+func (n *NTS) CoarseWindow() (earliest, latest time.Time, err error) {
+	w, ok := n.Coarse.(interface {
+		Window() (time.Time, time.Time, error)
+	})
+	if !ok {
+		return time.Time{}, time.Time{}, errors.New("clock: nts: the coarse clock gives no error bound")
+	}
+	return w.Window()
+}
+
 // logf logs with protocol=ntp-unauthenticated on every line of a plain NTP
 // clock, so no log line passes for NTS.
 func (n *NTS) logf(level slog.Level, msg string, args ...any) {

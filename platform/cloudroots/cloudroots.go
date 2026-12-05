@@ -32,6 +32,7 @@
 package cloudroots
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"embed"
@@ -107,4 +108,19 @@ func load(r root) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("cloudroots: roots/%s has sha256 %x, pinned %s", r.file, sum, r.sha256)
 	}
 	return x509.ParseCertificate(block.Bytes)
+}
+
+// Contains reports whether c has the key of one of p's roots: a root the
+// provider holds the key of, whatever certificate carries it.
+func Contains(p Provider, c *x509.Certificate) bool {
+	for _, r := range roots[p] {
+		rc, err := load(r)
+		if err != nil {
+			panic(err)
+		}
+		if bytes.Equal(rc.RawSubjectPublicKeyInfo, c.RawSubjectPublicKeyInfo) {
+			return true
+		}
+	}
+	return false
 }

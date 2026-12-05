@@ -215,20 +215,55 @@ func (q *Quorum) Name() string {
 	return fmt.Sprintf("quorum(%d of %s)", q.Min, strings.Join(names, ","))
 }
 
+// IndependentSource is a Source that also says, with each answer, whether
+// it came from a party the cloud the runner runs on does not control
+// (HTTPSDate with Independent set).
+type IndependentSource interface {
+	Source
+	FetchIndependent(ctx context.Context) (time.Time, bool, error)
+}
+
+// Round is one quorum round. Reading is the quorum's answer (Fetch). Lo
+// and Hi are the earliest and the latest answer, All says every source
+// answered, and Independent that one of the answers came from an
+// IndependentSource that said so.
+type Round struct {
+	Reading     time.Time
+	Lo, Hi      time.Time
+	All         bool
+	Independent bool
+}
+
 func (q *Quorum) Fetch(ctx context.Context) (time.Time, error) {
+	r, err := q.FetchRound(ctx)
+	return r.Reading, err
+}
+
+// FetchRound is Fetch with the round it read.
+func (q *Quorum) FetchRound(ctx context.Context) (Round, error) {
 	ch := make(chan quorumAnswer, len(q.Sources))
 	for i, s := range q.Sources {
 		go func(i int, s Source) {
-			t, err := s.Fetch(ctx)
+			var (
+				t     time.Time
+				indep bool
+				err   error
+			)
+			if is, ok := s.(IndependentSource); ok {
+				t, indep, err = is.FetchIndependent(ctx)
+			} else {
+				t, err = s.Fetch(ctx)
+			}
 			if err != nil {
 				err = fmt.Errorf("%s: %w", s.Name(), err)
 			}
-			ch <- quorumAnswer{i, t, time.Now(), err}
+			ch <- quorumAnswer{i, t, time.Now(), err, indep}
 		}(i, s)
 	}
 	all := make([]quorumAnswer, 0, len(q.Sources))
 	var times []time.Time
 	var errs []error
+	var round Round
 	for range q.Sources {
 		r := <-ch
 		all = append(all, r)
@@ -237,6 +272,7 @@ func (q *Quorum) Fetch(ctx context.Context) (time.Time, error) {
 			continue
 		}
 		times = append(times, r.t)
+		round.Independent = round.Independent || r.indep
 	}
 	var median time.Time
 	ok := len(times) >= q.Min && len(times) > 0
@@ -248,19 +284,21 @@ func (q *Quorum) Fetch(ctx context.Context) (time.Time, error) {
 	}
 	q.record(all, median, ok)
 	if !ok {
-		return time.Time{}, fmt.Errorf("clock: %d of %d sources answered, need %d: %w",
+		return Round{}, fmt.Errorf("clock: %d of %d sources answered, need %d: %w",
 			len(times), len(q.Sources), q.Min, errors.Join(errs...))
 	}
-	return median, nil
+	round.Reading, round.Lo, round.Hi, round.All = median, times[0], times[len(times)-1], len(times) == len(q.Sources)
+	return round, nil
 }
 
 // quorumAnswer is one source's answer in a round: its index, the reading,
 // the local time it arrived, or the error.
 type quorumAnswer struct {
-	i   int
-	t   time.Time
-	at  time.Time
-	err error
+	i     int
+	t     time.Time
+	at    time.Time
+	err   error
+	indep bool
 }
 
 // record updates the per-source stats with one round. median is the
@@ -339,9 +377,11 @@ type Anchored struct {
 	Local func() time.Time
 
 	mu      sync.Mutex
-	reading time.Time // the last trusted reading
-	fetched time.Time // local time when it arrived
-	highest time.Time // the highest value Now has returned
+	reading time.Time     // the last trusted reading
+	fetched time.Time     // local time when it arrived
+	rtt     time.Duration // local time from the request of that reading to its answer
+	round   Round         // the round of that reading; zero for a Src that gives none
+	highest time.Time     // the highest value Now has returned
 	lastErr error
 }
 
@@ -382,7 +422,20 @@ func (a *Anchored) MaxAdvanceOrDefault() time.Duration {
 
 // Refresh takes one reading.
 func (a *Anchored) Refresh(ctx context.Context) error {
-	t, err := a.Src.Fetch(ctx)
+	sent := a.localNow()
+	var (
+		t     time.Time
+		round Round
+		err   error
+	)
+	if q, ok := a.Src.(interface {
+		FetchRound(context.Context) (Round, error)
+	}); ok {
+		round, err = q.FetchRound(ctx)
+		t = round.Reading
+	} else {
+		t, err = a.Src.Fetch(ctx)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
@@ -391,6 +444,8 @@ func (a *Anchored) Refresh(ctx context.Context) error {
 	}
 	a.reading = t
 	a.fetched = a.localNow()
+	a.rtt = max(a.fetched.Sub(sent), 0)
+	a.round = round
 	a.lastErr = nil
 	return nil
 }
@@ -414,6 +469,58 @@ func (a *Anchored) Run(ctx context.Context) {
 func (a *Anchored) Now() (time.Time, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.nowLocked()
+}
+
+// DateResolution is how far an HTTP Date may lie before the moment the
+// server made it: the header names whole seconds.
+const DateResolution = time.Second
+
+// Window returns the interval real time lies in by the last reading, for
+// a caller that must hold for every real time in it. It gives one only
+// when that reading is a Round in which every source answered, the
+// answers agree within the fetch's round trip plus DateResolution, and at
+// least one answer came from a source independent of the runner's cloud
+// (IndependentSource). Then that answer is honest, so at its arrival real
+// time lay between the earliest answer and the latest one plus the round
+// trip and DateResolution (an HTTP Date names the second the server was
+// in). From then on real time moves on with the local clock: the latest
+// end adds the whole age of the reading, not the age Now caps at
+// MaxAdvance. The earliest end is the earliest answer: a host that runs
+// the local timer fast moves neither end down. A host that slows the
+// local timer keeps the latest end behind real time, without a limit, as
+// for every clock aged on that counter (docs/nts.md, "Plain NTP"). Window
+// fails where Now fails, for a source the host can set (TrustedSrc
+// false), and for any other reading: with sources the cloud controls
+// alone it could put the coarse time where it likes.
+func (a *Anchored) Window() (earliest, latest time.Time, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.TrustedSrc {
+		return time.Time{}, time.Time{}, fmt.Errorf("clock: %s is not a trusted source", a.Src.Name())
+	}
+	if _, err := a.nowLocked(); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	r := a.round
+	switch {
+	case !r.All:
+		return time.Time{}, time.Time{}, errors.New("clock: not every coarse source answered the last reading")
+	case !r.Independent:
+		return time.Time{}, time.Time{}, errors.New("clock: no coarse source independent of the cloud answered the last reading")
+	case r.Hi.Sub(r.Lo) > a.rtt+DateResolution:
+		return time.Time{}, time.Time{}, fmt.Errorf("clock: the coarse sources disagree by %v, more than the round trip %v plus %v", r.Hi.Sub(r.Lo), a.rtt, DateResolution)
+	}
+	age := max(a.localNow().Sub(a.fetched), 0)
+	latest = r.Hi.Add(age + a.rtt + DateResolution)
+	if latest.Before(a.highest) {
+		latest = a.highest
+	}
+	return r.Lo, latest, nil
+}
+
+// nowLocked is Now with mu held.
+func (a *Anchored) nowLocked() (time.Time, error) {
 	if a.reading.IsZero() {
 		return time.Time{}, fmt.Errorf("clock: no reading yet: %v", a.lastErr)
 	}

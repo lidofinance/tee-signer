@@ -162,20 +162,25 @@ type env struct {
 	coarse *coarseFake
 }
 
-// coarseFake is fakeClock with a coarse reading that holds while Now
-// fails: the NTS clock without a quorum, its HTTPS-date quorum still up.
+// coarseFake is fakeClock with a coarse window that holds while Now
+// fails: the NTS clock without a quorum, its HTTPS-date quorum still up
+// and qualified (CoarseWindow). The window is the fake time moved by
+// shift, from ahead before it to behind after it.
 type coarseFake struct {
 	*fakeClock
-	off bool // no coarse reading either
+	off           bool // no coarse window either
+	shift         time.Duration
+	ahead, behind time.Duration
 }
 
-func (c *coarseFake) CoarseNow() (time.Time, error) {
+func (c *coarseFake) CoarseWindow() (time.Time, time.Time, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.off {
-		return time.Time{}, errClockDown
+		return time.Time{}, time.Time{}, errClockDown
 	}
-	return c.t, nil
+	t := c.t.Add(c.shift)
+	return t.Add(-c.ahead), t.Add(c.behind), nil
 }
 
 // newEnv starts a runner with the dev sample setup: approvers 1 to 3 with

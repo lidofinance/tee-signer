@@ -734,8 +734,13 @@ plus the wait its signatures allow; one whose `activate_at` lies before
 its arrival can still count up to that much early. StartConfig then
 switches to the values really in force. The log line `nts: clock started on the time
 values of ...` names the values the clock started on. If no quorum forms
-on those either, the start fails as before: without trusted time the
-runner could not check a config update anyway.
+on those either within the wait, and the coarse clock gives a window
+(every source answered and agreed, one of them independent of the
+image's cloud: `Anchored.Window`), the runner starts without its shares
+(`tee-signer/startclock.go`): it takes time updates on the coarse window,
+so the approvers can send the update that undoes the values, signs and
+imports nothing, and exits once the clock has time again, so that its
+restart loads the shares. Without a coarse window the start fails.
 
 The window before the switch. Time read before StartConfig switches comes
 from the starting values. The coarse check bounds it (at most about 31 s
@@ -791,9 +796,14 @@ answer each one with any time it likes, for every operator at once, and the
 path to the servers can do the same (on Nitro the parent's UDP relay, on
 Azure and GCP the network between the cloud and the servers). The quorum,
 the error bound, the sample cap and the drift check then measure the
-forged answers, not real time. The one check the host cannot forge is the
-coarse check: the HTTPS-date quorum, over TLS to pinned roots. So against a
-hostile host the time is only as good as the coarse check. The check allows
+forged answers, not real time. What remains is the coarse check: the
+HTTPS-date quorum, over TLS to pinned roots. A host that only relays the
+traffic cannot forge it, but the quorum is a majority of the image's
+coarse hosts, and on every image two of three are hosts its cloud runs
+under roots it holds (on GCP Cloudflare's roots include Google's too), so
+the cloud that runs the host can forge the quorum. So against a hostile
+host the time is only as good as the coarse check, and against a hostile
+cloud it has no bound. The check allows
 -30 s to +31 s against the coarse clock (`NTSMaxCoarseDiff` and the
 one-second resolution), and the coarse clock is itself off real time:
 

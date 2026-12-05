@@ -1119,17 +1119,26 @@ order (the status of each refusal in brackets):
    limits.
 2. `cluster_id` and the chain hash are the setup's.
 3. The clock is trusted and answers: the NTS clock with a quorum, or
-   while it has none its coarse clock, the HTTPS-date quorum over pinned
-   TLS, within about -30 s to +31 s of the true time (`SC_ERR_CLOCK` when
-   neither reads). The dev platform takes its untrusted clock. The clock
+   while it has none the window of its coarse clock, the HTTPS-date
+   quorum over pinned TLS (`SC_ERR_CLOCK` when neither reads). The coarse
+   clock gives a window only when every one of its sources answered, the
+   answers agree within the round trip plus one second, and one of them
+   comes from a host the image's cloud does not run, under a certificate
+   chain to a root outside that cloud's pinned set; the window then runs
+   from the earliest answer to the latest one plus the round trip, one
+   second and the age of the reading. Most coarse hosts of an image are
+   its cloud's, so without that rule the cloud could set the coarse time.
+   On the coarse window only an update that changes nothing but
+   `time_policy` or `time_servers` is taken (`SC_ERR_CLOCK` for any
+   other): its `activate_at` is checked against the earliest end and its
+   wait runs from the latest end, and only such updates come into force,
+   once the earliest end passes their effective time; every other pending
+   update waits for the NTS quorum. Without it, a time update the NTS
+   clock cannot meet (a bound below what its servers give, NTS where
+   NTS-KE is blocked) would stop every later update, the one that undoes
+   it included. The dev platform takes its untrusted clock. The clock
    comes before the version checks because it decides which pending
-   update is in force already. The coarse clock's error is small against
-   change delays of days, and an update may come into force up to that
-   much early. Without it, a time update the NTS clock cannot meet (a
-   bound below what its servers give, NTS where NTS-KE is blocked) would
-   stop every later update, the one that undoes it included. An update
-   that changes the slot times or the fork schedule still waits for the
-   NTS quorum, as the core's rules read it, and every signature needs it.
+   update is in force already. Every signature needs the NTS quorum.
 4. The core exists (`NOT_READY` otherwise). The group's pending or active update sent again skips to
    its signatures (pending) or straight to the body write (active), and
    answers `outcome` 2. This comes before the floor of step 5, so an
@@ -1388,6 +1397,19 @@ connection first checks the chain with its dates, as a handshake would: a
 chain outside its dates gets `FORBIDDEN` and the connection closes, a valid
 one gets its role. A clock that fails in the middle of a handshake still
 fails that handshake; the client connects again.
+
+One exception lets approvers undo time values the NTS clock cannot meet
+(a `time_policy` bound below what its servers reach, say): the runner
+checks config updates on the coarse clock while the NTS clock has no
+quorum, so an admin client may then send `IDENTITY` and `CONFIG_UPDATE`,
+and nothing else. The runner checks its certificate against the coarse
+window (step 3 of `CONFIG_UPDATE`): every certificate of the chain must
+be valid over the whole window, the chain must reach a client CA with the
+admin role, and no certificate of it may be revoked. Such a request does
+not give the connection its role: the next request is checked again.
+Without a coarse window (a source that did not answer, answers that
+disagree, or none independent of the image's cloud) the request gets
+`FORBIDDEN`. Signatures, imports and keys wait for the NTS clock.
 
 A
 connection without TLS (a unix socket, or a dev runner without a client
