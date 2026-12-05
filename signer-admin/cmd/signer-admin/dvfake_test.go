@@ -48,7 +48,7 @@ func newDVFake(t *testing.T, chain string) *dvFake {
 		}
 		t.Cleanup(s.Close)
 		for v := range f.c.groups {
-			k, err := s.AddValidator(f.c.sharePub(t, v, i), f.c.secrets[v][i], uint64(100+v), nil)
+			k, err := s.AddValidator(f.c.sharePub(t, v, i), &f.c.secrets[v][i], uint64(100+v), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

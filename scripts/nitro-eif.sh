@@ -72,7 +72,8 @@
 #
 # The EIF is built twice from scratch to check that the PCRs repeat. Then
 # scripts/eif-check.sh reads the EIF itself: kernel header, the runner in
-# the ramdisk, and PCR0/1/2 recomputed without nitro-cli.
+# the ramdisk, GOTRACEBACK=none in its env, and PCR0/1/2 recomputed
+# without nitro-cli.
 # nitro-cli runs in the docker image from scripts/nitro-cli-image.sh, as
 # the calling user, with the host docker socket mounted (it reads the
 # image through the docker daemon).
@@ -275,7 +276,7 @@ log "inputs and PCRs in $OUT/inputs-$arch.txt; the setup goes to the parent (pla
 # The EIF itself: kernel, the runner in the ramdisk, nothing of an operator,
 # PCRs recomputed without nitro-cli.
 bash "$ROOT/scripts/eif-check.sh" "$OUT/runner-$arch.eif" "$arch" --runner "$RUNNER" --licenses "$CTX/licenses" --generic \
-  --build-json "$OUT/build-enclave-$arch.json" --blobs "$NITRO_CLI_DIR/blobs/$arch"
+  --build-json "$OUT/build-enclave-$arch.json" --blobs "$NITRO_CLI_DIR/blobs/$arch" --env GOTRACEBACK=none
 
 ls -l "$OUT"/runner-"$arch"*.eif
 cat "$OUT/build-enclave-$arch.json"

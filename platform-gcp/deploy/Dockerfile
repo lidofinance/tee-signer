@@ -58,6 +58,14 @@ LABEL "tee.launch_policy.monitoring_memory_allow"="never"
 # "always" lets the operator read the runner's log in Cloud Logging during the
 # test. Use "never" for production shares.
 LABEL "tee.launch_policy.log_redirect"="@LOG_REDIRECT@"
+# GOTRACEBACK=none: an unrecovered panic prints its message and no stack
+# trace. It does not quiet a fatal signal (SIGQUIT) or a fatal runtime
+# error (stack overflow, out of memory): Go prints every goroutine for
+# those at any GOTRACEBACK. The runner passes secrets by pointer, so such a
+# dump shows addresses, not key bytes.
+# The launch policy allows no env override (above), so the operator can
+# neither change nor drop it.
+ENV GOTRACEBACK=none
 # Confidential Space opens only the ports the image declares: without this
 # the launcher logs "Exposed Ports: map[]" and the host firewall drops 7100.
 EXPOSE 7100/tcp

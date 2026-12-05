@@ -772,7 +772,7 @@ func TestE2EAzureRunnerMarkLogLostState(t *testing.T) {
 	}
 	connect := func(r azureRunner) *Client { return dial(r, false) }
 	load := func(r azureRunner, cl *Client) {
-		if _, err := remoteadmin.Wrap(dial(r, true).Client).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, cl.Verify); err != nil {
+		if _, err := remoteadmin.Wrap(dial(r, true).Client).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, cl.Verify); err != nil {
 			t.Fatal(err)
 		}
 	}

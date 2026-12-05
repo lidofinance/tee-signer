@@ -208,10 +208,10 @@ func TestE2ESetupSharesStayWithTheSetup(t *testing.T) {
 	cl := connect()
 	waitReady(t, cl)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
-	shares, commitments, _ := software.SplitWithCommitments(sk, 2, 3)
+	pk, _ := core.PubkeyOf(&sk)
+	shares, commitments, _ := software.SplitWithCommitments(&sk, 2, 3)
 	share := shares[0].Secret
-	sharePk, _ := core.PubkeyOf(share)
+	sharePk, _ := core.PubkeyOf(&share)
 	req := &backend.SealedImportRequest{Pubkey: pk, SharePubkey: sharePk, Index: 3,
 		Order: importOrder(t, &firstSetup, hash, pk, 2, 3, 1, commitments), T: 2, N: 3, ShareIndex: 1, Commitments: commitments}
 	if req.Sealed, err = sealedimport.Seal(devIdentity(t, cl), req, &share); err != nil {

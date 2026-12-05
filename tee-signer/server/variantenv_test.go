@@ -66,11 +66,11 @@ func dvSplitOf(t *testing.T, sk [32]byte) (backend.Pubkey, []backend.Pubkey) {
 		}
 		var a1 [32]byte
 		a.FillBytes(a1[:])
-		gpk, err := core.PubkeyOf(g)
+		gpk, err := core.PubkeyOf(&g)
 		if err != nil {
 			t.Fatal(err)
 		}
-		apk, err := core.PubkeyOf(a1)
+		apk, err := core.PubkeyOf(&a1)
 		if err != nil {
 			t.Fatal(err)
 		}

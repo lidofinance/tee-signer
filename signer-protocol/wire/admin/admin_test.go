@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"encoding/hex"
 	"reflect"
 	"testing"
 
@@ -36,16 +37,40 @@ func must(b []byte, err error) []byte {
 func TestImport(t *testing.T) {
 	imp := backend.ImportShareRequest{Pubkey: backend.Pubkey{9}, Secret: [32]byte{8}, Index: 7,
 		Interchange: &backend.Watermark{HasAttestation: true, SourceEpoch: 5, TargetEpoch: 6}}
-	got, err := DecodeImport(EncodeImport(imp))
+	got, err := DecodeImport(EncodeImport(&imp))
 	if err != nil || !reflect.DeepEqual(got, imp) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	imp.Interchange = nil
-	if got, _ := DecodeImport(EncodeImport(imp)); got.Interchange != nil {
+	if got, _ := DecodeImport(EncodeImport(&imp)); got.Interchange != nil {
 		t.Fatal("empty interchange should decode as nil")
 	}
 
 }
+
+// IMPORT_SHARE bytes, pinned: pubkey[48] secret[32] index:u64 flags:u8
+// block_slot:u64 source_epoch:u64 target_epoch:u64.
+func TestImportBytes(t *testing.T) {
+	imp := backend.ImportShareRequest{Pubkey: backend.Pubkey{0x91, 0x92}, Secret: [32]byte{0x51, 0x52, 31: 0x5f}, Index: 0x0102030405060708,
+		Interchange: &backend.Watermark{HasBlock: true, BlockSlot: 0x11, HasAttestation: true, SourceEpoch: 0x22, TargetEpoch: 0x33}}
+	pk, sk := "9192"+zeros(46), "5152"+zeros(29)+"5f"
+	for _, c := range []struct {
+		name string
+		w    *backend.Watermark
+		want string
+	}{
+		{"with maxima", imp.Interchange, pk + sk + "0102030405060708" + "03" + "0000000000000011" + "0000000000000022" + "0000000000000033"},
+		{"without maxima", nil, pk + sk + "0102030405060708" + "00" + zeros(24)},
+	} {
+		imp.Interchange = c.w
+		if got := hex.EncodeToString(EncodeImport(&imp)); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// zeros is n zero bytes in hex.
+func zeros(n int) string { return hex.EncodeToString(make([]byte, n)) }
 
 func TestSealedImport(t *testing.T) {
 	req := backend.SealedImportRequest{Pubkey: backend.Pubkey{1}, SharePubkey: backend.Pubkey{2}, Index: 3,
@@ -134,16 +159,16 @@ func interchangeCanonical(flags byte, maxima []byte) bool {
 func FuzzDecodeImport(f *testing.F) {
 	imp := backend.ImportShareRequest{Pubkey: backend.Pubkey{9}, Secret: [32]byte{8}, Index: 7,
 		Interchange: &backend.Watermark{HasAttestation: true, SourceEpoch: 5, TargetEpoch: 6}}
-	f.Add(EncodeImport(imp))
+	f.Add(EncodeImport(&imp))
 	imp.Interchange = nil
-	f.Add(EncodeImport(imp))
+	f.Add(EncodeImport(&imp))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fuzzcheck.Watch(t)
 		req, err := DecodeImport(b)
 		if err != nil {
 			return
 		}
-		again := EncodeImport(req)
+		again := EncodeImport(&req)
 		if interchangeCanonical(b[88], b[89:]) && !bytes.Equal(again, b) {
 			t.Fatalf("IMPORT_SHARE does not encode back:\n%x\n%x", again, b)
 		}

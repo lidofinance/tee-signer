@@ -37,7 +37,7 @@ func writeKeystore(t *testing.T, dir, name, kdf, password string) cloud.Pubkey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestSplitKeystores(t *testing.T) {
 			if s.pubkey != pk || s.index != cloud.IndexUnknown {
 				t.Fatalf("%s line %d: %s index %d", name, v+1, s.pubkey, s.index)
 			}
-			sp, err := core.PubkeyOf(s.secret)
+			sp, err := core.PubkeyOf(&s.secret)
 			if err != nil || sp != s.sharePub {
 				t.Fatalf("%s line %d: the share pubkey is not the secret's", name, v+1)
 			}
@@ -256,7 +256,7 @@ func TestSplitSingle(t *testing.T) {
 			t.Fatalf("validator %d: %s with commitments %v, want %s alone", v+1, sf.Validators[v].Pubkey, c, pk)
 		}
 		s := shares[v]
-		sp, err := core.PubkeyOf(s.secret)
+		sp, err := core.PubkeyOf(&s.secret)
 		if err != nil || s.pubkey != pk || sp != pk || s.sharePub != pk {
 			t.Fatalf("line %d: the share is not the whole key %s", v+1, pk)
 		}
@@ -478,11 +478,11 @@ func TestSplitDealtRecoversOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, comm, err := software.SplitWithCommitments(sk, 3, 5)
+	shares, comm, err := software.SplitWithCommitments(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestSplitDealtRecoversOnce(t *testing.T) {
 		t.Fatalf("recoveries %v, want one of shares [1 2 3]", calls)
 	}
 	for i, s := range shares {
-		if sp, err := core.PubkeyOf(s.Secret); err != nil || pubs[i] != sp {
+		if sp, err := core.PubkeyOf(&s.Secret); err != nil || pubs[i] != sp {
 			t.Fatalf("share %d: pubkey %s is not the share's", i+1, pubs[i])
 		}
 	}
@@ -555,7 +555,7 @@ func TestSplitDealtRefusedRemovesOut(t *testing.T) {
 			e := newSplitEnv(t, "scrypt", "pbkdf2")
 			old := splitDeal
 			dealt := 0
-			splitDeal = func(secret [32]byte, tt, n int) ([]software.Share, []cloud.Pubkey, error) {
+			splitDeal = func(secret *[32]byte, tt, n int) ([]software.Share, []cloud.Pubkey, error) {
 				shares, comm, err := old(secret, tt, n)
 				// The second key, so the first one's shares are in memory.
 				if dealt++; dealt == 2 && err == nil {

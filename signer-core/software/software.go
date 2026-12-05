@@ -67,8 +67,11 @@ func (b *Backend) Health(context.Context) (*backend.Health, error) {
 	}, nil
 }
 
-func (b *Backend) ImportShare(_ context.Context, req backend.ImportShareRequest) (backend.ValidatorKey, error) {
-	return b.signer.AddValidator(req.Pubkey, req.Secret, req.Index, req.Interchange)
+// ImportShare loads req's share. It takes req by pointer so that no call
+// frame holds a copy of the secret, and leaves req.Secret to the caller to
+// clear.
+func (b *Backend) ImportShare(_ context.Context, req *backend.ImportShareRequest) (backend.ValidatorKey, error) {
+	return b.signer.AddValidator(req.Pubkey, &req.Secret, req.Index, req.Interchange)
 }
 
 func (b *Backend) Close() error {

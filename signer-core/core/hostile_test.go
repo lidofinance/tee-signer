@@ -124,7 +124,7 @@ func hostileKey(t *testing.T) ([32]byte, backend.Pubkey) {
 		sk[i] = byte(i*7 + 3)
 	}
 	sk[0] = 0x11
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func hostileSigner(t *testing.T, h *hostileHooks, device bool) *core.Signer {
 func hostileAdd(t *testing.T, s *core.Signer) (backend.Pubkey, error) {
 	t.Helper()
 	sk, pk := hostileKey(t)
-	_, err := s.AddValidator(pk, sk, 7, nil)
+	_, err := s.AddValidator(pk, &sk, 7, nil)
 	return pk, err
 }
 

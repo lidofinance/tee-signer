@@ -26,7 +26,7 @@ func TestAddValidatorGroupMatchesAddValidator(t *testing.T) {
 		if sk[i], err = software.NewSecret(); err != nil {
 			t.Fatal(err)
 		}
-		pk[i], _ = core.PubkeyOf(sk[i])
+		pk[i], _ = core.PubkeyOf(&sk[i])
 	}
 	history := backend.Watermark{HasAttestation: true, SourceEpoch: 15, TargetEpoch: 18}
 	// Above history, so its import writes the device mark again.
@@ -64,9 +64,9 @@ func TestAddValidatorGroupMatchesAddValidator(t *testing.T) {
 			h.Clock = func() (uint64, error) { return genesis, nil }
 			defer func() { h.Clock = saved }()
 			if group {
-				return s.AddValidatorGroup(c.pk, c.sk, c.index, c.history, c.pk)
+				return s.AddValidatorGroup(c.pk, &c.sk, c.index, c.history, c.pk)
 			}
-			return s.AddValidator(c.pk, c.sk, c.index, c.history)
+			return s.AddValidator(c.pk, &c.sk, c.index, c.history)
 		}
 		short := func(k backend.ValidatorKey) string {
 			return fmt.Sprintf("%s/%s/%d", k.Pubkey.String()[:10], k.SharePubkey.String()[:10], k.Index)

@@ -24,8 +24,8 @@ func TestSoftwareBackend(t *testing.T) {
 	}
 	defer b.Close()
 	sk, _ := NewSecret()
-	pk, _ := core.PubkeyOf(sk)
-	if _, err := b.ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	pk, _ := core.PubkeyOf(&sk)
+	if _, err := b.ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := b.PublicKeys(ctx)

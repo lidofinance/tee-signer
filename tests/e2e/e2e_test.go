@@ -345,8 +345,8 @@ var ctx = context.Background()
 func TestE2E(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
-	shares, err := software.Split(sk, 3, 5)
+	pk, _ := core.PubkeyOf(&sk)
+	shares, err := software.Split(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,11 +381,11 @@ func TestE2E(t *testing.T) {
 	e0 := c.stableEpoch(t)
 	backends := []*remote.Client{viaTCP, others[0], others[1]}
 	for i, b := range backends {
-		k, err := adminOf(b).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index})
+		k, err := adminOf(b).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: shares[i].Secret, Index: index})
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, _ := core.PubkeyOf(shares[i].Secret)
+		want, _ := core.PubkeyOf(&shares[i].Secret)
 		if k.SharePubkey != want || k.Pubkey != pk {
 			t.Fatalf("share %d: keys differ", i+1)
 		}
@@ -408,7 +408,7 @@ func TestE2E(t *testing.T) {
 		if err != nil {
 			t.Fatalf("share %d: %v", i+1, err)
 		}
-		sp, _ := core.PubkeyOf(shares[i].Secret)
+		sp, _ := core.PubkeyOf(&shares[i].Secret)
 		if !core.Verify(sp, root, sig) {
 			t.Fatalf("share %d: partial signature does not verify under its share key", i+1)
 		}
@@ -461,7 +461,7 @@ func TestE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	broot, _ := c.cfg.SigningRoot(blk)
-	sp1, _ := core.PubkeyOf(shares[0].Secret)
+	sp1, _ := core.PubkeyOf(&shares[0].Secret)
 	if !core.Verify(sp1, broot, sig) {
 		t.Fatal("block partial signature")
 	}
@@ -578,7 +578,7 @@ func TestE2E(t *testing.T) {
 func TestE2EClockSkewBreaksFloor(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	addr := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
 	r := newRunner(t, "runner-skew", c, addr)
 	// 4 epochs: more than the floor's spare epoch, so the attack still works.
@@ -587,7 +587,7 @@ func TestE2EClockSkewBreaksFloor(t *testing.T) {
 	cl := client(t, addr)
 	waitReady(t, cl)
 	e0 := c.stableEpoch(t)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	// The runner believes it is epoch e0+4; floor e0+6, ceiling e0+5.

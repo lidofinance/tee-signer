@@ -29,7 +29,7 @@ import (
 // fresh group key, filed under its own key pk (dvImportRequest).
 func (e *tgtEnv) sealedImportPayload(pk backend.Pubkey, sk [32]byte, index uint64, interchange *backend.Watermark) []byte {
 	e.t.Helper()
-	sp, err := core.PubkeyOf(sk)
+	sp, err := core.PubkeyOf(&sk)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func newKey(t *testing.T) ([32]byte, backend.Pubkey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestReview5R5SealedShareNotBoundToValidatorKey(t *testing.T) {
 func TestReview5R1SealedImportMinorityThreshold(t *testing.T) {
 	e := newTgtEnv(t, "dev", nil)
 	sk, pk := newKey(t)
-	shares, err := software.Split(sk, 2, 4)
+	shares, err := software.Split(&sk, 2, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

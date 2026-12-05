@@ -500,16 +500,19 @@ func (s *Signer) refusal(rc C.int, what string) error {
 }
 
 // AddValidator loads a share. pubkey is the validator's on-chain key,
-// secret the share (big endian). The core reads Hooks.Now and calls
-// Hooks.LoadWatermark (or LoadDeviceMark) here, and applies its restart floor.
+// secret the share (big endian). It takes the secret by pointer, so no Go
+// frame holds a copy (a traceback prints the first bytes of an array
+// argument); the core reads a copy in C memory, which AddValidator clears
+// and frees, and the caller clears *secret. The core reads Hooks.Now and
+// calls Hooks.LoadWatermark (or LoadDeviceMark) here, and applies its
+// restart floor.
 // If interchange is set, the EIP-3076 maxima are imported before the lock
 // is released, so no request can be signed between the two steps. If the
 // import fails the validator stays loaded but the error is returned, and
 // the key signs nothing until an Import of its maxima succeeds
 // (SSI-HISTORY-02): its RAM bounds are from before its history.
-func (s *Signer) AddValidator(pubkey backend.Pubkey, secret [32]byte, index uint64,
+func (s *Signer) AddValidator(pubkey backend.Pubkey, secret *[32]byte, index uint64,
 	interchange *backend.Watermark) (backend.ValidatorKey, error) {
-	defer clear(secret[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.s == nil {
@@ -521,7 +524,7 @@ func (s *Signer) AddValidator(pubkey backend.Pubkey, secret [32]byte, index uint
 		C.memset(unsafe.Pointer(sec), 0, 32)
 		C.free(unsafe.Pointer(sec))
 	}()
-	*sec = secret
+	*sec = *secret
 	var share [48]byte
 	rc := C.sc_signer_add_validator(s.s, u8(pubkey[:]), (*C.uint8_t)(unsafe.Pointer(sec)), C.uint64_t(index), u8(share[:]))
 	what := "add validator"

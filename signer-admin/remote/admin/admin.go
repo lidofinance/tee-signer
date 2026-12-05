@@ -34,8 +34,9 @@ func Wrap(c *remote.Client) *Client { return &Client{c} }
 
 // ImportShare sends the share in plaintext (IMPORT_SHARE, debug builds of
 // the runner on the dev platform only). ImportShareSealed is the encrypted
-// form.
-func (c *Client) ImportShare(ctx context.Context, req backend.ImportShareRequest) (backend.ValidatorKey, error) {
+// form. req is a pointer so that no call frame holds a copy of the
+// secret; req.Secret is not modified.
+func (c *Client) ImportShare(ctx context.Context, req *backend.ImportShareRequest) (backend.ValidatorKey, error) {
 	p := wireadmin.EncodeImport(req)
 	defer clear(p)
 	b, err := c.RoundTrip(ctx, wireadmin.TypeImportShare, p)
@@ -70,7 +71,7 @@ func (c *Client) ConfigUpdate(ctx context.Context, update []byte) (uint8, *backe
 // share's public key; the runner refuses the import if the decrypted share
 // does not match it. req.Secret is not modified.
 
-func (c *Client) ImportShareSealed(ctx context.Context, req backend.ImportShareRequest, sharePubkey backend.Pubkey,
+func (c *Client) ImportShareSealed(ctx context.Context, req *backend.ImportShareRequest, sharePubkey backend.Pubkey,
 	verify remote.VerifyFunc) (backend.ValidatorKey, error) {
 	return c.ImportShareSealedWith(ctx, req, sharePubkey, verify, nil)
 }
@@ -79,7 +80,7 @@ func (c *Client) ImportShareSealed(ctx context.Context, req backend.ImportShareR
 // a runner with a setup needs besides the share: the import order (and the
 // fields that come with it) from extra. extra's header fields and Sealed
 // are ignored.
-func (c *Client) ImportShareSealedWith(ctx context.Context, req backend.ImportShareRequest, sharePubkey backend.Pubkey,
+func (c *Client) ImportShareSealedWith(ctx context.Context, req *backend.ImportShareRequest, sharePubkey backend.Pubkey,
 	verify remote.VerifyFunc, extra *backend.SealedImportRequest) (backend.ValidatorKey, error) {
 	id, err := c.verifiedIdentity(ctx, verify)
 	if err != nil {

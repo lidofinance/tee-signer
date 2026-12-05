@@ -196,7 +196,7 @@ func TestDVExitRefusals(t *testing.T) {
 	idx := writeIndexFile(t, f.fc.path("indices.json"), f.index)
 	share := f.c.sharePub(t, 1, 2)
 	sk, _ := software.NewSecret()
-	other, _ := core.PubkeyOf(sk)
+	other, _ := core.PubkeyOf(&sk)
 	two := map[cloud.Pubkey]uint64{f.c.groups[0]: 100, f.c.groups[1]: 101}
 	noS2, _ := os.CreateTemp(f.fc.dir, "split")
 	noS2.Close()
@@ -253,7 +253,7 @@ func TestDVExitRefusals(t *testing.T) {
 			} else if v == 2 {
 				continue
 			}
-			k, err := s.AddValidator(pk, r.c.secrets[v][1], r.index[g], nil)
+			k, err := s.AddValidator(pk, &r.c.secrets[v][1], r.index[g], nil)
 			if err != nil {
 				t.Fatal(err)
 			}

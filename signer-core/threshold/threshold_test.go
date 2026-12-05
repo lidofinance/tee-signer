@@ -25,8 +25,8 @@ func signReq(s *core.Signer, pk backend.Pubkey, m backend.Message) backend.SignR
 func TestThresholdRecover(t *testing.T) {
 	cfg := software.DevConfig(genesis, 12, 32)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
-	shares, err := software.Split(sk, 3, 5)
+	pk, _ := core.PubkeyOf(&sk)
+	shares, err := software.Split(&sk, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestThresholdRecover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k, err := s.AddValidator(pk, sh.Secret, 7, nil)
+		k, err := s.AddValidator(pk, &sh.Secret, 7, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,11 +93,11 @@ func TestFeldmanCommitments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, commitments, err := software.SplitWithCommitments(secret, 3, 5)
+	shares, commitments, err := software.SplitWithCommitments(&secret, 3, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := core.PubkeyOf(secret)
+	full, err := core.PubkeyOf(&secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestFeldmanCommitments(t *testing.T) {
 		t.Fatalf("constant coefficient: %x, %v", got, err)
 	}
 	for _, share := range shares {
-		want, err := core.PubkeyOf(share.Secret)
+		want, err := core.PubkeyOf(&share.Secret)
 		if err != nil {
 			t.Fatal(err)
 		}

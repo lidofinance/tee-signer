@@ -64,6 +64,14 @@
 FROM scratch
 COPY --chmod=0555 runner /runner
 COPY --chmod=u=rwX,go=rX licenses/ /licenses/
+# GOTRACEBACK=none: an unrecovered panic prints its message and no stack
+# trace. It does not quiet a fatal signal (SIGQUIT) or a fatal runtime
+# error (stack overflow, out of memory): Go prints every goroutine for
+# those at any GOTRACEBACK. The runner passes secrets by pointer, so such a
+# dump shows addresses, not key bytes.
+# nitro-cli writes the image Env to /env in the EIF (PCR0 and PCR2), and
+# the enclave init sets it for /runner; the host passes no environment in.
+ENV GOTRACEBACK=none
 ENTRYPOINT ["/runner", \
   "-platform", "nitro", \
   "-setup", "platform", \

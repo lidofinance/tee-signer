@@ -119,7 +119,7 @@ func newSecret(t *testing.T) [32]byte {
 func newPubkey(t *testing.T) backend.Pubkey {
 	t.Helper()
 	sk := newSecret(t)
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}

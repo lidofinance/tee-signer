@@ -161,7 +161,7 @@ func fileDVShares(shares []share, split *splitFile, idx uint8, dvShare bool) (in
 	for i := range shares {
 		s := &shares[i]
 		if p, known := shareOf[s.pubkey]; known {
-			if sp, err := core.PubkeyOf(s.secret); dvShare && err == nil && sp == p {
+			if sp, err := core.PubkeyOf(&s.secret); dvShare && err == nil && sp == p {
 				s.markKey = sp
 			}
 			continue
@@ -170,7 +170,7 @@ func fileDVShares(shares []share, split *splitFile, idx uint8, dvShare bool) (in
 		if !ok {
 			continue
 		}
-		if sp, err := core.PubkeyOf(s.secret); err != nil || sp != s.pubkey {
+		if sp, err := core.PubkeyOf(&s.secret); err != nil || sp != s.pubkey {
 			continue // reported in the import loop
 		}
 		s.markKey, s.pubkey = s.pubkey, g

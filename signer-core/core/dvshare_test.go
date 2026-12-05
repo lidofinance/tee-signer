@@ -29,9 +29,9 @@ func TestDVShareSelectionProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	other, _ := software.NewSecret()
-	otherPk, _ := core.PubkeyOf(other)
+	otherPk, _ := core.PubkeyOf(&other)
 
 	load := func(g *backend.Pubkey) *core.Signer {
 		t.Helper()
@@ -46,9 +46,9 @@ func TestDVShareSelectionProof(t *testing.T) {
 		m.Clock = func() (uint64, error) { return genesis, nil }
 		var k backend.ValidatorKey
 		if g == nil {
-			k, err = s.AddValidator(pk, sk, 7, nil)
+			k, err = s.AddValidator(pk, &sk, 7, nil)
 		} else {
-			k, err = s.AddValidatorGroup(pk, sk, 7, nil, *g)
+			k, err = s.AddValidatorGroup(pk, &sk, 7, nil, *g)
 		}
 		m.Clock = saved
 		if err != nil || k.Pubkey != pk || k.SharePubkey != pk {
@@ -93,7 +93,7 @@ func TestDVShareSelectionProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.AddValidatorGroup(pk, sk, 7, nil, backend.Pubkey{0xc0}); backend.StatusOf(err) != backend.StatusBadKey {
+	if _, err := s.AddValidatorGroup(pk, &sk, 7, nil, backend.Pubkey{0xc0}); backend.StatusOf(err) != backend.StatusBadKey {
 		t.Fatalf("infinity as the group key: %v", err)
 	}
 	if len(s.Keys()) != 0 {

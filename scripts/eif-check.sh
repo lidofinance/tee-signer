@@ -6,6 +6,7 @@
 #
 #   eif-check.sh <eif> <x86_64|aarch64> [--runner FILE] [--generic] [--chain FILE]
 #                [--ca FILE] [--build-json FILE] [--blobs DIR] [--licenses DIR]
+#                [--env NAME=VALUE]...
 #
 #   --runner      the binary that must be /runner in the image (same sha256,
 #                 and an ELF of the arch)
@@ -19,6 +20,10 @@
 #                 the recomputed ones
 #   --blobs       a nitro-cli blob directory: kernel, init and nsm.ko in the
 #                 EIF must be those files
+#   --env         NAME=VALUE: the image env (/env in the image ramdisk,
+#                 which nitro-cli writes from the image config's Env and
+#                 the init sets for /runner) holds NAME once, with VALUE.
+#                 Repeat for more variables.
 #
 # Always checked: the EIF header and its arch flag, the kernel header (arm64
 # "Image": the magic ARMd at offset 56; x86_64 bzImage: HdrS at 0x202), the
@@ -51,6 +56,7 @@ ap.add_argument("--chain")
 ap.add_argument("--ca")
 ap.add_argument("--build-json")
 ap.add_argument("--blobs")
+ap.add_argument("--env", action="append", default=[])
 a = ap.parse_args()
 
 bad = []
@@ -168,6 +174,13 @@ for opt, inimg in ((a.chain, "rootfs/etc/signer/chain.json"), (a.ca, "rootfs/etc
         check(inimg in app and app[inimg][1] == read(opt), "/%s equals %s" % (inimg[len("rootfs/"):], opt))
 if "rootfs/cmd" in app:
     say("enclave command (rootfs/cmd): " + " ".join(app["rootfs/cmd"][1].decode().split("\n")[:6]) + " ...")
+
+if a.env:
+    env = app["env"][1].decode("utf-8", "replace").splitlines() if "env" in app else []
+    for want in a.env:
+        name = want.split("=", 1)[0] + "="
+        got = [l for l in env if l.startswith(name)]
+        check(got == [want], "image env (/env) sets %s once, to %s (found: %s)" % (name[:-1], want[len(name):], ", ".join(got) or "none"))
 
 if a.blobs:
     pairs = ((kern, kname), (boot.get("init", (0, b""))[1], "init"), (boot.get("nsm.ko", (0, b""))[1], "nsm.ko"))

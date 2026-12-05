@@ -35,7 +35,7 @@ func TestVSGLOAS01ImportRaisesGloasSlotBounds(t *testing.T) {
 		}
 		t.Cleanup(s.Close)
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		wm := backend.Watermark{HasBlock: true, BlockSlot: 20*32 + 10}
 		if _, err := addAtGenesis(h.MemHooks, s, pk, sk, 7, &wm); err != nil {
 			t.Fatal(err)

@@ -258,7 +258,7 @@ func run() error {
 		return err
 	}
 	defer clear(sk[:])
-	sharePk, err := core.PubkeyOf(sk)
+	sharePk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		return errors.New("share is not a valid BLS secret key")
 	}
@@ -268,7 +268,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
+	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
 	if err != nil {
 		return err
 	}

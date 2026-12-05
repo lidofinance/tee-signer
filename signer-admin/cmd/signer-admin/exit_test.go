@@ -31,8 +31,8 @@ func newExitFixture(t *testing.T) *exitFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := core.PubkeyOf(sk)
-	shares, comm, err := software.SplitWithCommitments(sk, 2, 3)
+	pk, _ := core.PubkeyOf(&sk)
+	shares, comm, err := software.SplitWithCommitments(&sk, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 			t.Fatal(err)
 		}
 		t.Cleanup(s.Close)
-		if f.keys[i], err = s.AddValidator(pk, sh.Secret, 42, nil); err != nil {
+		if f.keys[i], err = s.AddValidator(pk, &sh.Secret, 42, nil); err != nil {
 			t.Fatal(err)
 		}
 		f.signers[i] = s
@@ -159,7 +159,7 @@ func TestExitPartialCombine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherPK, _ := core.PubkeyOf(sk)
+	otherPK, _ := core.PubkeyOf(&sk)
 	// s1's file with s2's signature, and s2's file with s3's. Each error
 	// names the file at fault.
 	s1bad := edit(p1, func(e *exitPartials) { e.Partials[0].Signature = s2sig })

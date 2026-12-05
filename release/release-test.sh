@@ -16,6 +16,7 @@
 #   buildkit      the pinned BuildKit (BUILDKIT_IMAGE in scripts/common.sh),
 #                 pinned_builder and drop_builder, and --builder on
 #                 every build of the measured images
+#   traceback     GOTRACEBACK=none in the runner env of each cloud image
 #   marks         has_string (scripts/common.sh), which build-runner.sh uses
 #                 to check what a runner binary holds
 set -euo pipefail
@@ -78,19 +79,21 @@ fingerprints() {
   done
 }
 
-# oci_tar FILE LOG_REDIRECT: a made-up OCI archive with one manifest whose
-# config has that label; prints the manifest digest.
+# oci_tar FILE LOG_REDIRECT [ENV]: a made-up OCI archive with one manifest
+# whose config has that label and the Env PATH and ENV (default
+# GOTRACEBACK=none; - for none); prints the manifest digest.
 oci_tar() {
-  python3 -I - "$1" "$2" <<'EOF'
+  python3 -I - "$1" "$2" "${3:-GOTRACEBACK=none}" <<'EOF'
 import hashlib, io, json, sys, tarfile
-out, redirect = sys.argv[1], sys.argv[2]
+out, redirect, extra = sys.argv[1], sys.argv[2], sys.argv[3]
+env = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"] + ([] if extra == "-" else [extra])
 blobs = {}
 def add(obj):
     data = json.dumps(obj).encode()
     d = hashlib.sha256(data).hexdigest()
     blobs[d] = data
     return "sha256:" + d
-cfg = add({"config": {"Labels": {"tee.launch_policy.log_redirect": redirect}}})
+cfg = add({"config": {"Env": env, "Labels": {"tee.launch_policy.log_redirect": redirect}}})
 man = add({"schemaVersion": 2, "config": {"digest": cfg}, "layers": []})
 index = json.dumps({"schemaVersion": 2, "manifests": [{"digest": man}]}).encode()
 with tarfile.open(out, "w") as t:
@@ -134,8 +137,9 @@ t_measurements() {
   never="$(oci_tar "$d/never.tar" never)"
   always="$(oci_tar "$d/always.tar" always)"
   stdio_off="$d/off.rego" stdio_on="$d/on.rego"
-  printf 'containers := [{"allow_elevated":false,"allow_stdio_access":false},{"allow_stdio_access":false}]\n' >"$stdio_off"
-  printf 'containers := [{"allow_elevated":false,"allow_stdio_access":true},{"allow_stdio_access":true}]\n' >"$stdio_on"
+  local rule='"env_rules":[{"pattern":"GOTRACEBACK=none","required":false,"strategy":"string"}]'
+  printf 'containers := [{"allow_elevated":false,"allow_stdio_access":false,%s},{"allow_stdio_access":false}]\n' "$rule" >"$stdio_off"
+  printf 'containers := [{"allow_elevated":false,"allow_stdio_access":true,%s},{"allow_stdio_access":true}]\n' "$rule" >"$stdio_on"
   local off_h on_h
   off_h="$(sha256sum <"$stdio_off" | cut -c1-64)" on_h="$(sha256sum <"$stdio_on" | cut -c1-64)"
   CCE="$off_h" GCP_DIGEST="$never" fingerprints "$d/prod.txt"
@@ -150,6 +154,20 @@ t_measurements() {
   refuses "image-variant: refuses a policy file that is not the measured one" "is not the measured CCE policy" python3 -I "$iv" prod "$d/prod.txt" "$d/never.tar" "$stdio_on"
   refuses "image-variant: refuses an archive without the measured manifest" "has no manifest" python3 -I "$iv" prod "$d/prod.txt" "$d/always.tar" "$stdio_off"
   refuses "image-variant: refuses a call without an Azure policy" "usage: image-variant.py" python3 -I "$iv" prod "$d/prod.txt" "$d/never.tar"
+  # The runner env: GOTRACEBACK=none in the GCP image config and in each
+  # Azure policy.
+  local noenv allenv tb_off tb_h
+  noenv="$(oci_tar "$d/noenv.tar" never -)"
+  allenv="$(oci_tar "$d/allenv.tar" never GOTRACEBACK=all)"
+  CCE="$off_h" GCP_DIGEST="$noenv" fingerprints "$d/prod-noenv.txt"
+  refuses "image-variant: refuses a GCP image without GOTRACEBACK=none" "GCP image sets GOTRACEBACK" python3 -I "$iv" prod "$d/prod-noenv.txt" "$d/noenv.tar" "$stdio_off"
+  CCE="$off_h" GCP_DIGEST="$allenv" fingerprints "$d/prod-allenv.txt"
+  refuses "image-variant: refuses a GCP image with GOTRACEBACK=all" "GCP image sets GOTRACEBACK" python3 -I "$iv" prod "$d/prod-allenv.txt" "$d/allenv.tar" "$stdio_off"
+  tb_off="$d/tb-off.rego"
+  printf 'containers := [{"allow_elevated":false,"allow_stdio_access":false},{"allow_stdio_access":false}]\n' >"$tb_off"
+  tb_h="$(sha256sum <"$tb_off" | cut -c1-64)"
+  CCE="$tb_h" GCP_DIGEST="$never" fingerprints "$d/prod-tb.txt"
+  refuses "image-variant: refuses an Azure policy without the GOTRACEBACK=none rule" "env rule GOTRACEBACK" python3 -I "$iv" prod "$d/prod-tb.txt" "$d/never.tar" "$tb_off"
   expect "image-variant: detect names prod images" 0 python3 -I "$iv" detect "$d/prod.txt" "$d/never.tar" "$stdio_off"
   says "image-variant: detect prints prod" '^prod$'
   expect "image-variant: detect names test images" 0 python3 -I "$iv" detect "$d/test-images.txt" "$d/always.tar" "$stdio_on"
@@ -616,6 +634,39 @@ FROM scratch
     bad "frontend: nitro-eif.sh does not run need_frontend_pin on \$CTX/Dockerfile between the copy into the context and the build (lines: copy '$hook', check '$chk', build '$build')"
   fi
 }
+# The runner of each cloud image starts with GOTRACEBACK=none: ENV in the
+# Nitro enclave and GCP Dockerfiles (nitro-eif.sh has eif-check confirm it
+# in the EIF's /env, image-variant.py in the measured GCP image config), and
+# an environmentVariables entry in aci-template.json, which az confcom turns
+# into the exact env rule GOTRACEBACK=none of the CCE policy.
+t_traceback() {
+  local f lines
+  for f in platform-aws/deploy/enclave/Dockerfile platform-gcp/deploy/Dockerfile; do
+    lines="$(grep -v '^#' "$HERE/../$f" | grep GOTRACEBACK || true)"
+    if [ "$lines" = "ENV GOTRACEBACK=none" ]; then
+      ok "traceback: $f sets ENV GOTRACEBACK=none"
+    else
+      bad "traceback: $f: want the one line 'ENV GOTRACEBACK=none', got '$lines'"
+    fi
+  done
+  if grep -q -- '--env GOTRACEBACK=none' "$HERE/../scripts/nitro-eif.sh"; then
+    ok "traceback: nitro-eif.sh checks GOTRACEBACK=none in the EIF"
+  else
+    bad "traceback: nitro-eif.sh does not run eif-check with --env GOTRACEBACK=none"
+  fi
+  local az="$HERE/../platform-azure/deploy"
+  expect "traceback: cce-policy-check.py renders aci-template.json" 0 \
+    python3 -I "$az/cce-policy-check.py" render "$az/aci-template.json" "$az/testdata/images-runner.json" disable
+  cp "$TMP/out" "$TMP/aci-policy.rego"
+  expect "traceback: the CCE policy of aci-template.json has the one rule GOTRACEBACK=none" 0 python3 -I -c '
+import json, sys
+line = next(l for l in open(sys.argv[1]).read().splitlines() if l.startswith("containers := "))
+runner = next(c for c in json.loads(line[len("containers := "):]) if c["name"] == "runner")
+rules = [r for r in runner["env_rules"] if r["pattern"].startswith("GOTRACEBACK")]
+sys.exit(0 if rules == [{"pattern": "GOTRACEBACK=none", "required": False, "strategy": "string"}] else "rules: %s" % rules)
+' "$TMP/aci-policy.rego"
+}
+
 # frontend_pin FILE: need_frontend_pin of scripts/common.sh on FILE.
 frontend_pin() {
   env -u SIGNER_BUILD_OVERLAY_DIR CHAIN=mainnet bash -c '. "$1/scripts/common.sh" && need_frontend_pin "$2"' _ "$HERE/.." "$1"
@@ -899,7 +950,7 @@ marks_ok() {
 }
 
 sections=("$@")
-[ ${#sections[@]} -gt 0 ] || sections=(measurements lane compare frontend buildkit marks)
+[ ${#sections[@]} -gt 0 ] || sections=(measurements lane compare frontend buildkit marks traceback)
 for s in "${sections[@]}"; do
   case "$s" in
     measurements) t_measurements ;;
@@ -908,6 +959,7 @@ for s in "${sections[@]}"; do
     frontend) t_frontend ;;
     buildkit) t_buildkit ;;
     marks) t_marks ;;
+    traceback) t_traceback ;;
     *) echo "release-test: unknown section $s" >&2; exit 2 ;;
   esac
 done
