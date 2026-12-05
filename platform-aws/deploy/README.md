@@ -19,7 +19,7 @@ To move a running signer to a new image, see [docs/upgrade.md](../../docs/upgrad
 | `test-client-ca.pem` | public root certificate of a test PKI (`scripts/make-test-ca.sh`), for a test setup's `allowed_client_ca` (base64 of its DER). Its private key is not in the repo |
 | `kms-key-policy.json.tmpl` | key policy: `Decrypt`/`GenerateDataKey` only with `kms:RecipientAttestation:PCR0/1/2/3`; `Encrypt` for the key admin only with exactly the encryption context `purpose=record-creds` (the record credentials), so the admin cannot make a sealing key (`purpose=sealing`) or a mark log key (`signer-key`), which carry setup_hash (`platform-aws/nitro`, `slashing-log/docs/marklog.md`, "Record keys"); `DescribeKey`, `GetKeyPolicy`, `ListKeyPolicies` and `ListGrants` for the parent role, which the runner reads at start for key_release_hash and the lock check (`platform-aws/nitro` KeyRule). `platform-aws/nitro/planting_test.go` evaluates these conditions. `scripts/kms-policy.sh` renders it per build to `build/nitro/kms-key-policy-<arch>.json` |
 | `main.tf` | KMS key (PCR0-3), parent role, enclave-enabled EC2 instance, the record writer user (the mark log's S3 credentials), the mark bucket's policy (`mark_bucket`), and an optional inbound rule for the network entry (`entry_cidrs`). Optional `ssh_public_key` and `ssh_cidrs` give a key pair and an SSH rule for the operator. Variables `instance_type` (default `c6g.large`) and `region` (default `eu-central-1`) are the Graviton choice, see "Graviton (arm64)". The name variables and `extra_egress` are in "Steps". `scripts/aws-tf-test.sh` tests it with a mock provider |
-| `target/main.tf` | a second signer next to a running one. Its own root module and state, so no plan of it can change the running signer. It reads the parent role, instance profile, security group and key pair by name. It makes a new KMS key that releases to the target EIF's PCR0..2 alone (the same PCR3, the parent role's read of the key and its policy, the admin's `record-creds` encrypt) and, with `instance = true`, a second `c6g.large` parent. The admin encrypts a second access key of the record writer under the new key. `scripts/tf-validate.sh` validates it |
+| `target/main.tf` | moves a running signer to a new image. It does not add a second signer. The new machine uses the same role, security group and subnet, and you stop the old signer for good before you start the new one. To add a second signer, apply `main.tf` again (see "Steps"). Its own root module and state, so no plan of it can change the running signer. It reads the parent role, instance profile, security group and key pair by name. It makes a new KMS key that releases to the target EIF's PCR0..2 alone (the same PCR3, the parent role's read of the key and its policy, the admin's `record-creds` encrypt) and, with `instance = true`, a second `c6g.large` parent. The admin encrypts a second access key of the record writer under the new key. `scripts/tf-validate.sh` validates it |
 | `parent-run.sh` | parent setup: allocator, one vsock-proxy per route of the signer's setup (KMS, STS, the coarse-time host, the mark bucket, one NTS-KE route per catalog host), the host agent with the setup (`SETUP`), udprelay, `nitro-cli run-enclave`, the forwarder (network entry). Runs on x86_64 and arm64 parents (`SETUP`, `CPU_COUNT`, `MEMORY_MIB`) |
 | `../../platform-aws/cmd/forwarder` | the network entry: a plain TCP to vsock byte forwarder, no TLS. Built by `scripts/build-runner.sh`, started by `parent-run.sh` |
 | `../../platform-aws/cmd/udprelay` | the NTS clock's NTP path: vsock 7102 to UDP 123 and 4123, for an allowlist of the catalog's NTS servers, with rate limits (package `platform-aws/udprelay`). Built by `scripts/build-runner.sh`, started by `parent-run.sh` |
@@ -33,6 +33,8 @@ the signer name are in the signer's setup, a binary file that
 `signer-admin/cmd/setup-tool encode` makes from a human `key = value` file
 (`governance/setuptext/testdata/setup-nitro.conf` is an example;
 `setup-tool chain-lines <chain config>` prints the chain lines of a chain).
+The example file comes from the tests. Do not copy its values as they are.
+Leave out the `time_policy` keys to use the defaults.
 
 ```sh
 setup-tool encode signer-2.conf signer-2.bin                      # prints setup_sha256
@@ -157,9 +159,12 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   `purpose=record-creds`, and every `PutKeyPolicy` reviewed. CloudTrail
   must have logged KMS management events in the key's region for the
   whole mutable phase, or the history proves nothing. With a locked
-  creation, the history to check is one `CreateKey` whose policy, in
+  creation, the history to check is one `CreateKey` whose policy says
+  the same as the key's policy from `get-key-policy`. That policy, in
   canonical form (attestation-statement.md, section 5), hashes to the
-  `key_release_sha256` the verifiers pin.
+  `key_release_sha256` the verifiers pin. The `CreateKey` text can hash
+  differently, since KMS stores a list of one item as a plain value, so
+  compare the two policies, not their hashes.
 - KMS grants are eventually consistent: a grant can take some minutes to
   show in `ListGrants`, and AWS gives no upper bound. The runner reads the
   grants once at start and cannot tell a grant that is not listed yet
@@ -260,9 +265,12 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
      the `CreateKey` event whose `responseElements.keyMetadata.arn` is the
      key has `requestParameters.bypassPolicyLockoutSafetyCheck` set to
      `true` and a `requestParameters.policy` that is the locked policy:
-     it passes the lock check and, in canonical form
+     it passes the lock check and says the same as the key's policy from
+     `aws kms get-key-policy`, once a list of one item and its plain value
+     count as the same. The `get-key-policy` text, in canonical form
      (attestation-verify/docs/attestation-statement.md, section 5), hashes
-     to the `key_release_sha256` the verifiers pin.
+     to the `key_release_sha256` the verifiers pin; the `CreateKey` text
+     itself can hash differently.
   2. No `PutKeyPolicy` event for the key without an `errorCode` follows
      it.
   3. `aws kms describe-key --key-id ARN` gives a `CreationDate` at the
@@ -1044,8 +1052,20 @@ The names default to one node per account: role and instance profile
 For a second node in the account, set `node_key` (it names the record
 writer and the key pair) and `parent_role_name`. IAM names are global to
 the account, so these two must differ even for a node in another region.
-In the same region, set `security_group_name` too. Give each node its own
-mark bucket, named after the node (for example `<org>-marks-<node_key>`):
+In the same region, set `security_group_name` too.
+
+To survive the loss of one availability zone, spread the signers over zones:
+set each signer's `subnet_id` to a subnet in its zone.
+
+- One signer (1-of-1) is fine on mainnet. If its zone goes down, it stops
+  signing until the zone is back.
+- A threshold cluster signs while at least t signers are up. To keep signing
+  when one zone goes down, put at most n - t signers in each zone. For
+  example, 3-of-4 needs four zones with one signer each, and 4-of-6 can use
+  three zones with two signers each.
+
+Give each node its own mark bucket, named after the node (for example
+`<org>-marks-<node_key>`):
 each node's apply writes the whole bucket policy, so two nodes on one
 bucket would drop each other's record writer, and the runner whose writer
 is dropped stops signing. To take over resources made earlier, set
