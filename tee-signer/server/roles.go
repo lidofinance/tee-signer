@@ -247,8 +247,9 @@ func (s *Server) coarseClient(cl *client) (*client, error) {
 		}
 	}
 	s.Log.Warn("no trusted time: client certificate checked on the coarse clock, for IDENTITY and CONFIG_UPDATE only", "role", role.String(),
-		"cert_sha256", hex.EncodeToString(cl.cert[:8]), "earliest", early.UTC().Format(time.RFC3339), "latest", late.UTC().Format(time.RFC3339))
-	return &client{role: role, cert: cl.cert, coarse: true}, nil
+		"cert_sha256", hex.EncodeToString(cl.cert[:8]), "tbs_sha256", hex.EncodeToString(cl.signed[:8]),
+		"earliest", early.UTC().Format(time.RFC3339), "latest", late.UTC().Format(time.RFC3339))
+	return &client{role: role, cert: cl.cert, signed: cl.signed, coarse: true}, nil
 }
 
 // checkUndated checks the chain of a connection whose handshake had no

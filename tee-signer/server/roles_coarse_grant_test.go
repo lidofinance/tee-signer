@@ -2,6 +2,7 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/wire"
@@ -29,5 +30,19 @@ func TestCoarseClientGrant(t *testing.T) {
 	exit[48] = byte(backend.KindVoluntaryExit)
 	if g := signGrant(cl, exit); g != deny {
 		t.Errorf("a voluntary exit: grant %d, want deny", g)
+	}
+}
+
+// The client coarseClient returns keeps the certificate's identity: the
+// cert hash and the TBS hash (signed) the logs and the limits key on.
+func TestCoarseClientKeepsIdentity(t *testing.T) {
+	e, _ := coarseEnv(t)
+	cl := &client{role: attls.RoleAdmin, cert: [32]byte{1}, signed: [32]byte{2}, notAfter: time.Now().Add(1000 * time.Hour)}
+	c, err := e.srv.coarseClient(cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cert != cl.cert || c.signed != cl.signed || !c.coarse {
+		t.Fatalf("coarse client cert %x signed %x coarse %v, want %x %x true", c.cert[:2], c.signed[:2], c.coarse, cl.cert[:2], cl.signed[:2])
 	}
 }
