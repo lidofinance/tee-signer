@@ -666,7 +666,10 @@ type SealedImportRequest struct {
 	SharePubkey Pubkey // public key of the share inside Sealed; the runner checks it
 	Index       uint64 // validator index or IndexUnknown
 	Interchange *Watermark
-	Sealed      []byte // enc_len:u16 enc ciphertext (package sealedimport)
+	// Sealed is enc_len:u16 enc ciphertext (package sealedimport). For an
+	// ssv_share runner it is the share as the SSV network holds it: the hex
+	// of the secret, RSA PKCS #1 v1.5 encrypted to the SSV operator key.
+	Sealed []byte
 	// Order is a signed import order (package importorder) that names
 	// Pubkey. A runner with a setup refuses a sealed import without one.
 	Order []byte

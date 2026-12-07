@@ -102,6 +102,16 @@ func (s *Server) importOperatorKey([]byte) ([]byte, error) { return nil, noOpera
 func (s *Server) operatorIdentity() ([]byte, error)        { return nil, noOperatorKey() }
 func (s *Server) operatorSign([]byte) ([]byte, error)      { return nil, noOperatorKey() }
 
+// openShare opens a share sealed to the import key (operator.go has the
+// dvt build's, which also takes an SSV share under the operator key).
+func (s *Server) openShare(req *backend.SealedImportRequest) ([32]byte, error) {
+	secret, err := s.ImportKey.Open(req)
+	if err != nil {
+		return secret, backend.Refused(backend.StatusBadKey, "%v", err)
+	}
+	return secret, nil
+}
+
 func noOperatorKey() error {
 	return backend.Refused(backend.StatusUnsupported, "the SSV operator key needs signing_mode = ssv_share: %s", noDVT)
 }

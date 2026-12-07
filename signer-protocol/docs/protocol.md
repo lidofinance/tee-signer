@@ -940,6 +940,9 @@ private key, checks that the share's public key equals `share_pubkey`,
 then seals it under the platform sealer like any share. A blob sealed
 for another runner or another boot, or a header changed in transit, fails
 with `SC_ERR_BAD_KEY`. `-sealed-import=false` turns the message off.
+Under `signing_mode = ssv_share` the share is not sealed to `import_key`:
+`sealed` is the share encrypted to the SSV operator key, which the runner
+holds ("SSV operator key" below).
 `signer-admin/cmd/share-import` is the dealer tool; it reads the share from a
 file or stdin and takes the verifier settings of `attestation-verify/runnerclient`
 (`-verifier dev|azure-maa|aws-nitro|gcp-cs`, and the settings of the
@@ -970,18 +973,50 @@ that key. The runner keeps it, in the dvt build only:
   sends (RSA PKCS #1 v1.5), the signature ssv-signer's `/v1/operator/sign`
   gives over the digest of its payload. The padding fixes all of the RSA
   input but the digest, so the answers are signatures, never a decryption
-  of a share ciphertext.
+  of a share ciphertext. The TEE keeps the key from leaving, not from
+  being used: whoever holds the signing role, or the host between the
+  SSV node and the runner, gets a signature over any digest, and so
+  speaks as the operator on the SSV network for as long as it has that
+  access. No such signature signs for a validator.
+- The share imports open their shares with it. Under `ssv_share` the
+  `sealed` bytes of IMPORT_SHARE_SEALED and IMPORT_SHARES_SEALED are not
+  sealed to the import key: they are the share as the SSV network holds
+  it for this operator, on chain and in the keyshares file, the hex of
+  the 32-byte secret (with or without `0x`) under RSA PKCS #1 v1.5
+  encryption to the operator key. The runner decrypts it, checks it
+  against `share_pubkey` as any share, and seals it, so no share of an
+  SSV validator is in plaintext outside the runner, and an `ssv_share`
+  runner takes no share sealed to the import key. Before the key is
+  imported the answer is `SC_ERR_UNKNOWN_VALIDATOR`. Every ciphertext
+  that does not open to the share of `share_pubkey` gets the one answer
+  of a wrong share (`SC_ERR_BAD_KEY`, "decrypted share does not match
+  share_pubkey"), and the decryption takes the same time for any
+  padding, so an import says nothing about the plaintext of a ciphertext
+  its sender picked, such as another share of the operator.
 
 The admin role alone imports the key, with no approver order: the key
-signs nothing slashable and the runner decrypts nothing with it, a host
-can spoil its record and an admin can then import another, and a wrong
-key only stops the SSV node (its operator ID no longer matches). The
-shares come in as for any dv_share signer, under an import order
-(`signer-admin ssv-split`, then `import-draft` and `import`). A runner
-with another `signing_mode`, or a default build, answers the three
-messages `UNSUPPORTED`. Tests: TestOperatorKey, TestOperatorKeyStateCopy,
-TestOperatorKeyReplaceUnopened, TestOperatorKeyRefused,
-TestOperatorKeyRefusedWithoutDVT, TestRoleTable (tee-signer/server).
+signs nothing slashable, the runner decrypts nothing with it but the
+shares of an import, which it keeps, a host can spoil its record and an
+admin can then import another, and a wrong key only stops the SSV node
+(its operator ID no longer matches) and opens no share. The shares come
+in under an import order as for any dv_share signer, after the key
+(`signer-admin ssv-split`, `import-draft`, then `import -keyshares`).
+
+The operator key is made outside the TEE (ssv-node, or the operator's
+own tool), and the SSV network publishes every share encrypted to its
+operator's key. So the runner protects an SSV validator's shares only as
+far as the copies of the operator keys are protected: whoever holds one
+operator's key reads that operator's share of every validator from the
+chain, and whoever holds the keys of `t` operators of a cluster reads its
+validator keys. Keep the copy offline, as a validator key is kept; after
+the import it is for recovery only.
+
+A runner with another `signing_mode`, or a default build, answers the
+three messages `UNSUPPORTED`. Tests: TestOperatorKey,
+TestOperatorKeyStateCopy, TestOperatorKeyReplaceUnopened,
+TestOperatorKeyRefused, TestOperatorKeyRefusedWithoutDVT,
+TestSSVShareOperatorID, TestSSVShareDecryption, TestSSVShareLowOperatorID,
+TestRoleTable (tee-signer/server).
 
 ### IMPORT_SHARES_SEALED
 

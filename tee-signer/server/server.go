@@ -1000,9 +1000,9 @@ func (s *Server) dispatch(ctx context.Context, f wire.Frame) ([]byte, error) {
 				return nil, err
 			}
 		}
-		secret, err := s.ImportKey.Open(&req)
+		secret, err := s.openShare(&req)
 		if err != nil {
-			return nil, backend.Refused(backend.StatusBadKey, "%v", err)
+			return nil, err
 		}
 		defer clear(secret[:])
 		got, err := core.PubkeyOf(secret)
