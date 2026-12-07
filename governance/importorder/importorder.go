@@ -18,6 +18,11 @@
 // coordinate in the split (1 to n). commitments_hash is CommitmentsHash of
 // the validator's t commitments; commitment 0 is the validator key.
 //
+// A body of version 2 has share_index:u64 and an index above n: an SSV
+// share's index is its operator ID. Encode writes version 2 for such an
+// index only, so every other body stays version 1; a runner takes one only
+// under signing_mode = ssv_share.
+//
 // The order's hash is SHA-256 over CtxImportOrder and the body.
 package importorder
 
@@ -34,11 +39,14 @@ import (
 
 const (
 	Version = 1
+	// VersionOperatorID is the body version for a share index above n
+	// (share_index:u64).
+	VersionOperatorID = 2
 	// MaxValidators bounds the validators of one order.
 	MaxValidators = 1024
 	// MaxSize bounds a signed order: MaxValidators entries and eight
 	// signatures.
-	MaxSize = 2 + 4 + 2 + 32*3 + 8 + 5 + MaxValidators*(48+32) + 1 + setupwire.MaxApprovers*65
+	MaxSize = 2 + 4 + 2 + 32*3 + 8 + 12 + MaxValidators*(48+32) + 1 + setupwire.MaxApprovers*65
 	// MaxValidity caps an order's life, in seconds: the runner refuses an
 	// order whose not_after is more than this past the trusted time
 	// (Body.Matches). A far not_after would be a standing permission to
@@ -62,9 +70,11 @@ type Body struct {
 	Target    [32]byte // setup_hash of the runner that takes the shares
 	// NotAfter, Unix seconds: from then on the runner takes no share under
 	// the order.
-	NotAfter   uint64
-	T, N       uint8
-	ShareIndex uint8
+	NotAfter uint64
+	T, N     uint8
+	// ShareIndex is the target's x coordinate: 1 to n, or an SSV operator
+	// ID, which may be above n (version 2).
+	ShareIndex uint64
 	Validators []Entry
 }
 
@@ -99,8 +109,8 @@ func (b *Body) Check() error {
 		return fmt.Errorf("import order: threshold %d of %d, want 1 to n", b.T, b.N)
 	case 2*int(b.T) <= int(b.N):
 		return fmt.Errorf("import order: threshold %d of %d, want more than half", b.T, b.N)
-	case b.ShareIndex < 1 || b.ShareIndex > b.N:
-		return fmt.Errorf("import order: share index %d, want 1 to %d", b.ShareIndex, b.N)
+	case b.ShareIndex < 1:
+		return errors.New("import order: share index 0, want 1 or more")
 	case len(b.Validators) < 1 || len(b.Validators) > MaxValidators:
 		return fmt.Errorf("import order: %d validators, want 1 to %d", len(b.Validators), MaxValidators)
 	}
@@ -122,18 +132,32 @@ func (b *Body) Encode() ([]byte, error) {
 	if err := b.Check(); err != nil {
 		return nil, err
 	}
-	p := []byte{kindBody, Version}
+	p := []byte{kindBody, b.version()}
 	p = append(p, b.ClusterID[:]...)
 	p = append(p, b.ChainHash[:]...)
 	p = append(p, b.Target[:]...)
 	p = binary.BigEndian.AppendUint64(p, b.NotAfter)
-	p = append(p, b.T, b.N, b.ShareIndex)
+	p = append(p, b.T, b.N)
+	if b.version() == Version {
+		p = append(p, uint8(b.ShareIndex))
+	} else {
+		p = binary.BigEndian.AppendUint64(p, b.ShareIndex)
+	}
 	p = binary.BigEndian.AppendUint16(p, uint16(len(b.Validators)))
 	for _, v := range b.Validators {
 		p = append(p, v.Pubkey[:]...)
 		p = append(p, v.CommitmentsHash[:]...)
 	}
 	return p, nil
+}
+
+// version is the body's version: VersionOperatorID for a share index
+// above n, Version otherwise.
+func (b *Body) version() byte {
+	if b.ShareIndex > uint64(b.N) {
+		return VersionOperatorID
+	}
+	return Version
 }
 
 var errShort = errors.New("importorder: message too short")
@@ -145,7 +169,7 @@ func header(p []byte, kind byte, what string) ([]byte, error) {
 	if p[0] != kind {
 		return nil, fmt.Errorf("importorder: not a %s (kind byte %#02x, want %#02x)", what, p[0], kind)
 	}
-	if p[1] != Version {
+	if p[1] != Version && (kind != kindBody || p[1] != VersionOperatorID) {
 		return nil, fmt.Errorf("importorder: %s version %d, want %d", what, p[1], Version)
 	}
 	return p[2:], nil
@@ -161,7 +185,11 @@ func DecodeBody(raw []byte) (*Body, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(p) < 32*3+8+3+2 {
+	idxLen := 1
+	if raw[1] == VersionOperatorID {
+		idxLen = 8
+	}
+	if len(p) < 32*3+8+2+idxLen+2 {
 		return nil, errShort
 	}
 	b := &Body{}
@@ -169,9 +197,18 @@ func DecodeBody(raw []byte) (*Body, error) {
 	copy(b.ChainHash[:], p[32:])
 	copy(b.Target[:], p[64:])
 	b.NotAfter = binary.BigEndian.Uint64(p[96:])
-	b.T, b.N, b.ShareIndex = p[104], p[105], p[106]
-	count := int(binary.BigEndian.Uint16(p[107:]))
-	p = p[109:]
+	b.T, b.N = p[104], p[105]
+	if idxLen == 1 {
+		b.ShareIndex = uint64(p[106])
+	} else {
+		b.ShareIndex = binary.BigEndian.Uint64(p[106:])
+	}
+	if b.version() != raw[1] {
+		return nil, fmt.Errorf("importorder: body version %d with share index %d of n = %d: version %d is for an index above n only",
+			raw[1], b.ShareIndex, b.N, VersionOperatorID)
+	}
+	count := int(binary.BigEndian.Uint16(p[106+idxLen:]))
+	p = p[108+idxLen:]
 	if count > MaxValidators || len(p) != count*(48+32) {
 		return nil, fmt.Errorf("importorder: %d validators in %d bytes", count, len(p))
 	}

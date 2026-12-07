@@ -89,7 +89,6 @@ func TestStrict(t *testing.T) {
 		"2t = n":       func(b *Body) { b.T, b.N = 2, 4 },
 		"t > n":        func(b *Body) { b.T = 5 },
 		"index 0":      func(b *Body) { b.ShareIndex = 0 },
-		"index > n":    func(b *Body) { b.ShareIndex = 5 },
 		"no validator": func(b *Body) { b.Validators = nil },
 		"twice":        func(b *Body) { b.Validators[1].Pubkey = b.Validators[0].Pubkey },
 		"no cluster":   func(b *Body) { b.ClusterID = [32]byte{} },
@@ -114,6 +113,48 @@ func TestStrict(t *testing.T) {
 	}
 	if _, err := DecodeBody(append(append([]byte{}, body...), 0)); err == nil || !strings.Contains(err.Error(), "validators") {
 		t.Errorf("body with a trailing byte: %v", err)
+	}
+}
+
+// A share index above n, an SSV operator ID, makes a body of version 2
+// with share_index:u64; every other body stays version 1, as the vector.
+// The decoder refuses either version with the other's index.
+func TestOperatorIDIndex(t *testing.T) {
+	o, body := sample(t)
+	if body[1] != Version {
+		t.Fatalf("index 2 of 4: version %d", body[1])
+	}
+	for _, idx := range []uint64{5, 255, 501, 1 << 40} {
+		o.Body.ShareIndex = idx
+		b2, err := o.Body.Encode()
+		if err != nil {
+			t.Fatalf("index %d: %v", idx, err)
+		}
+		if b2[1] != VersionOperatorID || len(b2) != len(body)+7 {
+			t.Fatalf("index %d: version %d, %d bytes", idx, b2[1], len(b2))
+		}
+		raw, err := o.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw[1] != Version {
+			t.Fatalf("index %d: order version %d, the order's own layout is unchanged", idx, raw[1])
+		}
+		back, err := Decode(raw)
+		if err != nil || back.Body.ShareIndex != idx || back.Body.N != 4 {
+			t.Fatalf("index %d: %v", idx, err)
+		}
+	}
+	// Version 1 with an index above n, version 2 with one up to n.
+	v1 := append([]byte{}, body...)
+	v1[2+106] = 5
+	v2 := append([]byte{}, body[:2+106]...)
+	v2[1] = VersionOperatorID
+	v2 = append(append(v2, 0, 0, 0, 0, 0, 0, 0, 2), body[2+107:]...)
+	for name, b := range map[string][]byte{"version 1, index 5 of 4": v1, "version 2, index 2 of 4": v2, "version 3": append([]byte{kindBody, 3}, body[2:]...)} {
+		if _, err := DecodeBody(b); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
 	}
 }
 

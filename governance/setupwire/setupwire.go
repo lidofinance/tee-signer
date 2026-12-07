@@ -268,7 +268,16 @@ const (
 	// the runner serves each share under its own key and checks selection
 	// proofs against the validator key of the order.
 	SigningModeDVShare SigningMode = 3
+	// SigningModeSSVShare: dv_share for an SSV cluster. The signer also
+	// holds the SSV operator key, and each share's index in an import order
+	// is the operator ID, which may be above n.
+	SigningModeSSVShare SigningMode = 4
 )
+
+// Distributed reports whether m is dv_share or ssv_share: the signer holds
+// one share of each distributed validator, whose other shares sit in
+// signers it does not see.
+func (m SigningMode) Distributed() bool { return m == SigningModeDVShare || m == SigningModeSSVShare }
 
 // ClockProtocol is how the runner's clock asks its time servers
 // (time_policy.protocol). One deployment uses one protocol.
@@ -281,7 +290,7 @@ const (
 
 var (
 	clockProtocolNames = []string{ClockNTS: "nts", ClockNTP: "ntp"}
-	signingModeNames   = []string{SigningModeThreshold: "threshold", SigningModeSingle: "single", SigningModeDVShare: "dv_share"}
+	signingModeNames   = []string{SigningModeThreshold: "threshold", SigningModeSingle: "single", SigningModeDVShare: "dv_share", SigningModeSSVShare: "ssv_share"}
 	platformNames      = []string{PlatformNitro: "nitro", PlatformAzure: "azure", PlatformGCP: "gcp", PlatformDev: "dev"}
 	presetNames        = []string{PresetMainnet: "mainnet", PresetMinimal: "minimal"}
 	groupNames         = []string{GroupLocked: "locked", GroupOpen: "open"}
@@ -318,12 +327,12 @@ func (m SigningMode) String() string {
 }
 func (p ClockProtocol) String() string { return enumName(clockProtocolNames, uint8(p)) }
 
-// ParseSigningMode reads threshold, single or dv_share.
+// ParseSigningMode reads threshold, single, dv_share or ssv_share.
 func ParseSigningMode(s string) (SigningMode, error) {
 	if v, ok := enumValue(signingModeNames, s); ok {
 		return SigningMode(v), nil
 	}
-	return 0, fmt.Errorf("signing_mode %q, want threshold, single or dv_share", s)
+	return 0, fmt.Errorf("signing_mode %q, want threshold, single, dv_share or ssv_share", s)
 }
 
 // ParsePlatform reads nitro, azure, gcp or dev.
@@ -1473,7 +1482,7 @@ func (s *Setup) checkPublic() error {
 		return fmt.Errorf("setup: slashing_log_min_lock_days %d, want 1 to %d", s.SlashingLogMinLockDays, MaxLockDays)
 	}
 	if !enumValid(signingModeNames, uint8(s.SigningMode)) {
-		return fmt.Errorf("setup: signing_mode %d, want %d (threshold), %d (single) or %d (dv_share)", s.SigningMode, SigningModeThreshold, SigningModeSingle, SigningModeDVShare)
+		return fmt.Errorf("setup: signing_mode %d, want %d (threshold), %d (single), %d (dv_share) or %d (ssv_share)", s.SigningMode, SigningModeThreshold, SigningModeSingle, SigningModeDVShare, SigningModeSSVShare)
 	}
 	return nil
 }

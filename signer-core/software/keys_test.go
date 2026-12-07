@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/lidofinance/tee-signer/signer-core/core"
+	"github.com/lidofinance/tee-signer/signer-core/threshold"
 )
 
 // r, the order of the BLS12-381 subgroups, for the check of the split.
@@ -113,5 +114,32 @@ func TestSplitRecoversSecret(t *testing.T) {
 	one, _, err := SplitWithCommitments(sk, 1, 1)
 	if err != nil || len(one) != 1 || one[0].Secret != sk {
 		t.Fatalf("1 of 1: %v, %v", one, err)
+	}
+}
+
+// SplitAt puts the shares at the given IDs, as an SSV split puts each at
+// its operator ID: each share key is the commitments' value at its ID, and
+// zero or repeated IDs are refused.
+func TestSplitAt(t *testing.T) {
+	sk, err := NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []uint64{501, 502, 503, 1 << 40}
+	shares, comm, err := SplitAt(sk, 3, ids)
+	if err != nil || len(shares) != 4 || len(comm) != 3 {
+		t.Fatalf("%d shares, %d commitments: %v", len(shares), len(comm), err)
+	}
+	for i, s := range shares {
+		pk, _ := core.PubkeyOf(s.Secret)
+		want, err := threshold.FeldmanEval(comm, ids[i])
+		if s.ID != ids[i] || err != nil || pk != want {
+			t.Fatalf("share %d: ID %d, not the commitments' value at %d", i, s.ID, ids[i])
+		}
+	}
+	for _, bad := range [][]uint64{{1, 0, 2}, {5, 6, 5}} {
+		if _, _, err := SplitAt(sk, 2, bad); err == nil {
+			t.Fatalf("ids %v: split", bad)
+		}
 	}
 }

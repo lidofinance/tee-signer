@@ -63,6 +63,10 @@ type Config struct {
 	// Metrics, if set, receives the metrics of the signers, the keys and
 	// the signing.
 	Metrics *metrics.Gateway
+	// AllowNoKeys accepts signers that answer and hold no key. An SSV
+	// operator's signer holds none until its first validator is imported,
+	// and the SSV node needs the gateway (operator identity) before that.
+	AllowNoKeys bool
 }
 
 // Signers signs through the TEE signers. A request goes to every signer
@@ -125,6 +129,8 @@ type Signers struct {
 	guesses guessList
 	// derive is deriveGroup; tests replace it.
 	derive func(pk phase0.BLSPubKey, shares []share, maxIndex int, guesses ...guess) (group, error)
+	// allowNoKeys: Config.AllowNoKeys.
+	allowNoKeys bool
 }
 
 type derivedGroup struct {
@@ -186,6 +192,7 @@ func New(cfg Config, log *slog.Logger) (*Signers, error) {
 	s := newSigners(names, nodes, cfg.MaxShareIndex, timeout, log)
 	s.certs = pc.certs
 	s.m = m
+	s.allowNoKeys = cfg.AllowNoKeys
 
 	return s, nil
 }
@@ -223,7 +230,7 @@ func (s *Signers) HasKey(ctx context.Context, pubkey phase0.BLSPubKey) bool {
 
 // DVShare implements Signer. It reads the key list as HasKey left it: a
 // dv_share key is a whole key (threshold 1) of a signer whose last HEALTH
-// said signing_mode = dv_share.
+// said signing_mode = dv_share or ssv_share.
 func (s *Signers) DVShare(_ context.Context, pubkey phase0.BLSPubKey) bool {
 	g, ok := s.keys.lookup(pubkey)
 	if !ok || g.threshold != 1 {
@@ -232,7 +239,7 @@ func (s *Signers) DVShare(_ context.Context, pubkey phase0.BLSPubKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.modes[g.shares[0].node] == setupwire.SigningModeDVShare.String()
+	return distributedMode(s.modes[g.shares[0].node])
 }
 
 // Close closes every connection.
@@ -320,7 +327,12 @@ func (s *Signers) loadKeys(ctx context.Context) (map[phase0.BLSPubKey]group, err
 
 			continue
 		}
-		s.listed[i] = a.keys
+		// An answer with no key is an answer: s.listed[i] nil means none yet.
+		keys := a.keys
+		if keys == nil {
+			keys = []proto.ValidatorKey{}
+		}
+		s.listed[i] = keys
 		s.m.SignerKeysRefreshed.Set(float64(time.Now().UnixMilli())/1000, s.names[i])
 		switch {
 		case a.modeErr != nil:
@@ -434,7 +446,7 @@ func (s *Signers) loadKeys(ctx context.Context) (map[phase0.BLSPubKey]group, err
 		s.followPending = true
 		go s.followUp(time.Until(s.followAt.Add(s.keys.maxAge)))
 	}
-	if len(groups) == 0 {
+	if len(groups) == 0 && !s.allowNoKeys {
 		return nil, errors.New("the signers hold no key the gateway can sign for")
 	}
 	s.m.Keys.Set(float64(len(groups)))
@@ -608,7 +620,7 @@ func listsWholeKey(keys []proto.ValidatorKey) bool {
 }
 
 // checkWhole refuses a whole key (threshold 1) unless its signer's HEALTH
-// said signing_mode = single or dv_share at most modeMaxAge before now; s.mu
+// said signing_mode = single, dv_share or ssv_share at most modeMaxAge before now; s.mu
 // is held.
 // Share keys equal to the validator key are not enough: the runner of a
 // threshold setup refuses a whole key at import, so one that lists it is
@@ -623,10 +635,10 @@ func (s *Signers) checkWhole(g group, now time.Time) error {
 	}
 	n := g.shares[0].node
 	if m := s.modes[n]; !wholeKeyMode(m) {
-		return fmt.Errorf("the whole key is on signer %s, whose HEALTH says signing_mode = %q; a whole key needs signing_mode = single or dv_share", s.names[n], m)
+		return fmt.Errorf("the whole key is on signer %s, whose HEALTH says signing_mode = %q; a whole key needs signing_mode = single, dv_share or ssv_share", s.names[n], m)
 	}
 	if now.Sub(s.modesAt[n]) > s.modeMaxAge {
-		return fmt.Errorf("the whole key is on signer %s, whose last signing_mode from HEALTH is older than %s (%d key refreshes); a whole key needs a recent signing_mode = single or dv_share",
+		return fmt.Errorf("the whole key is on signer %s, whose last signing_mode from HEALTH is older than %s (%d key refreshes); a whole key needs a recent signing_mode = single, dv_share or ssv_share",
 			s.names[n], s.modeMaxAge, modeMaxRefreshes)
 	}
 
@@ -634,10 +646,18 @@ func (s *Signers) checkWhole(g group, now time.Time) error {
 }
 
 // wholeKeyMode reports whether a signer of signing_mode m serves whole
-// keys: single, or dv_share, whose runner lists each Charon share under its
-// own key and signs alone for it (the Charon cluster combines the shares).
+// keys: single, or dv_share and ssv_share, whose runner lists each Charon or
+// SSV share under its own key and signs alone for it (the cluster
+// combines the shares).
 func wholeKeyMode(m string) bool {
-	return m == setupwire.SigningModeSingle.String() || m == setupwire.SigningModeDVShare.String()
+	return m == setupwire.SigningModeSingle.String() || distributedMode(m)
+}
+
+// distributedMode reports whether m, a signing_mode from HEALTH, is
+// dv_share or ssv_share.
+func distributedMode(m string) bool {
+	mode, err := setupwire.ParseSigningMode(m)
+	return err == nil && mode.Distributed()
 }
 
 // wholeOK is checkWhole at the key list's clock. A threshold key passes

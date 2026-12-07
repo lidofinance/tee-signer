@@ -442,3 +442,21 @@ func TestSignersLimit(t *testing.T) {
 		}
 	}
 }
+
+// ssv_api needs exactly one signer: an SSV node has one operator key, in
+// its ssv_share signer.
+func TestSSVAPIOneSigner(t *testing.T) {
+	pin := "chain:\n  genesis_validators_root: \"0x" + strings.Repeat("00", 32) + "\"\nssv_api: true\n"
+	if _, err := load(t, pin); err == nil || !strings.Contains(err.Error(), "ssv_api: 3 signers, want exactly 1") {
+		t.Fatalf("ssv_api with 3 signers: %v", err)
+	}
+	one := strings.Join(strings.Split(base, "\n")[:5], "\n") + "\n"
+	path := filepath.Join(t.TempDir(), "gateway.yml")
+	if err := os.WriteFile(path, []byte(pin+one), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil || !c.SSVAPI || len(c.Signers.Nodes) != 1 {
+		t.Fatalf("ssv_api with 1 signer: %v", err)
+	}
+}

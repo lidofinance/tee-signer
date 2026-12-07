@@ -68,11 +68,12 @@
 //	    type no runner serves tells a role-checking image from an older
 //	    one, an empty CONFIG_UPDATE tells the admin role from the others.
 //	    Changes nothing. Run it before every order or import.
-//	signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
+//	signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json|-keyshares FILE [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
 //	    Draft an import order for one target signer: its setup_sha256, t, n,
 //	    its share index and, per validator, the hash of the t commitments.
 //	    The split file gives each signer its own share index, 1 to n
-//	    (setupwire.CheckShareIndices). The order can be used again until
+//	    (setupwire.CheckShareIndices), or its SSV operator ID for an
+//	    ssv_share signer. The order can be used again until
 //	    -not-after, so it is refused more than 7 days from now.
 //	    The split must pass the target's threshold rule and fit its
 //	    signing_mode (setupwire.CheckThresholdOn): 1 of 1 to a single-mode
@@ -87,13 +88,17 @@
 //	    share key that is a validator is refused. On a prod chain the check
 //	    is required and every group key must be a validator, not slashed
 //	    or exited; on a non-prod chain it is optional and the admin
-//	    confirms the keys without it (or -yes).
-//	signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE
+//	    confirms the keys without it (or -yes). An ssv_share signer takes
+//	    -keyshares, the SSV keyshares file of ssv-split, in place of -lock.
+//	signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE|-keyshares FILE -commitments FILE
 //	    Probe the role, check the runner's attestation, seal each share of
 //	    FILE (mode 0600) to the attested import key and send them under
 //	    the order: in IMPORT_SHARES_SEALED batches, each stored all or
 //	    none, or, to a runner that does not know that message, one
-//	    IMPORT_SHARE_SEALED per share.
+//	    IMPORT_SHARE_SEALED per share. An ssv_share signer takes
+//	    -keyshares in place of -shares: each share of the order's operator
+//	    goes as the keyshares file holds it, encrypted to the SSV operator
+//	    key, and the runner decrypts it.
 //	signer-admin exit -cluster cluster.json [-signers NAME,...] [-split FILE] -pubkey 0x... -index N -epoch E -out exit.json|-partial-out FILE
 //	    Sign a voluntary exit: send SIGN of the exit to the signers in turn
 //	    until t partial signatures verify under their share keys (t and the
@@ -135,10 +140,20 @@
 //	    share and the group key against them, and write the split file of
 //	    import-draft and import (dvsplit.go). import then takes a shares
 //	    file that names each share by its own key, as for single mode.
-//	signer-admin chain-export -beacon URL -lock cluster-lock.json [-out chain.json]
+//	signer-admin ssv-split -keyshares FILE -operator-id ID -signer NAME [-out split.json]
+//	    For an ssv_share signer behind an SSV node: check each validator of
+//	    a keyshares file (share keys against the validator key, at the
+//	    operator IDs; the owner signature) and write the split file of
+//	    this operator for import-draft and import (ssv.go). It takes no key
+//	    and decrypts nothing.
+//	signer-admin ssv-operator-key -cluster cluster.json -signer NAME -operator-key FILE [-password-file FILE]
+//	    Import the SSV operator key into an ssv_share signer, sealed to its
+//	    attested import key; prints the public key it then serves. The
+//	    signer opens its shares with the key, so it goes in before them.
+//	signer-admin chain-export -beacon URL -lock cluster-lock.json|-keyshares FILE [-out chain.json]
 //	    For the chain check of import-draft -chain-file on a machine
 //	    without network: ask a synced beacon node about every group key
-//	    and public share of the lock and write its answer, the chain's
+//	    and public share of the lock (or keyshares file) and write its answer, the chain's
 //	    genesis values, the head slot, epoch and time, and the time
 //	    (chaincheck.go). It refuses a node whose head is more than 15
 //	    minutes behind the clock, or that is optimistic or has its
@@ -226,13 +241,15 @@ const usage = `usage:
   signer-admin assemble [-active FILE] [-out update.signed] update.bin SIG...
   signer-admin push -cluster cluster.json [-raise-min] [-signers NAME,...] [-drop-running-image NAME,...] update.signed
   signer-admin probe -cluster cluster.json [-signers NAME,...]
-  signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
-  signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE
+  signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json|-keyshares FILE [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
+  signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE|-keyshares FILE -commitments FILE
   signer-admin exit -cluster cluster.json [-signers NAME,...] [-split FILE] -pubkey 0x... -index N -epoch E -out exit.json|-partial-out FILE
   signer-admin exit-combine -split FILE [-pubkey 0x...] [-index N] [-epoch E] -out exit.json PARTIALS...
   signer-admin split -keystores DIR -password-file FILE -t T -n N -signers NAME,... [-chain mainnet|hoodi|devnet|ci-test] [-expect FILE] [-allow-swap] -out DIR
   signer-admin dv-split -lock cluster-lock.json -signers NAME=INDEX[,NAME=INDEX...] [-out split.json]
-  signer-admin chain-export -beacon URL -lock cluster-lock.json [-out chain.json]
+  signer-admin ssv-split -keyshares FILE -operator-id ID -signer NAME [-out split.json]
+  signer-admin ssv-operator-key -cluster cluster.json -signer NAME -operator-key FILE [-password-file FILE]
+  signer-admin chain-export -beacon URL -lock cluster-lock.json|-keyshares FILE [-out chain.json]
   signer-admin issue-client-cert -ca-cert FILE -ca-key FILE -role admin|attest|signing|-make-intermediate ROLE -name CN -out DIR`
 
 // dvtCommands and dvtUsage are the commands of a build with the tag dvt
@@ -251,7 +268,7 @@ func run(args []string, out io.Writer) error {
 		"setup": cmdSetup, "pin": cmdPin, "status": cmdStatus, "draft": cmdDraft,
 		"show": cmdShow, "sign": cmdSign, "assemble": cmdAssemble, "push": cmdPush,
 		"probe": cmdProbe, "import-draft": cmdImportDraft, "import": cmdImport, "exit": cmdExit, "exit-combine": cmdExitCombine, "split": cmdSplit,
-		"dv-split": cmdDVSplit, "chain-export": cmdChainExport,
+		"dv-split": cmdDVSplit, "chain-export": cmdChainExport, "ssv-split": cmdSSVSplit, "ssv-operator-key": cmdSSVOperatorKey,
 		"issue-client-cert": cmdIssueClientCert, "approver-key": cmdApproverKey,
 	}
 	for name, cmd := range dvtCommands {

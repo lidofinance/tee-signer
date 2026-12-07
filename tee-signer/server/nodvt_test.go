@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
+	"github.com/lidofinance/tee-signer/signer-protocol/wire"
+	wireadmin "github.com/lidofinance/tee-signer/signer-protocol/wire/admin"
 )
 
 // The variant HEALTH reports without the build tag dvt.
@@ -49,5 +51,16 @@ func TestGroupKeyRefusedWithoutDVT(t *testing.T) {
 	}
 	if err := a.srv.checkGroupKey(pk, nil); err != nil {
 		t.Fatalf("no group key: %v", err)
+	}
+}
+
+// Without the build tag dvt the SSV operator key messages are refused.
+func TestOperatorKeyRefusedWithoutDVT(t *testing.T) {
+	e := newShareTgtEnv(t, "dev", nil)
+	for _, f := range []wire.Frame{{Type: wire.TypeOperatorIdentity}, {Type: wire.TypeOperatorSign, Payload: make([]byte, 32)},
+		{Type: wireadmin.TypeImportOperatorKey, Payload: []byte{1, 2}}} {
+		if _, err := e.srv.dispatch(ctx, f); backend.StatusOf(err) != backend.StatusUnsupported || !strings.Contains(err.Error(), "dvt") {
+			t.Fatalf("%v: %v, want UNSUPPORTED", f.Type, err)
+		}
 	}
 }

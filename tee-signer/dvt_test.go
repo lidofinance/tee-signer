@@ -34,7 +34,7 @@ func TestStartRefusesOtherModesWithDVT(t *testing.T) {
 	for _, name := range []string{"dev-threshold", "dev-single"} {
 		var events []string
 		_, err := readSetup(context.Background(), &fakeChannel{raw: sampleSetupFile(t, name), events: &events}, "dev")
-		if err == nil || !strings.Contains(err.Error(), "this image is a DVT build and runs only dv_share setups") {
+		if err == nil || !strings.Contains(err.Error(), "this image is a DVT build and runs only dv_share or ssv_share setups") {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}

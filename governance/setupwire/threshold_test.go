@@ -107,16 +107,20 @@ func TestCheckMembers(t *testing.T) {
 func TestCheckShareIndices(t *testing.T) {
 	for _, c := range []struct {
 		n      int
-		shares map[string]uint8
+		shares map[string]uint64
 		refuse string
 	}{
-		{1, map[string]uint8{"a": 1}, ""},
-		{3, map[string]uint8{"a": 1, "b": 2, "c": 3}, ""},
-		{3, map[string]uint8{"a": 3, "b": 1}, ""},
-		{1, map[string]uint8{"a": 1, "b": 1}, "share index 1 is given to a and b"},
-		{3, map[string]uint8{"a": 2, "b": 1, "c": 2}, "share index 2 is given to a and c"},
-		{3, map[string]uint8{"a": 1, "b": 4}, "b: share index 4, want 1 to 3"},
-		{3, map[string]uint8{"a": 0}, "a: share index 0, want 1 to 3"},
+		{1, map[string]uint64{"a": 1}, ""},
+		{3, map[string]uint64{"a": 1, "b": 2, "c": 3}, ""},
+		{3, map[string]uint64{"a": 3, "b": 1}, ""},
+		{1, map[string]uint64{"a": 1, "b": 1}, "share index 1 is given to a and b"},
+		{3, map[string]uint64{"a": 2, "b": 1, "c": 2}, "share index 2 is given to a and c"},
+		{3, map[string]uint64{"a": 1, "b": 4}, "b: share index 4, want 1 to 3"},
+		{3, map[string]uint64{"a": 0}, "a: share index 0, want 1 to 3"},
+		// n = 0: SSV operator IDs, no upper bound.
+		{0, map[string]uint64{"a": 501, "b": 1 << 40}, ""},
+		{0, map[string]uint64{"a": 501, "b": 501}, "share index 501 is given to a and b"},
+		{0, map[string]uint64{"a": 0}, "a: share index 0, want 1 or more"},
 	} {
 		err := CheckShareIndices(c.n, c.shares)
 		if (c.refuse == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.refuse)) {

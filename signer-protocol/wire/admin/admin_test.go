@@ -261,3 +261,89 @@ func FuzzDecodeImportBatch(f *testing.F) {
 		}
 	})
 }
+
+// A share index above n (an SSV operator ID) makes a batch of
+// BatchVersionOperatorID with share_index:u64; an index up to n keeps
+// version 1. IMPORT_SHARE_SEALED has a byte for it and refuses one above n.
+func TestImportOperatorIDIndex(t *testing.T) {
+	order := []byte("order")
+	share := func(idx uint64) backend.SealedImportRequest {
+		return backend.SealedImportRequest{Pubkey: backend.Pubkey{0xa1}, SharePubkey: backend.Pubkey{0xb1}, Index: 7,
+			Sealed: []byte{1, 2, 3}, T: 3, N: 4, ShareIndex: idx,
+			Commitments: []backend.Pubkey{{0xa1}, {0xc1}, {0xc2}}}
+	}
+	for _, idx := range []uint64{2, 4, 5, 255, 501, 1 << 40} {
+		reqs := []backend.SealedImportRequest{share(idx), share(idx)}
+		p, err := EncodeImportBatch(order, reqs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := byte(BatchVersion); idx > 4 && p[0] != BatchVersionOperatorID || idx <= 4 && p[0] != want {
+			t.Fatalf("index %d: version %d", idx, p[0])
+		}
+		if size := BatchLen(order) + BatchShareLen(&reqs[0]) + BatchShareLen(&reqs[1]); len(p) != size {
+			t.Fatalf("index %d: %d bytes, BatchLen and BatchShareLen give %d", idx, len(p), size)
+		}
+		got, err := DecodeImportBatch(p)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("index %d: %v", idx, err)
+		}
+		for i := range got {
+			if got[i].ShareIndex != idx || got[i].T != 3 || got[i].N != 4 || len(got[i].Commitments) != 3 ||
+				got[i].Commitments[2] != (backend.Pubkey{0xc2}) || string(got[i].Order) != "order" || got[i].Index != 7 {
+				t.Fatalf("index %d: share %d decoded as %+v", idx, i, got[i])
+			}
+		}
+		for n := 1; n < len(p); n += 7 {
+			if _, err := DecodeImportBatch(p[:n]); err == nil {
+				t.Fatalf("index %d: %d of %d bytes decoded", idx, n, len(p))
+			}
+		}
+		// The other version's layout for the same shares.
+		flip := append([]byte{BatchVersion + BatchVersionOperatorID - p[0]}, p[1:]...)
+		if _, err := DecodeImportBatch(flip); err == nil {
+			t.Fatalf("index %d: decoded as version %d", idx, flip[0])
+		}
+		r := share(idx)
+		r.Order = order
+		sp, err := EncodeImportSealed(&r)
+		if idx > 4 {
+			if err == nil {
+				t.Fatalf("IMPORT_SHARE_SEALED took index %d of 4", idx)
+			}
+			continue
+		}
+		if got, err := DecodeImportSealed(sp); err != nil || got.ShareIndex != idx || len(got.Commitments) != 3 {
+			t.Fatalf("IMPORT_SHARE_SEALED index %d: %v", idx, err)
+		}
+	}
+	if _, err := EncodeImportBatch(order, []backend.SealedImportRequest{share(2), share(501)}); err == nil {
+		t.Fatal("a batch of index 2 and 501 encoded")
+	}
+}
+
+// IMPORT_OPERATOR_KEY_SEALED: version, then the sealed key; nothing else
+// decodes.
+func TestImportOperatorKey(t *testing.T) {
+	sealed := bytes.Repeat([]byte{7}, 300)
+	p, err := EncodeImportOperatorKey(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecodeImportOperatorKey(p); err != nil || !bytes.Equal(got, sealed) {
+		t.Fatalf("round trip: %v", err)
+	}
+	for name, b := range map[string][]byte{
+		"empty":        nil,
+		"version 2":    append([]byte{2}, sealed...),
+		"no key":       {OperatorKeyVersion},
+		"over the cap": append([]byte{OperatorKeyVersion}, make([]byte, MaxOperatorKey+1)...),
+	} {
+		if _, err := DecodeImportOperatorKey(b); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+	if _, err := EncodeImportOperatorKey(make([]byte, MaxOperatorKey+1)); err == nil {
+		t.Error("a sealed key over the cap encoded")
+	}
+}

@@ -26,7 +26,7 @@ func newDVEnv(t *testing.T) *tgtEnv {
 
 // request is the IMPORT_SHARE_SEALED request of share (sk, index) of d,
 // under an order the approvers signed for the group key.
-func (e *tgtEnv) dvRequest(d *dvShare, sk [32]byte, index uint8) backend.SealedImportRequest {
+func (e *tgtEnv) dvRequest(d *dvShare, sk [32]byte, index uint64) backend.SealedImportRequest {
 	e.t.Helper()
 	sp, _ := core.PubkeyOf(sk)
 	order := e.importOrder([]byte{1, 2}, d.group, func(b *importorder.Body) {
@@ -219,6 +219,48 @@ func TestDVShareWrongIndexRefused(t *testing.T) {
 	_, err = e.srv.dispatch(ctx, wire.Frame{Type: wireadmin.TypeImportSealed, Payload: p})
 	if backend.StatusOf(err) != backend.StatusBadKey || hasKey(e.srv.Signer.Keys(), d.otherPk) {
 		t.Fatalf("share of another index: %v, want BAD_KEY", err)
+	}
+}
+
+// newOperatorIDShare is a dvShare of a 3-of-4 split whose shares sit at
+// the SSV operator IDs 501 to 504: share 502 and, as the other, 503.
+func newOperatorIDShare(t *testing.T) *dvShare {
+	t.Helper()
+	gsk, gpk := newKey(t)
+	shares, commitments, err := software.SplitAt(gsk, 3, []uint64{501, 502, 503, 504})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dvShare{groupSk: gsk, group: gpk, commitments: commitments, index: 502, sk: shares[1].Secret,
+		otherSk: shares[2].Secret, otherIndex: 503}
+	d.pk, _ = core.PubkeyOf(d.sk)
+	d.otherPk, _ = core.PubkeyOf(d.otherSk)
+	return d
+}
+
+// importBatchDV imports d's share in IMPORT_SHARES_SEALED, the only import
+// that carries a share index above n.
+func (e *tgtEnv) importBatchDV(d *dvShare) error {
+	e.t.Helper()
+	req := e.dvRequest(d, d.sk, d.index)
+	order := req.Order
+	req.Order = nil
+	p, err := wireadmin.EncodeImportBatch(order, []backend.SealedImportRequest{req})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_, err = e.srv.dispatch(ctx, wire.Frame{Type: wireadmin.TypeImportBatch, Payload: p})
+	return err
+}
+
+// A share index above n is an SSV operator ID: a dv_share runner refuses
+// it, though the share is the commitments' value there.
+func TestDVShareOperatorIDRefused(t *testing.T) {
+	e := newDVEnv(t)
+	d := newOperatorIDShare(t)
+	err := e.importBatchDV(d)
+	if backend.StatusOf(err) != backend.StatusBadKey || !strings.Contains(err.Error(), "ssv_share only") || hasKey(e.srv.Signer.Keys(), d.pk) {
+		t.Fatalf("share 502 of a 3-of-4 split: %v, want BAD_KEY", err)
 	}
 }
 

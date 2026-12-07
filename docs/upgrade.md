@@ -197,6 +197,36 @@ starting: the runner logs a warning at start and HEALTH says
 run, prints a WARNING and passes. Make the next setup of such a signer
 with 7 days or more.
 
+## To ssv_share: signers behind SSV nodes
+
+`signing_mode = ssv_share` is new, and no update moves a setup to it: a
+signer that serves an SSV node is a new signer, with a new setup, a dvt
+image, a new key and mark log, and its shares imported again
+([signer-admin/README.md](../signer-admin/README.md#ssv-operators-signing_mode--ssv_share),
+"SSV operators"). The procedure below does not apply. What differs from
+any new signer:
+
+- The image is the dvt variant (below, "Image variants"), and each
+  gateway serves one signer with `ssv_api: true`.
+- The SSV operator key goes in first (`signer-admin ssv-operator-key`),
+  then the shares (`import -keyshares`): the signer decrypts them with
+  it. Check that the gateway's `/v1/operator/identity` is the key
+  registered for the operator ID before the SSV node points at it.
+- Order for a new validator: deposit, import, then register on the SSV
+  network. An SSV node that learns of a validator whose share its signer
+  does not hold stops, and stays down until the share is imported.
+- A cluster of validators that already run, whose operators move to
+  signers one at a time: a share imported without its vote history signs
+  no attestation for about four epochs (the import floor). Move one
+  operator, wait until its signer signs attestations again, then move the
+  next, or more than `n - t` operators wait at once and the validators
+  miss duties meanwhile. The old key of a moved operator must not sign
+  again: stop its node or signer for good before the import
+  ([slashing-log/docs/durable-state.md](../slashing-log/docs/durable-state.md#a-new-image),
+  "A new image").
+- Exits take `exit -partial-out` and `exit-combine`; the SSV network's
+  own exit is refused (signer-admin README, "Exits of ssv_share keys").
+
 ## Client certificate files: at most three certificates
 
 From this release the runner refuses, in the TLS handshake, a client
@@ -288,10 +318,11 @@ Image variants. A release has the default images and, built only on
 request (`DVT=1 release/release-build.sh`), the dvt images, whose names
 and measurement files carry `-dvt` (`build_variant dvt` in the
 fingerprints). Each variant runs its own signing modes only. A dvt image
-runs only a setup with `signing_mode = dv_share` and refuses a threshold
-or single setup at start ("this image is a DVT build and runs only
-dv_share setups"); a default image runs threshold and single setups and
-refuses dv_share. List the measurements of the variant the setup needs in
+runs only a setup with `signing_mode = dv_share` or `ssv_share` and
+refuses a threshold or single setup at start ("this image is a DVT build
+and runs only dv_share or ssv_share setups"); a default image runs
+threshold and single setups and refuses the other two. List the
+measurements of the variant the setup needs in
 `allowed_image_measurements`: a dvt measurement in a threshold or single
 setup leaves that signer with an image that does not start. HEALTH's
 `variant` shows which one runs.

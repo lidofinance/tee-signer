@@ -35,7 +35,7 @@ func TestUpdatesRefuseOtherModesWithDVT(t *testing.T) {
 		}
 		s.SigningMode = m
 		_, err = NewUpdates(UpdatesOptions{Setup: s, Log: emptyUpdateLog{}, Clock: &fakeClock{}, Logger: quiet})
-		if err == nil || !strings.Contains(err.Error(), "this image is a DVT build and runs only dv_share setups") {
+		if err == nil || !strings.Contains(err.Error(), "this image is a DVT build and runs only dv_share or ssv_share setups") {
 			t.Errorf("signing_mode = %s: got %v", m, err)
 		}
 	}

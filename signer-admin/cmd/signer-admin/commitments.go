@@ -26,9 +26,9 @@ var curveOrder, _ = new(big.Int).SetString("73eda753299d7d483339d80809a1d80553bd
 // split polynomial through t share public keys pks at share IDs ids (t =
 // len(ids)): commitment k is sum_i c_ik * pks[i], where c_ik is
 // coefficient k of the Lagrange basis polynomial of ids[i]. Commitment 0
-// is the full public key. IDs must be distinct and not 0. dv-split is its
-// only user: a Charon cluster lock gives share public keys and no
-// commitments.
+// is the full public key. IDs must be distinct and not 0. dv-split and
+// ssv-split use it: a Charon cluster lock and an SSV keyshares file give
+// share public keys and no commitments.
 func commitmentsFromShares(ids []uint64, pks []cloud.Pubkey) ([]cloud.Pubkey, error) {
 	t := len(ids)
 	if t == 0 || t != len(pks) {

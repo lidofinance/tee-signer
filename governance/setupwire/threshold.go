@@ -73,14 +73,15 @@ func CheckThresholdOn(s *Setup, t, n int) error {
 		if p.Platform == PlatformGCP && !p.SealingKeyRelease.UnsafeSingleKeyAccepted {
 			return fmt.Errorf("threshold 1 of 1 on gcp: a single-node signer on GCP is refused unless its setup accepts the risk (sealing_key_release.unsafe_single_key_accepted = true, signer-admin setup -allow-gcp-unsafe-single-key): %s", UnsafeSingleKeyWarning)
 		}
-	case SigningModeThreshold, SigningModeDVShare:
-		// A dv_share signer holds one share of a Charon split. Its share
-		// alone signs nothing for the validator, so GCP needs no acceptance.
+	case SigningModeThreshold, SigningModeDVShare, SigningModeSSVShare:
+		// A dv_share or ssv_share signer holds one share of a Charon or SSV
+		// split. Its share alone signs nothing for the validator, so GCP
+		// needs no acceptance.
 		if n == 1 {
 			return fmt.Errorf("threshold %d of 1: the setup says signing_mode = %s, so this signer holds shares of splits with n >= 2, never a whole key; a single-node signer needs a setup with signing_mode = single", t, s.SigningMode)
 		}
 	default:
-		return fmt.Errorf("signing_mode %d: unknown, want threshold, single or dv_share", s.SigningMode)
+		return fmt.Errorf("signing_mode %d: unknown, want threshold, single, dv_share or ssv_share", s.SigningMode)
 	}
 	return CheckThreshold(s.Chain.GenesisForkVersion, s.Chain.GenesisValidatorsRoot, t, n)
 }
@@ -94,8 +95,8 @@ func CheckThresholdOn(s *Setup, t, n int) error {
 // rule there.
 func CheckMembers(mode SigningMode, members int) error {
 	switch {
-	case mode != SigningModeSingle && mode != SigningModeThreshold && mode != SigningModeDVShare:
-		return fmt.Errorf("signing_mode %d: unknown, want threshold, single or dv_share", mode)
+	case mode != SigningModeSingle && mode != SigningModeThreshold && !mode.Distributed():
+		return fmt.Errorf("signing_mode %d: unknown, want threshold, single, dv_share or ssv_share", mode)
 	case members < 1:
 		return fmt.Errorf("no signer")
 	case mode == SigningModeSingle && members != 1:
@@ -109,17 +110,21 @@ func CheckMembers(mode SigningMode, members int) error {
 // Two signers on one index hold the same share with their own mark logs,
 // so two signing sets of t may share no runner, which breaks the overlap
 // that CheckThreshold counts on; in a 1 of 1 split both hold the whole
-// key.
-func CheckShareIndices(n int, shares map[string]uint8) error {
+// key. n = 0 sets no upper bound, for an SSV split, whose indices are the
+// operator IDs.
+func CheckShareIndices(n int, shares map[string]uint64) error {
 	names := make([]string, 0, len(shares))
 	for name := range shares {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	by := map[uint8]string{}
+	by := map[uint64]string{}
 	for _, name := range names {
 		i := shares[name]
-		if i < 1 || int(i) > n {
+		switch {
+		case i < 1 && n == 0:
+			return fmt.Errorf("%s: share index 0, want 1 or more", name)
+		case i < 1 || n > 0 && i > uint64(n):
 			return fmt.Errorf("%s: share index %d, want 1 to %d", name, i, n)
 		}
 		if other, ok := by[i]; ok {

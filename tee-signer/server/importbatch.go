@@ -192,8 +192,8 @@ func (s *Server) checkBatchShare(req *backend.SealedImportRequest, pk backend.Pu
 		}
 	}
 	var err error
-	if *secret, err = s.ImportKey.Open(req); err != nil {
-		return backend.Refused(backend.StatusBadKey, "%v", err)
+	if *secret, err = s.openShare(req); err != nil {
+		return err
 	}
 	if got, err := core.PubkeyOf(*secret); err != nil || got != req.SharePubkey {
 		return backend.Refused(backend.StatusBadKey, "decrypted share does not match share_pubkey")

@@ -106,16 +106,24 @@ func cmdProbe(args []string, out io.Writer) error {
 // each validator has its t public commitments (Feldman), commitment 0
 // first, which is the validator key. It holds no secret.
 type splitFile struct {
-	T          uint8            `json:"t"`
-	N          uint8            `json:"n"`
-	Shares     map[string]uint8 `json:"shares"`
-	Validators []splitValidator `json:"validators"`
+	T          uint8             `json:"t"`
+	N          uint8             `json:"n"`
+	Shares     map[string]uint64 `json:"shares"`
+	Validators []splitValidator  `json:"validators"`
 }
 
 // splitValidator is one validator of a split file.
 type splitValidator struct {
 	Pubkey      cloud.Pubkey   `json:"pubkey"`
 	Commitments []cloud.Pubkey `json:"commitments"`
+	// ids, not in the file, are the x coordinates of the public shares in
+	// the lock or keyshares file the validator was read from.
+	ids []uint64
+	// sharePub and enc, not in the file, are one operator's share of a
+	// keyshares file: its key, and the share encrypted to the operator's
+	// RSA key (ssvSplit).
+	sharePub cloud.Pubkey
+	enc      []byte
 }
 
 func readSplit(path string) (*splitFile, error) {
@@ -126,7 +134,9 @@ func readSplit(path string) (*splitFile, error) {
 	if s.T == 0 || s.N < s.T || len(s.Validators) == 0 {
 		return nil, fmt.Errorf("%s: want t, n with 1 <= t <= n and at least one validator", path)
 	}
-	if err := setupwire.CheckShareIndices(int(s.N), s.Shares); err != nil {
+	// No bound here: an index above n is an SSV operator ID, which
+	// import-draft takes for an ssv_share signer only.
+	if err := setupwire.CheckShareIndices(0, s.Shares); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	for i, v := range s.Validators {
@@ -244,6 +254,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	outPath := fs.String("out", "import.bin", "the order body to sign; the target's setup and locked values in force go to the same name with .active")
 	allowGCPSingle := fs.Bool("allow-gcp-unsafe-single-key", false, "confirm a 1 of 1 order to a GCP signer whose setup accepts it; UNSAFE: "+setupwire.UnsafeSingleKeyWarning)
 	lockPath := fs.String("lock", "", "for a dv_share signer (required): the Charon cluster-lock.json the split file came from")
+	ksPath := fs.String("keyshares", "", "for an ssv_share signer (required): the SSV keyshares file the split file came from")
 	beacon := fs.String("beacon", "", "for a dv_share signer: a beacon node API URL for the chain check; refuse a share key that is a validator, warn on a group key that is not an active one (on a prod chain: refuse)")
 	chainFile := fs.String("chain-file", "", "for a dv_share signer: the chain check offline, from the file of signer-admin chain-export (at most 24h old)")
 	yes := fs.Bool("yes", false, "for a dv_share signer on a non-prod chain: confirm without a question that the keys are shares from a Charon cluster when no chain check backs them")
@@ -251,7 +262,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 || *target == "" || *splitPath == "" {
-		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]")
+		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json|-keyshares FILE [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]")
 	}
 	split, err := readSplit(*splitPath)
 	if err != nil {
@@ -263,8 +274,17 @@ func cmdImportDraft(args []string, out io.Writer) error {
 		return err
 	}
 	m := c.members[0]
+	// Share indices 1 to n; an ssv_share split has SSV operator IDs, which
+	// may be above n (order v2).
+	bound := int(split.N)
+	if m.setup.SigningMode == setupwire.SigningModeSSVShare {
+		bound = 0
+	}
+	if err := setupwire.CheckShareIndices(bound, split.Shares); err != nil {
+		return fmt.Errorf("%s: %w", *splitPath, err)
+	}
 	idx, ok := split.Shares[m.name]
-	if !ok || idx == 0 || idx > split.N {
+	if !ok {
 		return fmt.Errorf("%s: no share index 1 to %d for %s", *splitPath, split.N, m.name)
 	}
 	// The target's own rule, so an order its runner refuses is not drafted
@@ -276,19 +296,24 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	if err := setupwire.CheckThresholdOn(m.setup, int(split.T), int(split.N)); err != nil {
 		return fmt.Errorf("%s (signing_mode %s): %w", m.name, m.setup.SigningMode, err)
 	}
-	if m.setup.SigningMode != setupwire.SigningModeDVShare {
-		if *lockPath != "" || *beacon != "" || *chainFile != "" || *yes {
-			return fmt.Errorf("%s: -lock, -beacon, -chain-file and -yes are for a dv_share signer, its setup says signing_mode = %s", m.name, m.setup.SigningMode)
+	if !m.setup.SigningMode.Distributed() {
+		if *lockPath != "" || *ksPath != "" || *beacon != "" || *chainFile != "" || *yes {
+			return fmt.Errorf("%s: -lock, -keyshares, -beacon, -chain-file and -yes are for a dv_share or ssv_share signer, its setup says signing_mode = %s", m.name, m.setup.SigningMode)
 		}
 	} else {
-		if *lockPath == "" {
-			return fmt.Errorf("%s: a dv_share signer: -lock is required, the Charon cluster lock the split file came from", m.name)
+		ls, from, err := sourceSplit(m.setup.SigningMode, *lockPath, *ksPath, idx)
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.name, err)
 		}
-		shares, err := checkLockSplit(split, *lockPath, idx)
+		shares, err := checkLockSplit(split, ls, from, idx)
 		if err != nil {
 			return err
 		}
-		fprintf(out, "%s: %d validators of the split are in the lock, share %d of each is the lock's public share\n", *lockPath, len(shares), idx)
+		what := "lock"
+		if m.setup.SigningMode == setupwire.SigningModeSSVShare {
+			what = "keyshares file"
+		}
+		fprintf(out, "%s: %d validators of the split are in the %s, share %d of each is the %s's public share\n", from, len(shares), what, idx, what)
 		if err := checkDVChain(m.name, &m.setup.Chain, shares, *beacon, *chainFile, *yes, out); err != nil {
 			return err
 		}
@@ -432,6 +457,18 @@ type share struct {
 	// and the slashing protection file names it by: the share's own key,
 	// for a share filed under its group key (fileDVShares).
 	markKey cloud.Pubkey
+	// enc, if set, is the share of a keyshares file, encrypted to the SSV
+	// operator key, in place of secret: sharePub is its key (ssvShares).
+	enc []byte
+}
+
+// pub is the share's public key: the secret's, or for an encrypted share
+// the key its file gives, which the runner checks after it decrypts.
+func (s *share) pub() (cloud.Pubkey, error) {
+	if s.enc != nil {
+		return s.sharePub, nil
+	}
+	return core.PubkeyOf(s.secret)
 }
 
 // readShares reads the shares file: one share per line, either
@@ -524,11 +561,11 @@ func checkShareIndex(sharesPath string, shares []share, split *splitFile, o *imp
 		if !ok {
 			continue // reported in the import loop, as before
 		}
-		sp, err := core.PubkeyOf(s.secret)
+		sp, err := s.pub()
 		if err != nil {
 			continue // reported in the import loop
 		}
-		want, err := threshold.FeldmanEval(comm, uint64(o.Body.ShareIndex))
+		want, err := threshold.FeldmanEval(comm, o.Body.ShareIndex)
 		if err != nil {
 			return fmt.Errorf("commitments of %s: %w", s.pubkey, err)
 		}
@@ -578,6 +615,7 @@ func cmdImport(args []string, out io.Writer) error {
 	connPath := fs.String("conn", "", "in place of -cluster and -signer: the runner's connection file (cloud.json), for a runner outside a cluster.json")
 	orderPath := fs.String("order", "", "the signed import order (import.signed); a runner with a setup takes no share without one")
 	sharesPath := fs.String("shares", "", "the shares file: one share per line, mode 0600")
+	ksPath := fs.String("keyshares", "", "for an ssv_share signer, in place of -shares: the SSV keyshares file; each share of the order's operator goes to the runner as the file holds it, encrypted to the operator key, and the runner decrypts it")
 	commPath := fs.String("commitments", "", "with -order: the split file of import-draft, for each validator's commitments")
 	skip := fs.Bool("skip-loaded", false, "leave out the shares whose validator the runner holds already")
 	icPath := fs.String("interchange", "", "EIP-3076 slashing protection file (format 5): each share goes in with its validator's maxima, so the runner refuses everything at or below them")
@@ -589,10 +627,10 @@ func cmdImport(args []string, out io.Writer) error {
 		return err
 	}
 	byCluster := *cf.path != "" || *target != ""
-	if fs.NArg() != 0 || *sharesPath == "" || byCluster == (*connPath != "") || byCluster && (*cf.path == "" || *target == "") ||
+	if fs.NArg() != 0 || (*sharesPath == "") == (*ksPath == "") || byCluster == (*connPath != "") || byCluster && (*cf.path == "" || *target == "") ||
 		(*orderPath == "") != (*commPath == "") || *chainPath != "" && byCluster || *updatesPath != "" && *chainPath == "" {
 		return errors.New("usage: signer-admin import (-cluster cluster.json -signer NAME | -conn cloud.json [-setup FILE [-updates DIR]]) " +
-			"[-order import.signed -commitments FILE] -shares FILE [-interchange FILE] [-skip-loaded]")
+			"[-order import.signed -commitments FILE] -shares FILE|-keyshares FILE [-interchange FILE] [-skip-loaded]")
 	}
 	// The shares file is plaintext: no core dumps from here on.
 	if err := lockdown.Secrets(os.Stderr); err != nil {
@@ -706,7 +744,23 @@ func cmdImport(args []string, out io.Writer) error {
 			return fmt.Errorf("%s: genesis_validators_root %s is not the runner's chain %s (refusing)", *icPath, ic.gvr, gvr)
 		}
 	}
-	shares, err := readShares(*sharesPath)
+	// An ssv_share runner opens its shares with the SSV operator key, so
+	// they go to it as the keyshares file holds them and no tool decrypts
+	// one.
+	var shares []share
+	switch ssv := mode == setupwire.SigningModeSSVShare; {
+	case ssv && *ksPath == "":
+		return fmt.Errorf("%s is an ssv_share signer: it takes its shares from the keyshares file, encrypted to the operator key (-keyshares FILE, not -shares)", name)
+	case !ssv && *ksPath != "":
+		return fmt.Errorf("-keyshares is for an ssv_share signer; %s takes a shares file (-shares)", name)
+	case ssv && o == nil:
+		return errors.New("-keyshares needs -order and -commitments: the order names the operator ID whose shares go in")
+	case ssv:
+		*sharesPath = *ksPath // named in the errors
+		shares, err = ssvShares(*ksPath, o.Body.ShareIndex)
+	default:
+		shares, err = readShares(*sharesPath)
+	}
 	if err != nil {
 		return err
 	}
@@ -716,7 +770,7 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}()
 	if o != nil {
-		n, err := fileDVShares(shares, split, o.Body.ShareIndex, mode == setupwire.SigningModeDVShare)
+		n, err := fileDVShares(shares, split, o.Body.ShareIndex, mode.Distributed())
 		if err != nil {
 			return err
 		}
@@ -793,7 +847,7 @@ func cmdImport(args []string, out io.Writer) error {
 			skipped++
 			continue
 		}
-		sp, err := core.PubkeyOf(s.secret)
+		sp, err := s.pub()
 		if err != nil || s.sharePub != (cloud.Pubkey{}) && sp != s.sharePub {
 			failed = true
 			fprintf(out, "%s %s: the share is not a valid BLS secret key of its share pubkey\n", name, s.pubkey)
@@ -829,8 +883,12 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 		if batched {
 			extra.Pubkey, extra.SharePubkey, extra.Index, extra.Interchange, extra.Order = s.pubkey, sp, s.index, req.Interchange, nil
+			extra.Sealed = s.enc
 			batch, secrets = append(batch, *extra), append(secrets, s.secret)
 			continue
+		}
+		if s.enc != nil {
+			return fmt.Errorf("%s does not take IMPORT_SHARES_SEALED, which carries the shares of a keyshares file", name)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), *cf.timeout)
 		k, err := ac.ImportShareSealedWith(ctx, req, sp, cl.Verify, extra)
@@ -846,7 +904,11 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}
 	if len(batch) > 0 {
-		n, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
+		how := "sealed to the attested import key"
+		if *ksPath != "" {
+			how = "encrypted to the operator key, as in the keyshares file"
+		}
+		n, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, how, len(shares) <= 16)
 		imported += n
 		if err != nil {
 			failed = true
@@ -860,12 +922,14 @@ func cmdImport(args []string, out io.Writer) error {
 	return nil
 }
 
-// importBatches seals the shares of batch to the runner's import key and
+// importBatches seals the shares of batch to the runner's import key (a
+// share that comes encrypted to the SSV operator key goes as it is) and
 // sends them in IMPORT_SHARES_SEALED requests under order, one after
 // another, until one is refused. Each request is stored all or none. It
-// returns how many shares the runner took; each one if list is set.
+// returns how many shares the runner took; each one if list is set, with
+// how it went.
 func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte, batch []cloud.SealedImportRequest, secrets [][32]byte,
-	timeout time.Duration, out io.Writer, name string, list bool) (int, error) {
+	timeout time.Duration, out io.Writer, name, how string, list bool) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	batches, err := ac.SealBatches(ctx, order, batch, secrets, cl.Verify)
 	cancel()
@@ -883,7 +947,7 @@ func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte
 		}
 		for _, k := range keys {
 			if list {
-				fprintf(out, "%s imported %s share_pubkey %s index %d (sealed to the attested import key, batch %d)\n", name, k.Pubkey, k.SharePubkey, k.Index, i+1)
+				fprintf(out, "%s imported %s share_pubkey %s index %d (%s, batch %d)\n", name, k.Pubkey, k.SharePubkey, k.Index, how, i+1)
 			}
 		}
 		done += len(keys)

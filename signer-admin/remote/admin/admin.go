@@ -137,7 +137,9 @@ func (c *Client) BatchImport(ctx context.Context) (bool, error) {
 // (one IDENTITY, checked by verify) and splits them into batches that fit
 // IMPORT_SHARES_SEALED under order: wireadmin.MaxBatch shares and one
 // frame each. reqs[i] carries share i's header and split, secrets[i] its
-// secret, which is not modified; Order and Sealed of reqs are ignored.
+// secret, which is not modified; Order of reqs is ignored. A request
+// that comes with Sealed keeps it and its secret is not read: an SSV
+// share, encrypted to the operator key the runner holds.
 func (c *Client) SealBatches(ctx context.Context, order []byte, reqs []backend.SealedImportRequest, secrets [][32]byte,
 	verify remote.VerifyFunc) ([][]backend.SealedImportRequest, error) {
 	id, err := c.verifiedIdentity(ctx, verify)
@@ -149,8 +151,10 @@ func (c *Client) SealBatches(ctx context.Context, order []byte, reqs []backend.S
 	for i := range reqs {
 		r := reqs[i]
 		r.Order = nil
-		if r.Sealed, err = sealedimport.Seal(id, &r, &secrets[i]); err != nil {
-			return nil, err
+		if r.Sealed == nil {
+			if r.Sealed, err = sealedimport.Seal(id, &r, &secrets[i]); err != nil {
+				return nil, err
+			}
 		}
 		// The frame body holds 6 header bytes and the payload.
 		if n := wireadmin.BatchShareLen(&r); size+n > wire.MaxFrame-6 || len(out[len(out)-1]) == wireadmin.MaxBatch {
@@ -187,4 +191,24 @@ func (c *Client) ImportSealed(ctx context.Context, req *backend.SealedImportRequ
 		return backend.ValidatorKey{}, err
 	}
 	return wire.DecodeKey(b)
+}
+
+// ImportOperatorKey seals the SSV operator's RSA private key (PKCS #1
+// DER) to the runner's attested import key (one IDENTITY, checked by
+// verify) and sends it (IMPORT_OPERATOR_KEY_SEALED). It returns the
+// public key the runner now holds (PKIX DER). key is not modified.
+func (c *Client) ImportOperatorKey(ctx context.Context, key []byte, verify remote.VerifyFunc) ([]byte, error) {
+	id, err := c.verifiedIdentity(ctx, verify)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := sealedimport.SealBytes(id, wireadmin.OperatorKeyAAD, key)
+	if err != nil {
+		return nil, err
+	}
+	p, err := wireadmin.EncodeImportOperatorKey(sealed)
+	if err != nil {
+		return nil, err
+	}
+	return c.RoundTrip(ctx, wireadmin.TypeImportOperatorKey, p)
 }

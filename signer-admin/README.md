@@ -198,3 +198,56 @@ A partial exit needs the validator index, so the steps repeat for each deposit b
    `charon exit fetch` writes `exit-<pubkey>.json`, the beacon API body the ejector reads, with mode 0600; make the files readable by the user the ejector runs as.
 
 Security: after step 4 every operator's ejector folder holds the full exit of every validator of the cluster, as in the stock Obol and Lido flow. Whoever can read one operator's folder can exit all of those validators, so the stored exits are 1 of n whatever t is. The signer keeps the share and the partial signing behind the admin certificate, but does not change this part. The advice above to keep only a few pre-signed exits does not fit this flow.
+
+## SSV operators (signing_mode = ssv_share)
+
+A signer with `signing_mode = ssv_share` holds one SSV operator's share of each validator and the operator's RSA key, and serves the operator's SSV node through the gateway's ssv-signer API (`ssv_api: true`, one signer per gateway; the node sets `SSVSigner.Endpoint` and keeps no operator key). It signs as a dv_share signer does, and only it takes the operator key and an SSV operator ID as share index. Like dv_share, it runs on a runner built with the tag `dvt`.
+
+The SSV network encrypts each share to the operator's RSA key in the keyshares file, and the file goes on chain at registration. No tool here decrypts a share: the signer holds the operator key and opens each share inside the TEE, so no share exists in plaintext outside it.
+
+1. A setup with `signing_mode = ssv_share`.
+2. The operator key first, since the signer opens its shares with it (ssv-node's encrypted keystore with `-password-file`, of mode 0600, its base64 PEM, or PEM):
+
+   ```
+   signer-admin ssv-operator-key -cluster cluster.json -signer NAME -operator-key FILE [-password-file FILE]
+   ```
+
+   It seals the key to the signer, which refuses another while it holds one, and prints the public key, which must be the one registered for the operator ID.
+3. From the keyshares file (ssv-keys or SSV DKG), which is public:
+
+   ```
+   signer-admin ssv-split -keyshares keyshares.json -operator-id ID -signer NAME -out split.json
+   ```
+
+   For each validator of the operator, ssv-split computes the commitments from the first t share keys (an SSV share's x coordinate is its operator ID; t is 3 of 4, 5 of 7, 7 of 10, 9 of 13), checks that commitment 0 is the validator key and every share key is their value at its operator ID, and checks the signature at the start of the shares data: the validator key's, over the file's `ownerAddress` and `ownerNonce`, without which an SSV node skips the registration. A file that fails any check writes nothing. ssv-split takes no key and writes no secret.
+4. `import-draft -split split.json -keyshares keyshares.json [-beacon URL | -chain-file chain.json] [-yes]`: `-keyshares` takes the place of `-lock`, and the chain check is the same (`chain-export -keyshares` for `-chain-file`). On a prod chain every validator must be deposited first. The approvers check each validator key as for Charon shares: it is a validator of this operator's cluster. Then approvals and `assemble`, as above. The operator ID is the share index of the split file and of the order (`show` prints it as `share_index`), whatever its size: an index above n makes a version 2 order, which only an ssv_share runner takes.
+5. `import -order import.signed -commitments split.json -keyshares keyshares.json`: `-keyshares` takes the place of `-shares`. Each share of the order's operator goes to the signer as the file holds it. The signer decrypts it with the operator key, checks it against the share key the order fixes, and seals it. A ciphertext that is not that share is refused, with one answer whatever it holds.
+6. Register the validators on the SSV network only now (below).
+
+The operator key stays offline, kept as validator keys are kept. The signer never gives it out, and after step 2 the copy has one purpose: recovery (a new runner state takes it again, then its shares from the keyshares files). It was made outside the TEE, so the TEE protects the shares only as far as the copies of the operator keys are protected: the encrypted shares are on chain, whoever holds one operator's key reads that operator's share of every validator, and t operators' keys give the validator keys. Generate keyshares in batches and register them on chain in the order of the owner's nonce.
+
+Order: deposit, import, then register on SSV. The node adds a share when it sees the validator's ValidatorAdded event, and at each start it checks that the signer lists every share it knows. The gateway takes no share from the node. It answers `duplicate` for a share the signer holds. For one the signer does not hold it answers 503, and the node stops, for every validator it runs, and restarts into the same event until an admin has imported the share; the gateway's log names the share ("the node adds shares the signer does not hold"). The node leaves no milder answer: it takes `imported` and `duplicate` only, an `error` status stops it as the 503 does, a 422 makes it drop the validator for good, and `imported` for a share not held would stop it at its next start. So import each batch before its registration, register it before its validators activate, and keep the operator private (a whitelist of owner addresses): anyone can register a validator with a public operator, and a share no admin can import would keep the node down. `/v1/operator/encrypt` and `/decrypt` are not served, so the node keeps its p2p key unencrypted, as with ssv-signer releases before them.
+
+As for Charon shares, there is no reshare and no removal: a validator removed on SSV stays in the signer (the gateway answers `deleted` to the node, the only status it takes, says in the answer's message that the share is kept, and logs it), and a cluster that changes operators needs new validators.
+
+### Exits of ssv_share keys
+
+The signer signs an exit for the admin role only, so the SSV network's own exit (`exitValidator`, which the node signs through the ssv-signer API) is refused. An SSV validator exits as a threshold split does, with `exit -partial-out` and `exit-combine`; the dv_share route through the Obol API does not apply. Neither reads the keyshares file: the split file of ssv-split gives t, the commitments and the operator ID.
+
+1. Each operator, with its admin certificate and its own split file:
+
+   ```
+   signer-admin exit -cluster cluster.json -signers NAME -split split.json -pubkey 0x<validator key> -index N -epoch E -partial-out NAME-exit.json
+   ```
+
+   Every operator uses the same index and epoch. The file holds the partial signature with the operator ID as its share index; it is not secret.
+2. One operator gathers t files and combines them offline. exit-combine takes a partial of a signer the split file names, at its index, so the split file it gets names every operator's signer: copy the split file and set its `shares` to each operator's signer name and operator ID (`{"op-a": 1041, "op-b": 1042, "ours": 1043}`). The other fields are the same in every operator's split file of one keyshares file.
+
+   ```
+   signer-admin exit-combine -split all-operators.json -out exit.json op-a-exit.json op-b-exit.json ours-exit.json
+   ```
+
+   It checks each partial under the share key that the commitments give for its operator ID, combines t of them and checks the exit under the validator key.
+3. Broadcast with `curl -X POST -H 'Content-Type: application/json' --data @exit.json BEACON/eth/v1/beacon/pool/voluntary_exits`, or leave the file to the validator ejector.
+
+Lido asks for an exit with an oracle report and expects it broadcast in time; the ejector is not required. The operators may sign and combine when the request lands, so no full exit waits on disk. A stored full exit is 1 of n: whoever reads it can exit that validator.

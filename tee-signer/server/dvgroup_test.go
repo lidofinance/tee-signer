@@ -23,10 +23,10 @@ type dvShare struct {
 	groupSk, sk [32]byte
 	group, pk   backend.Pubkey
 	commitments []backend.Pubkey
-	index       uint8
+	index       uint64
 	otherSk     [32]byte // another share of the same split
 	otherPk     backend.Pubkey
-	otherIndex  uint8
+	otherIndex  uint64
 }
 
 func newDVShare(t *testing.T) *dvShare {
