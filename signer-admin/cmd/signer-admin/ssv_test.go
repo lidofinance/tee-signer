@@ -21,6 +21,7 @@ import (
 
 	"github.com/lidofinance/tee-signer/governance/importorder"
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
+	"github.com/lidofinance/tee-signer/signer-admin/internal/blstest"
 	"github.com/lidofinance/tee-signer/signer-core/core"
 	"github.com/lidofinance/tee-signer/signer-core/software"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
@@ -32,9 +33,14 @@ import (
 type ssvCluster struct {
 	ids     []uint64
 	groups  []cloud.Pubkey
+	sks     [][32]byte
 	secrets [][][32]byte
 	ops     []*rsa.PrivateKey
 }
+
+// ssvOwner owns the test clusters: an address with letters of both cases
+// in its EIP-55 form. Validator v is registered at owner nonce v.
+const ssvOwner = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 
 func newSSVCluster(t *testing.T, vals int, ids ...uint64) *ssvCluster {
 	t.Helper()
@@ -56,7 +62,7 @@ func newSSVCluster(t *testing.T, vals int, ids ...uint64) *ssvCluster {
 		for _, s := range shares {
 			secs = append(secs, s.Secret)
 		}
-		c.groups, c.secrets = append(c.groups, pk), append(c.secrets, secs)
+		c.groups, c.sks, c.secrets = append(c.groups, pk), append(c.sks, sk), append(c.secrets, secs)
 	}
 	for range ids {
 		k, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -77,31 +83,51 @@ func (c *ssvCluster) sharePub(t *testing.T, v, i int) cloud.Pubkey {
 	return pk
 }
 
-// keyshares writes the keyshares file; change, if set, edits each
-// validator's shares data first.
+// keyshares writes the keyshares file as ssv-keys does, owned by
+// ssvOwner; change, if set, edits each validator's shares data first.
 func (c *ssvCluster) keyshares(t *testing.T, path string, change func(data []byte)) string {
+	t.Helper()
+	return c.keysharesOwned(t, path, strings.ToLower(ssvOwner), 0, change)
+}
+
+// keysharesOwned is keyshares with the file's owner address and the nonce
+// of validator 0; the signatures are over ssvOwner and nonces from 0.
+func (c *ssvCluster) keysharesOwned(t *testing.T, path, owner string, nonce uint64, change func(data []byte)) string {
 	t.Helper()
 	var shares []any
 	for v := range c.groups {
-		data := make([]byte, 96)
+		msg, err := ownerMessage(ssvOwner, uint64(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := blstest.Sign(c.sks[v], msg)
+		data := slices.Clone(sig[:])
 		for i := range c.ids {
 			pk := c.sharePub(t, v, i)
 			data = append(data, pk[:]...)
 		}
 		for i := range c.ids {
-			ct, err := rsa.EncryptPKCS1v15(rand.Reader, &c.ops[i].PublicKey, fmt.Appendf(nil, "0x%x", c.secrets[v][i]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			data = append(data, ct...)
+			data = append(data, c.encrypt(t, i, fmt.Appendf(nil, "0x%x", c.secrets[v][i]))...)
 		}
 		if change != nil {
 			change(data)
 		}
-		shares = append(shares, map[string]any{"payload": map[string]any{
-			"publicKey": c.groups[v].String(), "operatorIds": c.ids, "sharesData": fmt.Sprintf("0x%x", data)}})
+		shares = append(shares, map[string]any{
+			"data": map[string]any{"ownerNonce": nonce + uint64(v), "ownerAddress": owner, "publicKey": c.groups[v].String()},
+			"payload": map[string]any{
+				"publicKey": c.groups[v].String(), "operatorIds": c.ids, "sharesData": fmt.Sprintf("0x%x", data)}})
 	}
-	return writeJSONFile(t, path, map[string]any{"shares": shares})
+	return writeJSONFile(t, path, map[string]any{"version": "v1.1.0", "shares": shares})
+}
+
+// encrypt is plain encrypted to operator i's key, as a share is.
+func (c *ssvCluster) encrypt(t *testing.T, i int, plain []byte) []byte {
+	t.Helper()
+	ct, err := rsa.EncryptPKCS1v15(rand.Reader, &c.ops[i].PublicKey, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ct
 }
 
 // opKeyFile writes operator i's key as ssv-node's unencrypted form.
@@ -150,48 +176,49 @@ func (c *ssvCluster) opKeystoreFile(t *testing.T, path string, i int) (string, s
 	return path, pw
 }
 
-// noSecretChecks lets ssv-split write its shares file outside tmpfs, with
-// no swap whatever the test host has.
-func noSecretChecks(t *testing.T, dir string) {
-	t.Helper()
-	oldFS, oldSwaps := splitOutFS, splitSwaps
-	t.Cleanup(func() { splitOutFS, splitSwaps = oldFS, oldSwaps })
-	splitOutFS = func(string) error { return nil }
-	splitSwaps = writeFile(t, filepath.Join(dir, "swaps"), "Filename\tType\tSize\tUsed\tPriority\n")
-}
-
-// ssv-split checks a keyshares file and decrypts one operator's shares,
-// from a PEM key or from ssv-node's encrypted keystore, at operator IDs
-// above n as on a live network. A file that fails writes nothing.
+// ssv-split checks a keyshares file and writes the split file of one
+// operator, at operator IDs above n as on a live network. It takes no
+// operator key and decrypts nothing: the operator's shares stay as the
+// file holds them, for import -keyshares. A file that fails writes
+// nothing.
 func TestSSVSplit(t *testing.T) {
 	dir := t.TempDir()
-	noSecretChecks(t, dir)
 	c := newSSVCluster(t, 3, 501, 502, 503, 504)
 	ks := c.keyshares(t, filepath.Join(dir, "keyshares.json"), nil)
-	key := c.opKeyFile(t, filepath.Join(dir, "op502.key"), 1)
-	ksKey, pw := c.opKeystoreFile(t, filepath.Join(dir, "op502.json"), 1)
-	for _, k := range [][]string{{"-operator-key", key}, {"-operator-key", ksKey, "-password-file", pw}} {
-		splitPath, sharesPath := filepath.Join(t.TempDir(), "split.json"), filepath.Join(t.TempDir(), "shares.txt")
-		args := append([]string{"ssv-split", "-keyshares", ks, "-operator-id", "502", "-signer", "d1", "-out", splitPath, "-shares", sharesPath}, k...)
-		wantIn(t, mustTool(t, args...), "3 validators of operator 502, 3 of 4")
-		sf, err := readSplit(splitPath)
-		if err != nil || sf.Shares["d1"] != 502 || len(sf.Validators) != 3 || sf.Validators[1].Pubkey != c.groups[1] {
-			t.Fatalf("split: %+v, %v", sf, err)
-		}
-		shares, err := readShares(sharesPath)
-		if err != nil || len(shares) != 3 || shares[0].pubkey != c.groups[0] || shares[0].sharePub != c.sharePub(t, 0, 1) || shares[0].secret != c.secrets[0][1] {
-			t.Fatalf("shares file: %v", err)
-		}
+	splitPath := filepath.Join(dir, "split.json")
+	wantIn(t, mustTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "502", "-signer", "d1", "-out", splitPath),
+		"3 validators of operator 502, 3 of 4", "every owner signature is the validator key's", "no secret")
+	sf, err := readSplit(splitPath)
+	if err != nil || sf.Shares["d1"] != 502 || len(sf.Validators) != 3 || sf.Validators[1].Pubkey != c.groups[1] {
+		t.Fatalf("split: %+v, %v", sf, err)
+	}
+	if raw := mustRead(t, splitPath); strings.Contains(string(raw), "enc") || len(raw) > 4096 {
+		t.Fatalf("the split file holds more than the commitments:\n%s", raw)
+	}
+	// The shares of the import: operator 502's, still encrypted to its key.
+	shares, err := ssvShares(ks, 502)
+	if err != nil || len(shares) != 3 || shares[0].pubkey != c.groups[0] || shares[0].sharePub != c.sharePub(t, 0, 1) ||
+		shares[0].markKey != shares[0].sharePub || shares[0].secret != [32]byte{} {
+		t.Fatalf("shares of operator 502: %+v, %v", shares, err)
+	}
+	plain, err := rsa.DecryptPKCS1v15(nil, c.ops[1], shares[2].enc)
+	if err != nil || string(plain) != fmt.Sprintf("0x%x", c.secrets[2][1]) {
+		t.Fatalf("share 2 of operator 502 is not the file's ciphertext: %v", err)
+	}
+	if _, err := rsa.DecryptPKCS1v15(nil, c.ops[2], shares[2].enc); err == nil {
+		t.Fatal("operator 503's key opens operator 502's share")
 	}
 
-	wrongPw := writeFile(t, filepath.Join(dir, "wrong.password"), "wrong\n")
-	if err := os.Chmod(wrongPw, 0o600); err != nil {
-		t.Fatal(err)
+	edit := func(name string, change func(payload, data map[string]any)) string {
+		var f struct{ Shares []map[string]map[string]any }
+		if err := json.Unmarshal(mustRead(t, ks), &f); err != nil {
+			t.Fatal(err)
+		}
+		change(f.Shares[1]["payload"], f.Shares[1]["data"])
+		return writeJSONFile(t, filepath.Join(dir, name+".json"), map[string]any{"shares": f.Shares})
 	}
-	bad := c.keyshares(t, filepath.Join(dir, "bad.json"), func(data []byte) { data[96+48*3+5] ^= 1 })
-	other := c.opKeyFile(t, filepath.Join(dir, "op3.key"), 2)
 	var f struct{ Shares []any }
-	if raw, err := os.ReadFile(ks); err != nil || json.Unmarshal(raw, &f) != nil {
+	if err := json.Unmarshal(mustRead(t, ks), &f); err != nil {
 		t.Fatal(err)
 	}
 	twice := writeJSONFile(t, filepath.Join(dir, "twice.json"), map[string]any{"shares": append(f.Shares, f.Shares[0])})
@@ -199,53 +226,85 @@ func TestSSVSplit(t *testing.T) {
 	for i := range ids16 {
 		ids16[i] = uint64(495 + i)
 	}
-	big := writeJSONFile(t, filepath.Join(dir, "16.json"), map[string]any{"shares": []any{map[string]any{"payload": map[string]any{
-		"publicKey": c.groups[0].String(), "operatorIds": ids16, "sharesData": "0x00"}}}})
-	openPw := writeFile(t, filepath.Join(dir, "open.password"), "op-password\n")
-	long := c.keyshares(t, filepath.Join(dir, "long.json"), func(data []byte) {
-		ct, err := rsa.EncryptPKCS1v15(rand.Reader, &c.ops[1].PublicKey, []byte("0x"+strings.Repeat("ab", 33)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		copy(data[96+48*4+len(ct):], ct) // operator 502's slot
-	})
+	sharesData := func(p map[string]any) string { return p["sharesData"].(string) }
 	for _, x := range []struct {
-		name string
-		args []string
-		want string
+		name, file, want string
 	}{
-		{"another operator's key", []string{"-keyshares", ks, "-operator-key", other}, "does not decrypt"},
-		{"a wrong keystore password", []string{"-keyshares", ks, "-operator-key", ksKey, "-password-file", wrongPw}, "checksum mismatch"},
-		{"a share key off the polynomial", []string{"-keyshares", bad, "-operator-key", key}, "not on the polynomial"},
-		{"a validator listed twice", []string{"-keyshares", twice, "-operator-key", key}, "listed twice"},
-		{"an operator of no validator", []string{"-keyshares", ks, "-operator-key", key, "-operator-id", "9"}, "no validator of operator 9"},
-		{"a decrypted share of 33 bytes", []string{"-keyshares", long, "-operator-key", key}, "not 32 bytes of hex"},
-		{"more than 13 operators", []string{"-keyshares", big, "-operator-key", key, "-operator-id", "502"}, "want 4, 7, 10 or 13"},
-		{"a password file others can read", []string{"-keyshares", ks, "-operator-key", ksKey, "-password-file", openPw}, "chmod 600"},
+		{"a share key off the polynomial", c.keyshares(t, filepath.Join(dir, "bad.json"), func(data []byte) { data[96+48*3+5] ^= 1 }), "not on the polynomial"},
+		{"a validator listed twice", twice, "listed twice"},
+		{"more than 13 operators", edit("16", func(p, _ map[string]any) { p["operatorIds"] = ids16 }), "validator 2: operator IDs"},
+		{"operator IDs out of order", edit("order", func(p, _ map[string]any) { p["operatorIds"] = []uint64{501, 503, 502, 504} }), "want 4, 7, 10 or 13 distinct IDs above 0, ascending"},
+		{"an operator ID twice", edit("dup", func(p, _ map[string]any) { p["operatorIds"] = []uint64{501, 502, 502, 504} }), "distinct IDs"},
+		{"an operator ID of 0", edit("zero", func(p, _ map[string]any) { p["operatorIds"] = []uint64{0, 502, 503, 504} }), "IDs above 0"},
+		{"five operators", edit("five", func(p, _ map[string]any) { p["operatorIds"] = []uint64{501, 502, 503, 504, 505} }), "want 4, 7, 10 or 13"},
+		{"a cluster of another size", edit("seven", func(p, _ map[string]any) { p["operatorIds"] = []uint64{501, 502, 503, 504, 505, 506, 507} }), "run ssv-split per cluster size"},
+		{"shares data that is not hex", edit("nothex", func(p, _ map[string]any) { p["sharesData"] = "0xzz" }), "sharesData: want hex"},
+		{"shares data cut short", edit("short", func(p, _ map[string]any) { p["sharesData"] = sharesData(p)[:len(sharesData(p))-2] }), "bytes for 4 operators"},
+		{"shares data with no shares", edit("empty", func(p, _ map[string]any) { p["sharesData"] = sharesData(p)[:2+2*(96+48*4)] }), "bytes for 4 operators"},
+		{"a signature of another key", c.keyshares(t, filepath.Join(dir, "sig.json"), func(data []byte) { data[40] ^= 1 }), "is not the validator key's over owner"},
+		{"another owner", c.keysharesOwned(t, filepath.Join(dir, "owner.json"), "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", 0, nil), "an SSV node would skip this registration"},
+		{"another owner nonce", c.keysharesOwned(t, filepath.Join(dir, "nonce.json"), ssvOwner, 7, nil), "and nonce 7"},
+		{"an owner address that is not one", edit("addr", func(_, d map[string]any) { d["ownerAddress"] = "0x1234" }), "ownerAddress: want an address of 20 bytes of hex"},
+		{"no owner", edit("noowner", func(_, d map[string]any) { delete(d, "ownerAddress") }), "no data.ownerAddress and data.ownerNonce"},
+		{"no owner nonce", edit("nononce", func(_, d map[string]any) { delete(d, "ownerNonce") }), "no data.ownerAddress and data.ownerNonce"},
 	} {
-		splitPath, sharesPath := filepath.Join(t.TempDir(), "split.json"), filepath.Join(t.TempDir(), "shares.txt")
-		args := append([]string{"ssv-split", "-operator-id", "502", "-signer", "d1", "-out", splitPath, "-shares", sharesPath}, x.args...)
-		wantIn(t, failTool(t, args...), x.want)
-		for _, p := range []string{splitPath, sharesPath} {
-			if _, err := os.Stat(p); err == nil {
-				t.Fatalf("%s: %s written", x.name, p)
+		out := filepath.Join(t.TempDir(), "split.json")
+		wantIn(t, failTool(t, "ssv-split", "-keyshares", x.file, "-operator-id", "502", "-signer", "d1", "-out", out), x.want)
+		if _, err := os.Stat(out); err == nil {
+			t.Fatalf("%s: %s written", x.name, out)
+		}
+	}
+	wantIn(t, failTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "9", "-signer", "d1", "-out", filepath.Join(dir, "none.json")), "no validator of operator 9")
+	// The decryption left ssv-split with its flags.
+	wantIn(t, failTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "502", "-signer", "d1", "-operator-key", "op.key"), "flag provided but not defined")
+}
+
+// The address the validator key signs is in EIP-55 case, whatever case
+// the keyshares file has (the vectors of EIP-55).
+func TestEIP55(t *testing.T) {
+	for _, want := range []string{
+		"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+		"0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB", "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+	} {
+		for _, in := range []string{want, strings.ToLower(want), strings.ToUpper(want[2:])} {
+			if got, err := eip55(in); err != nil || got != want {
+				t.Fatalf("eip55(%s) = %s, %v, want %s", in, got, err, want)
 			}
+		}
+	}
+	for _, bad := range []string{"", "0x", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAe", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAedzz"} {
+		if _, err := eip55(bad); err == nil {
+			t.Fatalf("eip55(%q) passed", bad)
 		}
 	}
 }
 
-// A split file that cannot be written takes the shares file with it: no
-// secrets are left without the split they belong to.
-func TestSSVSplitNoSharesWithoutSplit(t *testing.T) {
+// The operator key of ssv-operator-key: ssv-node's unencrypted form or its
+// encrypted keystore with a password file that only its owner reads.
+func TestSSVOperatorKeyFile(t *testing.T) {
 	dir := t.TempDir()
-	noSecretChecks(t, dir)
 	c := newSSVCluster(t, 1, 501, 502, 503, 504)
-	ks := c.keyshares(t, filepath.Join(dir, "keyshares.json"), nil)
-	sharesPath := filepath.Join(dir, "shares.txt")
-	wantIn(t, failTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "502", "-operator-key", c.opKeyFile(t, filepath.Join(dir, "op.key"), 1),
-		"-signer", "d1", "-out", filepath.Join(dir, "none", "split.json"), "-shares", sharesPath), "no such file")
-	if _, err := os.Stat(sharesPath); err == nil {
-		t.Fatal("the shares file stays without its split file")
+	key := c.opKeyFile(t, filepath.Join(dir, "op502.key"), 1)
+	ksKey, pw := c.opKeystoreFile(t, filepath.Join(dir, "op502.json"), 1)
+	for _, f := range [][2]string{{key, ""}, {ksKey, pw}} {
+		k, der, err := readOperatorKey(f[0], f[1])
+		if err != nil || !k.Equal(c.ops[1]) || string(der) != string(x509.MarshalPKCS1PrivateKey(c.ops[1])) {
+			t.Fatalf("%s: %v", f[0], err)
+		}
+	}
+	wrongPw := writeFile(t, filepath.Join(dir, "wrong.password"), "wrong\n")
+	if err := os.Chmod(wrongPw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openPw := writeFile(t, filepath.Join(dir, "open.password"), "op-password\n")
+	for _, x := range []struct{ name, pw, want string }{
+		{"a wrong keystore password", wrongPw, "checksum mismatch"},
+		{"a password file others can read", openPw, "chmod 600"},
+		{"a keystore without its password", "", "-password-file is required"},
+	} {
+		if _, _, err := readOperatorKey(ksKey, x.pw); err == nil || !strings.Contains(err.Error(), x.want) {
+			t.Fatalf("%s: %v, want %q", x.name, err, x.want)
+		}
 	}
 }
 
@@ -264,12 +323,10 @@ func newSSVFakeCluster(t *testing.T) *fakeCluster {
 // n, and no keyshares file.
 func TestSSVImportDraft(t *testing.T) {
 	fc := newSSVFakeCluster(t)
-	noSecretChecks(t, fc.dir)
 	c := newSSVCluster(t, 2, 501, 502, 503, 504)
 	ks := c.keyshares(t, fc.path("keyshares.json"), nil)
 	splitPath := fc.path("split.json")
-	mustTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "502", "-operator-key", c.opKeyFile(t, fc.path("op.key"), 1),
-		"-signer", "s2", "-out", splitPath, "-shares", fc.path("shares.txt"))
+	mustTool(t, "ssv-split", "-keyshares", ks, "-operator-id", "502", "-signer", "s2", "-out", splitPath)
 	body := fc.path("import.bin")
 	draft := []string{"import-draft", "-cluster", fc.cluster, "-signer", "s2", "-split", splitPath, "-out", body}
 	wantIn(t, failTool(t, append(draft, "-yes")...), "s2: an ssv_share signer: -keyshares is required")
@@ -362,7 +419,6 @@ func checkExit(t *testing.T, path string, g cloud.Pubkey, epoch, index uint64, f
 // operator's signer.
 func TestSSVExit(t *testing.T) {
 	fc := newSSVFakeCluster(t)
-	noSecretChecks(t, fc.dir)
 	c := newSSVCluster(t, 2, 501, 502, 503, 504)
 	ks := c.keyshares(t, fc.path("keyshares.json"), nil)
 	ch := dvChains["ci-test"]
@@ -373,8 +429,7 @@ func TestSSVExit(t *testing.T) {
 	all := map[string]uint64{}
 	for i, name := range names {
 		splits[name], all[name] = fc.path(name+".split.json"), c.ids[i]
-		mustTool(t, "ssv-split", "-keyshares", ks, "-operator-id", fmt.Sprint(c.ids[i]),
-			"-operator-key", c.opKeyFile(t, fc.path(name+".key"), i), "-signer", name, "-out", splits[name], "-shares", fc.path(name+".shares.txt"))
+		mustTool(t, "ssv-split", "-keyshares", ks, "-operator-id", fmt.Sprint(c.ids[i]), "-signer", name, "-out", splits[name])
 		s, err := core.NewSigner(cfg, 16, 0, software.NewMemHooks())
 		if err != nil {
 			t.Fatal(err)

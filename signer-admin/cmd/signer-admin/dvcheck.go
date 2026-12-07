@@ -39,7 +39,7 @@ func sourceSplit(mode setupwire.SigningMode, lockPath, ksPath string, idx uint64
 	case mode == setupwire.SigningModeSSVShare && lockPath != "":
 		return nil, "", errors.New("an ssv_share signer: -lock is for a dv_share signer; give -keyshares only")
 	case mode == setupwire.SigningModeSSVShare:
-		ls, _, err := ssvSplit(ksPath, idx, nil)
+		ls, err := ssvSplit(ksPath, idx)
 		return ls, ksPath, err
 	case lockPath == "":
 		return nil, "", errors.New("a dv_share signer: -lock is required, the Charon cluster lock the split file came from")

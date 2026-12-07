@@ -137,7 +137,9 @@ func (c *Client) BatchImport(ctx context.Context) (bool, error) {
 // (one IDENTITY, checked by verify) and splits them into batches that fit
 // IMPORT_SHARES_SEALED under order: wireadmin.MaxBatch shares and one
 // frame each. reqs[i] carries share i's header and split, secrets[i] its
-// secret, which is not modified; Order and Sealed of reqs are ignored.
+// secret, which is not modified; Order of reqs is ignored. A request
+// that comes with Sealed keeps it and its secret is not read: an SSV
+// share, encrypted to the operator key the runner holds.
 func (c *Client) SealBatches(ctx context.Context, order []byte, reqs []backend.SealedImportRequest, secrets [][32]byte,
 	verify remote.VerifyFunc) ([][]backend.SealedImportRequest, error) {
 	id, err := c.verifiedIdentity(ctx, verify)
@@ -149,8 +151,10 @@ func (c *Client) SealBatches(ctx context.Context, order []byte, reqs []backend.S
 	for i := range reqs {
 		r := reqs[i]
 		r.Order = nil
-		if r.Sealed, err = sealedimport.Seal(id, &r, &secrets[i]); err != nil {
-			return nil, err
+		if r.Sealed == nil {
+			if r.Sealed, err = sealedimport.Seal(id, &r, &secrets[i]); err != nil {
+				return nil, err
+			}
 		}
 		// The frame body holds 6 header bytes and the payload.
 		if n := wireadmin.BatchShareLen(&r); size+n > wire.MaxFrame-6 || len(out[len(out)-1]) == wireadmin.MaxBatch {

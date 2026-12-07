@@ -86,7 +86,7 @@ func cmdChainExport(args []string, out io.Writer) error {
 	var err error
 	if *ksPath != "" {
 		*lockPath = *ksPath // named in the output
-		ls, _, err = ssvSplit(*ksPath, 0, nil)
+		ls, err = ssvSplit(*ksPath, 0)
 	} else {
 		ls, err = dvSplit(*lockPath)
 	}

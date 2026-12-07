@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,9 +14,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/crypto/sha3"
 
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	adminapprover "github.com/lidofinance/tee-signer/signer-admin/approver"
@@ -31,14 +31,16 @@ import (
 //
 // An ssv_share signer behind an SSV node holds the operator's share of each
 // validator and the operator's RSA key (gateway ssv_api). ssv-operator-key
-// imports the key; ssv-split turns a keyshares file (ssv-keys, SSV DKG)
-// into the split and shares files of the import. In a keyshares
-// file each validator's shares data is the owner's signature (96 bytes),
-// the n share public keys (48 bytes each) and the n shares encrypted to
-// the operators' RSA keys, in the order of the operator IDs; a share's x
-// coordinate is its operator's ID, and t is n - (n - 1) / 3. import-draft
-// -keyshares, chain-export -keyshares and dv-exit -keyshares read the same
-// file without the operator key (ssvSplit with no key).
+// imports the key; ssv-split checks a keyshares file (ssv-keys, SSV DKG)
+// and writes the split file of the import. In a keyshares file each
+// validator's shares data is the validator key's signature over the owner
+// and its nonce (96 bytes), the n share public keys (48 bytes each) and
+// the n shares encrypted to the operators' RSA keys, in the order of the
+// operator IDs; a share's x coordinate is its operator's ID, and t is
+// n - (n - 1) / 3. No tool here decrypts a share: import -keyshares sends
+// the operator's as the file holds it, and the runner opens it with the
+// operator key. import-draft -keyshares, chain-export -keyshares and
+// dv-exit -keyshares read the same file.
 
 // maxSSVOperators is the largest cluster the SSV network runs (4, 7, 10 or
 // 13 operators).
@@ -161,6 +163,10 @@ func cmdSSVOperatorKey(args []string, out io.Writer) error {
 // keysharesFile is the part of a keyshares file that ssv-split reads.
 type keysharesFile struct {
 	Shares []struct {
+		Data struct {
+			OwnerNonce   *uint64 `json:"ownerNonce"`
+			OwnerAddress string  `json:"ownerAddress"`
+		} `json:"data"`
 		Payload struct {
 			PublicKey   cloud.Pubkey `json:"publicKey"`
 			OperatorIDs []uint64     `json:"operatorIds"`
@@ -169,33 +175,63 @@ type keysharesFile struct {
 	} `json:"shares"`
 }
 
-// ssvShareLine is the length of a shares file line: secret, validator
-// key, no index, share key (the format split writes).
-const ssvShareLine = len("0x") + 64 + len(" ") + 98 + len(" - ") + 98 + len("\n")
+// eip55 is the Ethereum address addr (hex, with or without 0x, in any
+// case) in the mixed case of EIP-55: a letter is upper case where the
+// Keccak-256 hash of the lower case address has a hex digit of 8 or more.
+func eip55(addr string) (string, error) {
+	a := []byte(strings.ToLower(strings.TrimPrefix(addr, "0x")))
+	if raw, err := hex.DecodeString(string(a)); err != nil || len(raw) != 20 {
+		return "", errors.New("want an address of 20 bytes of hex")
+	}
+	sum := keccak256(a)
+	for i, c := range a {
+		if c >= 'a' && sum[i/2]>>(4*uint(1-i%2))&0xf >= 8 {
+			a[i] = c - 'a' + 'A'
+		}
+	}
+	return "0x" + string(a), nil
+}
 
-// ssvSplit reads a keyshares file into a split file for the operator opID,
-// whose shares it decrypts with k, and the shares file's lines, which the
-// caller clears. For each validator of the operator it computes the
-// commitments from the first t share keys at the operator IDs and checks
-// the validator key, every share key, and the decrypted share against
-// them. Validators without the operator are left out. With no k it
-// decrypts nothing and returns no lines; opID 0 then keeps every
-// validator.
-func ssvSplit(path string, opID uint64, k *rsa.PrivateKey) (*splitFile, []byte, error) {
+func keccak256(b []byte) (r cloud.Root) {
+	h := sha3.NewLegacyKeccak256()
+	h.Write(b)
+	h.Sum(r[:0])
+	return r
+}
+
+// ownerMessage is what the validator key signs at the start of the shares
+// data: Keccak-256 of "<owner address, EIP-55>:<owner nonce>". An SSV node
+// skips a registration whose signature does not verify under the
+// validator key (ssv eth/eventhandler, verifySignature).
+func ownerMessage(owner string, nonce uint64) (cloud.Root, error) {
+	addr, err := eip55(owner)
+	if err != nil {
+		return cloud.Root{}, fmt.Errorf("ownerAddress: %w", err)
+	}
+	return keccak256(fmt.Appendf(nil, "%s:%d", addr, nonce)), nil
+}
+
+// ssvSplit reads a keyshares file into a split file for the operator
+// opID. For each validator of the operator it computes the commitments
+// from the first t share keys at the operator IDs, checks the validator
+// key and every share key against them, and checks the owner's signature
+// under the validator key. It keeps the operator's share key and its
+// share as the file holds it, encrypted to the operator's RSA key: it
+// decrypts nothing and takes no key, and the runner opens the share
+// (import -keyshares). Validators without the operator are left out;
+// opID 0 keeps every validator, with no share.
+func ssvSplit(path string, opID uint64) (*splitFile, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var f keysharesFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	sf := &splitFile{}
-	// Sized up front: a buffer that grew would leave secrets in the old one.
-	lines := make([]byte, 0, ssvShareLine*len(f.Shares))
-	fail := func(v int, format string, a ...any) (*splitFile, []byte, error) {
-		clear(lines[:cap(lines)])
-		return nil, nil, fmt.Errorf("%s: validator %d: "+format, append([]any{path, v}, a...)...)
+	fail := func(v int, format string, a ...any) (*splitFile, error) {
+		return nil, fmt.Errorf("%s: validator %d: "+format, append([]any{path, v}, a...)...)
 	}
 	seen := map[cloud.Pubkey]bool{}
 	for i, s := range f.Shares {
@@ -226,6 +262,17 @@ func ssvSplit(path string, opID uint64, k *rsa.PrivateKey) (*splitFile, []byte, 
 		if enc <= 0 || len(data) != 96+(48+enc)*n {
 			return fail(i+1, "sharesData of %d bytes for %d operators", len(data), n)
 		}
+		if s.Data.OwnerNonce == nil || s.Data.OwnerAddress == "" {
+			return fail(i+1, "no data.ownerAddress and data.ownerNonce: want a keyshares file as ssv-keys or SSV DKG writes it")
+		}
+		msg, err := ownerMessage(s.Data.OwnerAddress, *s.Data.OwnerNonce)
+		if err != nil {
+			return fail(i+1, "%v", err)
+		}
+		if !core.Verify(s.Payload.PublicKey, msg, cloud.Signature(data[:96])) {
+			return fail(i+1, "the signature in sharesData is not the validator key's over owner %s and nonce %d: an SSV node would skip this registration",
+				s.Data.OwnerAddress, *s.Data.OwnerNonce)
+		}
 		pubs := make([]cloud.Pubkey, n)
 		for j := range pubs {
 			copy(pubs[j][:], data[96+48*j:])
@@ -234,102 +281,59 @@ func ssvSplit(path string, opID uint64, k *rsa.PrivateKey) (*splitFile, []byte, 
 		if err != nil {
 			return fail(i+1, "%v", err)
 		}
-		sf.Validators = append(sf.Validators, splitValidator{Pubkey: s.Payload.PublicKey, Commitments: comm, ids: ids})
-		if k == nil {
-			continue
+		v := splitValidator{Pubkey: s.Payload.PublicKey, Commitments: comm, ids: ids}
+		if pos >= 0 {
+			v.sharePub, v.enc = pubs[pos], data[96+48*n+enc*pos:96+48*n+enc*(pos+1)]
 		}
-		plain, err := rsa.DecryptPKCS1v15(rand.Reader, k, data[96+48*n+enc*pos:96+48*n+enc*(pos+1)])
-		if err != nil {
-			return fail(i+1, "the share of operator %d does not decrypt under this operator key", opID)
-		}
-		var sec [32]byte
-		h := bytes.TrimPrefix(plain, []byte("0x"))
-		err = errors.New("length")
-		if len(h) == 2*len(sec) {
-			_, err = hex.Decode(sec[:], h)
-		}
-		clear(plain)
-		if err != nil {
-			clear(sec[:])
-			return fail(i+1, "the decrypted share is not 32 bytes of hex")
-		}
-		// PubkeyOf takes the secret by value: one copy this code cannot clear.
-		if got, err := core.PubkeyOf(sec); err != nil || got != pubs[pos] {
-			clear(sec[:])
-			return fail(i+1, "the decrypted share is not the share key of operator %d", opID)
-		}
-		lines = append(lines, "0x"...)
-		lines = hex.AppendEncode(lines, sec[:])
-		clear(sec[:])
-		lines = append(lines, ' ')
-		lines = append(lines, s.Payload.PublicKey.String()...)
-		lines = append(lines, " - "...)
-		lines = append(lines, pubs[pos].String()...)
-		lines = append(lines, '\n')
+		sf.Validators = append(sf.Validators, v)
 	}
 	if len(sf.Validators) == 0 {
-		return nil, nil, fmt.Errorf("%s: no validator of operator %d", path, opID)
+		return nil, fmt.Errorf("%s: no validator of operator %d", path, opID)
 	}
-	return sf, lines, nil
+	return sf, nil
+}
+
+// ssvShares are the shares of operator opID in the keyshares file at
+// path, as import sends them to an ssv_share runner: each named by its
+// validator key, with its own key, under which the runner lists it, and
+// the secret still encrypted to the operator key.
+func ssvShares(path string, opID uint64) ([]share, error) {
+	sf, err := ssvSplit(path, opID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]share, len(sf.Validators))
+	for i, v := range sf.Validators {
+		out[i] = share{line: i + 1, pubkey: v.Pubkey, index: cloud.IndexUnknown, sharePub: v.sharePub, markKey: v.sharePub, enc: v.enc}
+	}
+	return out, nil
 }
 
 func cmdSSVSplit(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("ssv-split", flag.ContinueOnError)
 	ksPath := fs.String("keyshares", "", "the keyshares file (ssv-keys or SSV DKG output)")
 	opID := fs.Uint64("operator-id", 0, "this operator's SSV operator ID")
-	keyPath := fs.String("operator-key", "", "the SSV operator key that decrypts this operator's shares (as for ssv-operator-key)")
-	pwPath := fs.String("password-file", "", "the password file of an encrypted operator keystore")
 	target := fs.String("signer", "", "the ssv_share signer of cluster.json that takes this operator's shares")
 	outPath := fs.String("out", "split.json", "the split file to write, for import-draft and import")
-	sharesPath := fs.String("shares", "", "the shares file to write, for import: a new file of mode 0600 on tmpfs")
-	allowSwap := fs.Bool("allow-swap", false, "go on with swap active (the share secrets can reach the disk)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *ksPath == "" || *opID == 0 || *keyPath == "" || *target == "" || *sharesPath == "" {
-		return errors.New("usage: signer-admin ssv-split -keyshares FILE -operator-id ID -operator-key FILE [-password-file FILE] -signer NAME -shares FILE [-out split.json] [-allow-swap]")
+	if fs.NArg() != 0 || *ksPath == "" || *opID == 0 || *target == "" {
+		return errors.New("usage: signer-admin ssv-split -keyshares FILE -operator-id ID -signer NAME [-out split.json]")
 	}
-	if err := lockdown.Secrets(os.Stderr); err != nil {
-		return err
-	}
-	if err := splitOutFS(filepath.Dir(*sharesPath)); err != nil {
-		return err
-	}
-	if err := checkSwap(splitSwaps, *allowSwap); err != nil {
-		return err
-	}
-	k, der, err := readOperatorKey(*keyPath, *pwPath)
+	sf, err := ssvSplit(*ksPath, *opID)
 	if err != nil {
 		return err
 	}
-	clear(der)
-	sf, lines, err := ssvSplit(*ksPath, *opID, k)
-	if err != nil {
-		return err
-	}
-	defer clear(lines[:cap(lines)])
 	sf.Shares = map[string]uint64{*target: *opID}
 	js, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(*sharesPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := os.WriteFile(*outPath, append(js, '\n'), 0o644); err != nil {
 		return err
 	}
-	_, err = f.Write(lines)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.WriteFile(*outPath, append(js, '\n'), 0o644)
-	}
-	if err != nil {
-		// No shares file without its split file.
-		os.Remove(*sharesPath)
-		return err
-	}
-	fprintf(out, "ssv-split %s: %d validators of operator %d, %d of %d; every share key agrees with the commitments and with its decrypted share\nwrote %s and %s (secrets, mode 0600)\n",
-		*ksPath, len(sf.Validators), *opID, sf.T, sf.N, *outPath, *sharesPath)
+	fprintf(out, "ssv-split %s: %d validators of operator %d, %d of %d; every share key agrees with the commitments, every owner signature is the validator key's\nwrote %s (no secret: the shares stay encrypted in the keyshares file, for import -keyshares)\n",
+		*ksPath, len(sf.Validators), *opID, sf.T, sf.N, *outPath)
 	return nil
 }
