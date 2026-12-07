@@ -76,12 +76,21 @@ func TestSSVAPI(t *testing.T) {
 	if code != 200 || json.Unmarshal([]byte(body), &add) != nil || len(add.Data) != 1 || add.Data[0].Status != "duplicate" {
 		t.Fatalf("add a held share: %d %s", code, body)
 	}
-	// One they do not hold: 503, never 422 (the node would skip it for good).
-	other := "0x" + strings.Repeat("a1", 48)
+	// One they do not hold: 503, never 422 (the node would skip it for
+	// good) and never a status the node takes as added. The answer and the
+	// log name the first missing key and the count, whatever the request
+	// holds.
+	other, third := "0x"+strings.Repeat("a1", 48), "0x"+strings.Repeat("c3", 48)
+	logs.Reset()
 	code, body = request(t, http.MethodPost, srv.URL+"/v1/validators",
-		`{"share_keys":[{"EncryptedPrivKey":"0x0102","PubKey":"`+other+`"}]}`)
-	if code != http.StatusServiceUnavailable || !strings.Contains(body, "signer-admin") {
-		t.Fatalf("add a share not imported: %d %s", code, body)
+		`{"share_keys":[{"EncryptedPrivKey":"0x0102","PubKey":"`+pubHex+`"},{"EncryptedPrivKey":"0x0102","PubKey":"`+other+
+			`"},{"EncryptedPrivKey":"0x0102","PubKey":"`+third+`"}]}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "signer-admin") || !strings.Contains(body, "2 of 3") ||
+		!strings.Contains(body, other) || strings.Contains(body, third) || strings.Contains(body, `"data"`) {
+		t.Fatalf("add shares not imported: %d %s", code, body)
+	}
+	if l := logs.String(); !strings.Contains(l, "missing=2") || !strings.Contains(l, other) || strings.Contains(l, third) {
+		t.Fatalf("add log: %s", l)
 	}
 
 	// A remove: "deleted", the only status besides not_found that the node
@@ -89,7 +98,7 @@ func TestSSVAPI(t *testing.T) {
 	// the count, not the request.
 	logs.Reset()
 	code, body = request(t, http.MethodDelete, srv.URL+"/v1/validators", `{"pubkeys":["`+pubHex+`"]}`)
-	if code != 200 || !strings.Contains(body, `"status":"deleted"`) || !strings.Contains(body, "keeps the share") {
+	if code != 200 || !strings.Contains(body, `"status":"deleted"`) || !strings.Contains(body, "kept in the TEE signer") {
 		t.Fatalf("remove: %d %s", code, body)
 	}
 	if l := logs.String(); !strings.Contains(l, "count=1") || strings.Contains(l, pubHex[2:]) {
@@ -141,6 +150,41 @@ func TestSSVAPI(t *testing.T) {
 	// unsupported.
 	if code, _ = request(t, http.MethodPost, srv.URL+"/v1/operator/encrypt", "x"); code != http.StatusNotFound {
 		t.Fatalf("encrypt: %d", code)
+	}
+}
+
+// What the ssv-signer API refuses.
+func TestSSVAPIRefusals(t *testing.T) {
+	var logs strings.Builder
+	srv, f, _ := newSSVServer(t, &logs)
+	long := "0x" + strings.Repeat("ab", 4096)
+	for _, c := range []struct {
+		name, method, path, body string
+		want                     int
+		in                       string
+	}{
+		{"add: not JSON", http.MethodPost, "/v1/validators", `{"share_keys":`, 400, "failed to parse request"},
+		{"add: share_keys of another type", http.MethodPost, "/v1/validators", `{"share_keys":"x"}`, 400, "failed to parse request"},
+		{"add: a short share key", http.MethodPost, "/v1/validators", `{"share_keys":[{"PubKey":"0x1234"}]}`, 400, "share 0: bad share public key"},
+		{"add: a share key that is not hex", http.MethodPost, "/v1/validators",
+			`{"share_keys":[{"PubKey":"` + pubHex + `"},{"PubKey":"0x` + strings.Repeat("zz", 48) + `"}]}`, 400, "share 1: bad share public key"},
+		{"add: a long share key is not echoed", http.MethodPost, "/v1/validators", `{"share_keys":[{"PubKey":"` + long + `"}]}`, 400, "share 0: bad share public key"},
+		{"remove: not JSON", http.MethodDelete, "/v1/validators", `[`, 400, "failed to parse request"},
+		{"operator sign: an empty body", http.MethodPost, "/v1/operator/sign", "", 400, "request payload is empty"},
+		{"sign: a key the signer does not hold", http.MethodPost, "/v1/validators/sign/0x" + strings.Repeat("a1", 48), attestationBody(100), 404, ""},
+		{"sign: a bad key", http.MethodPost, "/v1/validators/sign/0x1234", attestationBody(100), 404, ""},
+		// The node's exitValidator: exits are signed for the admin role only.
+		{"sign: a voluntary exit", http.MethodPost, "/v1/validators/sign/" + pubHex,
+			`{"type":"VOLUNTARY_EXIT",` + forkInfo + `,"voluntary_exit":{"epoch":"411400","validator_index":"7"}}`, 412, "voluntary exits are never signed"},
+		{"operator decrypt: not served", http.MethodPost, "/v1/operator/decrypt", "x", 404, ""},
+	} {
+		code, body := request(t, c.method, srv.URL+c.path, c.body)
+		if code != c.want || !strings.Contains(body, c.in) || strings.Contains(body, long[:64]) {
+			t.Errorf("%s: %d %.200s, want %d with %q", c.name, code, body, c.want, c.in)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("%d requests reached the signer", len(f.calls))
 	}
 }
 

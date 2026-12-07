@@ -4,22 +4,33 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
-	"strings"
 )
 
 // The ssv-signer API (ssvlabs/ssv ssvsigner/server.go) for an SSV node in
 // remote signing mode. Shares enter the signers only under an
-// approver-signed import order (signer-admin ssv-split), never from the
-// node: an add answers "duplicate" for a share the signers hold and 503
-// for one they do not, so the node retries until an admin imports it (never
-// 422, which would make it drop the validator). A remove leaves the share
-// in the signer, which has no removal; the answer is still "deleted", as
-// the node takes no other status but not_found and stops its event
-// handling on one. /v1/operator/encrypt and /decrypt are not served.
+// approver-signed import order (signer-admin import -keyshares), never
+// from the node, so an add imports nothing: it answers "duplicate" for a
+// share the signers hold, which the node takes as added.
+//
+// For a share they do not hold it answers 503, and the node stops until
+// an admin imports the share. The node leaves no other answer: it takes
+// "imported" and "duplicate" only, stops on any other status ("error"
+// too) as on a 5xx, drops the validator for good on a 422, and at each
+// start refuses to run with a share that GET /v1/validators does not
+// list, so "imported" for a share not held would fail there. Import a
+// validator's shares before it is registered on the SSV network and the
+// 503 never happens (signer-admin README, "SSV operators").
+//
+// A remove leaves the share in the signer, which has no removal. The
+// status is still "deleted": the node takes no other but not_found and
+// stops on one; the message says the share is kept.
+// /v1/operator/encrypt and /decrypt are not served.
 
 // Operator is the SSV operator key behind the gateway.
 type Operator interface {
@@ -79,20 +90,25 @@ func (s *Server) ssvAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "failed to parse request: "+err.Error())
 		return
 	}
-	var missing []string
-	for _, sk := range req.ShareKeys {
+	missing, first := 0, ""
+	for i, sk := range req.ShareKeys {
 		pk, ok := parsePubkey(sk.PubKey)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "bad share public key "+sk.PubKey)
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("share %d: bad share public key", i))
 			return
 		}
 		if !s.signer.HasKey(r.Context(), pk) {
-			missing = append(missing, sk.PubKey)
+			if missing++; missing == 1 {
+				first = "0x" + hex.EncodeToString(pk[:])
+			}
 		}
 	}
-	if len(missing) > 0 {
-		s.log.Warn("the node adds shares the signer does not hold; import them (signer-admin ssv-split)", "shares", strings.Join(missing, ","))
-		writeError(w, http.StatusServiceUnavailable, "share not in the TEE signer yet, import it with signer-admin: "+strings.Join(missing, ", "))
+	if missing > 0 {
+		// The count and one key: a request names as many keys as it likes.
+		s.log.Warn("the node adds shares the signer does not hold; import them before the validator is registered (signer-admin import -keyshares)",
+			"missing", missing, "of", len(req.ShareKeys), "first", first)
+		writeError(w, http.StatusServiceUnavailable,
+			fmt.Sprintf("%d of %d shares are not in the TEE signer yet (the first: %s); import them with signer-admin", missing, len(req.ShareKeys), first))
 		return
 	}
 	s.log.Info("shares held", "count", len(req.ShareKeys))
@@ -112,7 +128,7 @@ func (s *Server) ssvRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Warn("the node removed shares; the signer keeps them, it has no removal", "count", len(req.Pubkeys))
-	writeJSON(w, http.StatusOK, map[string][]keyStatus{"data": statuses(len(req.Pubkeys), "deleted", "removed from the SSV node; the TEE signer keeps the share")})
+	writeJSON(w, http.StatusOK, map[string][]keyStatus{"data": statuses(len(req.Pubkeys), "deleted", "kept in the TEE signer, which has no removal; removed from the SSV node only")})
 }
 
 func (s *Server) ssvIdentity(w http.ResponseWriter, r *http.Request) {
