@@ -33,7 +33,9 @@ type fakeSigner struct {
 	key    phase0.BLSPubKey
 	calls  []string
 	domain phase0.Domain
-	err    error
+	// job is the last job signed.
+	job *signing.Job
+	err error
 	// dvShare: key is served from a signer of signing_mode = dv_share.
 	dvShare bool
 }
@@ -54,7 +56,7 @@ func (f *fakeSigner) sig() phase0.BLSSignature {
 }
 
 func (f *fakeSigner) Sign(_ context.Context, _ phase0.BLSPubKey, job *signing.Job) (phase0.BLSSignature, error) {
-	f.calls, f.domain = append(f.calls, backend.CallName(job)), job.Domain
+	f.calls, f.domain, f.job = append(f.calls, backend.CallName(job)), job.Domain, job
 
 	return f.sig(), f.err
 }
