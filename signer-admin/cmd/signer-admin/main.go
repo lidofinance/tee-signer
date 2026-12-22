@@ -151,6 +151,39 @@
 //	signer-admin issue-client-cert -ca-cert FILE -ca-key FILE -make-intermediate ROLE -name CN -out DIR
 //	    Issue one client certificate of a role, or a role intermediate from
 //	    a root (issue.go).
+//	signer-admin proof-challenge [-expiry 24h] -out challenge.json
+//	    Draw a 32-byte nonce for an attestation proof and write it with
+//	    the time window in which a proof for it counts (proof.go).
+//	signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-setups DIR] [-split FILE]... -out proof.json
+//	    For someone who cannot connect to the signers: connect to each
+//	    signer as every command does, ask for IDENTITY and ATTEST with the
+//	    challenge nonce and for the key list, and write the raw answers
+//	    to one file, with the signed import orders of DIR and, with
+//	    -setups, the public form of each setup of DIR (policy values,
+//	    salts and the commitment to the private part) and the bodies of
+//	    the cluster's locked updates, and with -split the commitments
+//	    of each key of a split file. The file holds no address, no
+//	    certificate, no signer name and nothing of a setup's private part. It sends only what
+//	    an attest-only certificate may send, and refuses an expired
+//	    challenge.
+//	signer-admin proof-verify -challenge challenge.json -proof proof.json -keys FILE -layout FILE -release TAG... [-measurements FILE] [-allow-unproven] [-chain mainnet] [-fee-recipient ADDR] [-withdrawal-address ADDR] [-json]
+//	    Offline, on the challenger's side: check a proof file against
+//	    your own challenge, the published image measurements (the notes
+//	    of one or more releases on GitHub, a file of the same form, or
+//	    both: the list is the union), the operator's validator keys as
+//	    you know them (-keys, one per line) and the clusters it declared
+//	    (-layout: lines like 3-of-4, single, dv_share 5-of-7). It prints
+//	    OK, FAIL, WARN or INFO per check and signer, the clusters and
+//	    which keys are proven held as declared, and what the proof does
+//	    not show (proofverify.go, proofkeys.go). A key of -keys is proven
+//	    when one cluster holds it and every share index 1 to n of the
+//	    declared layout is shown by one attested signer; -allow-unproven
+//	    turns a key that is not into a warning. A key that only a
+//	    dv_share cluster shows is "shown, not proven" (a warning, counted
+//	    apart): the operator's commitments are all that ties a dv_share
+//	    signer's share key to a validator. Signers are "signer 1",
+//	    "signer 2" by their place in the file. Exits non-zero when a
+//	    check fails.
 //
 // sign -hashed signs the hash-then-sign form of any body: 32 bytes, the
 // SHA-256 of the kind's hash context and SHA-256 of the direct message
@@ -233,7 +266,10 @@ const usage = `usage:
   signer-admin split -keystores DIR -password-file FILE -t T -n N -signers NAME,... [-chain mainnet|hoodi|devnet|ci-test] [-expect FILE] [-allow-swap] -out DIR
   signer-admin dv-split -lock cluster-lock.json -signers NAME=INDEX[,NAME=INDEX...] [-out split.json]
   signer-admin chain-export -beacon URL -lock cluster-lock.json [-out chain.json]
-  signer-admin issue-client-cert -ca-cert FILE -ca-key FILE -role admin|attest|signing|-make-intermediate ROLE -name CN -out DIR`
+  signer-admin issue-client-cert -ca-cert FILE -ca-key FILE -role admin|attest|signing|-make-intermediate ROLE -name CN -out DIR
+  signer-admin proof-challenge [-expiry 24h] -out challenge.json
+  signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-setups DIR] [-split FILE]... -out proof.json
+  signer-admin proof-verify -challenge challenge.json -proof proof.json -keys FILE -layout FILE -release TAG... [-measurements FILE] [-allow-unproven] [-chain mainnet] [-fee-recipient ADDR] [-withdrawal-address ADDR] [-json]`
 
 // dvtCommands and dvtUsage are the commands of a build with the tag dvt
 // (dvexit.go): the exit route of dv_share signers. A default build has
@@ -253,6 +289,7 @@ func run(args []string, out io.Writer) error {
 		"probe": cmdProbe, "import-draft": cmdImportDraft, "import": cmdImport, "exit": cmdExit, "exit-combine": cmdExitCombine, "split": cmdSplit,
 		"dv-split": cmdDVSplit, "chain-export": cmdChainExport,
 		"issue-client-cert": cmdIssueClientCert, "approver-key": cmdApproverKey,
+		"proof-challenge": cmdProofChallenge, "attest-proof": cmdAttestProof, "proof-verify": cmdProofVerify,
 	}
 	for name, cmd := range dvtCommands {
 		cmds[name] = cmd

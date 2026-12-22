@@ -2,7 +2,7 @@
 
 > Provided as is, without warranty.
 
-Operator tools, outside the TEE: `signer-admin` (drafts and signs setup updates and orders, `approver` and its agents), `cluster` (setups of a signer group), the admin client (`remote/admin`), and the key lifecycle tools: `share-import`, `setup-tool`, `identity-check` and `proof-check`. `fakerunner` is a test runner for the tools.
+Operator tools, outside the TEE: `signer-admin` (drafts and signs setup updates and orders, `approver` and its agents), `cluster` (setups of a signer group), the admin client (`remote/admin`), and the key lifecycle tools: `share-import`, `setup-tool`, `identity-check` and `proof-check`. `signer-admin attest-proof` and `proof-verify` make and check an [attestation proof](#attestation-proof) for someone who cannot connect to the signers. `fakerunner` is a test runner for the tools.
 
 The runner checks everything these tools send. None of them holds a validator key, except `signer-admin split`, the offline dealer of [Splitting existing keys](#splitting-existing-keys).
 
@@ -32,6 +32,92 @@ The verifier of a cloud runner trusts the image that the signer's `cloud.json` p
 - So a prod-chain `cloud.json` of a cloud signer needs `"mainnet": true`, and then Azure and Nitro signers also need `key_release_sha256` (runnerclient). Older files may lack both.
 
 Every command that reads a member of `cluster.json` runs the check. When the cluster's `updates` folder does not exist, they warn once. When a runner reports a higher locked version than the `updates` folder reaches, the tools print a warning: copy the missing signed updates there. `import -conn` and `share-import` need `-setup`, the runner's setup file, for any verifier but `dev`, and take `-updates`, the cluster's `updates` folder; a named folder that does not exist is refused. With a cloud verifier they also need `-order`, an import order whose target and cluster are those of the `-setup` file, so a runner of another setup refuses the share. They print the locked version the check used, or, without `-updates`, that they checked against the setup's own list, locked version 0. `proof-check` runs the check when the signer's folder holds the setup file (`setup`) and, optionally, an `updates` folder; its result says `pin: listed` or `pin: unchecked`, with the setup (`pin_setup`) and locked version (`pin_locked_version`) it checked against. The tools read the attestation section of `cloud.json` strictly, so a misspelled key stops them. Keep the signed file of every locked update in the `updates` folder; `push` puts it there after it has pushed to every signer.
+
+## Attestation proof
+
+A proof file shows someone who cannot connect to the signers what they run and which keys they hold. Three commands, no new runner image:
+
+```
+# the challenger (for example Lido)
+signer-admin proof-challenge -out challenge.json
+
+# the operator, with any client certificate (attest-only is enough)
+signer-admin attest-proof -cluster cluster.json -challenge challenge.json -orders orders/ -setups setups/ -split split.json -out proof.json
+
+# the challenger
+signer-admin proof-verify -challenge challenge.json -proof proof.json -keys keys.txt -layout layout.txt -release v0.1.0 [-release v0.1.0-rc.3] [-measurements FILE]
+```
+
+`proof-challenge` writes a random 32-byte nonce and a time window (`-expiry`, default 24h). It does not replace an existing file.
+
+`attest-proof` connects to each signer of `cluster.json` with the usual checks ([Image pin](#image-pin)), sends IDENTITY and ATTEST with the nonce and PUBLIC_KEYS, and stores the raw answers. `-orders` adds the signed import orders of a folder. `-setups` reads the setup files of a folder and adds the public form of each: the policy values with their salts, and `platform_commitment`, the salted hash of the private part. It also adds the bodies of the locked updates in the cluster's `updates` folder, without signatures. `-split` (repeat it) reads a split file of `split` or `dv-split` and adds each key's commitments, not its signer names. Keys that a single-mode signer holds whole need none. [What the proof reveals](#what-the-proof-reveals) lists what is in the file. The command refuses an expired challenge and writes nothing if one signer fails. It uses 3 of the 4 fresh attestations a minute that an attest-only certificate gets per signer.
+
+### What the challenger brings
+
+`proof-verify` needs two files that the challenger writes from its own records. Without them the proof would decide what it has to show.
+
+- `-keys FILE`: the operator's validator public keys, as the staking module lists them. One `0x` key per line. The file does not say which signer or cluster holds a key. The proof must show that.
+- `-layout FILE`: the clusters the operator declared, one per line. `3-of-4` (or `cluster 3-of-4`) is a t-of-n cluster of the operator's own signers, `single` is one signer that holds whole keys, `dv_share 5-of-7` is a signer that holds one share of validators split among several operators. The proof can show such a cluster but not prove it, see below. No cluster IDs. Two clusters of one shape are two lines.
+
+`#` starts a comment in both files.
+
+### What it checks
+
+`proof-verify` trusts nothing in the proof until a cloud signature covers it. For each signer:
+
+- the IDENTITY document is signed by AWS (the pinned Nitro root), one of Microsoft's shared MAA providers or Google, and bound to your nonce and to every identity field. An edited field breaks it. The 19 shared MAA providers are listed by exact host name. `-maa-host` accepts one more host. A signer whose token comes from that host gets a WARN line that names it, because the owner of that provider sets its attestation policy. A host that no token uses prints no warning;
+- each document is checked at its own time (the Nitro timestamp, the token's `iat`), which the cloud signed, and that time must be inside the challenge window. This holds for the IDENTITY document and for the ATTEST document. No time written in the file is used;
+- the image measurement is published. `-release TAG` reads the `allowed_image_measurements` lines of that release's notes on GitHub for `-chain` (default `mainnet`). Only the sections headed exactly `CHAIN, prod images` and `CHAIN, prod, dvt images` count, and for a chain other than mainnet also `CHAIN, test images` and `CHAIN, dvt images`. Repeat `-release` for more releases. `-measurements FILE` reads a file of the same form, headings included. The list is the union of all of them;
+- `key_release_hash` is not zero (AWS, Azure). A prod-chain runner starts only on a locked key rule. GCP has no lock, and the report says so;
+- the ATTEST document binds the key list, so the validator keys and share keys in the report are the ones loaded in that enclave;
+- a public setup in the file gives the attested `setup_hash` (policy root and commitment, hashed as the runner does). An edited value gives another hash and fails. From it, and from the update body whose hash is the attested locked hash if the group changed: the chain, the fee recipients (exactly `-fee-recipient`, default Lido's mainnet EL rewards vault), the withdrawal credentials (0x01 or 0x02 of `-withdrawal-address`, default Lido's withdrawal vault), every allowed image published, `allow_unverified_nonslashable_signing` false. It prints the approver count, `signing_mode` and `slashing_log_min_lock_days`;
+- the import orders for that setup carry valid signatures of an approver set of the locked group, and name exactly the keys the signer holds. The set is the one in force, or an earlier one of the attested update chain, so an order signed before an approver rotation still counts. For that the proof must hold the bodies of all locked updates back to the setup.
+
+Then, over the whole file, the key rule. A signer counts for it only if its attestation, its documents' times, its image, its key list and its setup passed.
+
+- Signers with one `cluster_id` (from their attested setups) are one cluster.
+- A key's threshold t is the number of its commitments. Each share key a signer shows must be the value of the key's commitments at a share index. That index is the signer's, whatever an order says. Commitments with a zero top coefficient are refused, so t cannot be raised on paper.
+- Each cluster must match one line of `-layout` with its kind and t, and each line one cluster. n comes from that line, never from the proof. On a prod chain a declared t-of-n must have 2t - n >= 2.
+- A key of `-keys` is proven when exactly one cluster holds it and every share index 1 to n is shown by exactly one signer of that cluster. A signer left out is a missing share index, a FAIL that names the index and counts the keys. A key held in two clusters is a FAIL.
+- A key of `-keys` that is not proven is a FAIL that lists it. `-allow-unproven` makes it a WARN, for a migration in progress. A key the signers hold that is not in `-keys` is an INFO line.
+- `dv_share` keys are shown, never proven. A `dv_share` runner lists a share under the share's own key, so the attestation covers the share key and not the validator key. The commitments in the proof are all that ties the share to a validator and gives t, and the operator writes them: from a validator key, any share key and a random point it can make commitments that fit. So a key of `-keys` that only a `dv_share` cluster shows gets a WARN line, "shown, not proven", and is not in the proven count. The report gives three counts: proven, shown but not proven, missing or failed. The last line of a passing result repeats them whenever a key is not proven, so a pass cannot be read as "every key proven". A failed result ends with the number of failed checks, and the counts are in the "Clusters and keys" block above it. In the per-signer part a `dv_share` signer's keys are printed as share keys (`share_pubkeys` in the JSON), not as validator keys. A `dv_share` cluster changes nothing for a key that a threshold or single cluster lists: such a key is proven or failed by that cluster alone. The match of a `dv_share` cluster to its `-layout` line rests on the same commitments and is reported as not proven. The other share indices are with other operators and are not asked for.
+
+The file gives a signer no name. The report calls them `signer 1`, `signer 2` by their place in the file, with the share index found for each.
+
+Each line says OK, FAIL, WARN or INFO. Any FAIL gives a non-zero exit. A WARN does not, so read the counts in the last line: a result can be OK with keys that are shown and not proven. `-json` prints the report as JSON. `-jwks ISSUER=FILE` uses a saved key set for MAA or Google tokens and fetches nothing.
+
+### What the proof reveals
+
+The operator sends the file, so it should know what is in it.
+
+In the file:
+
+- the cloud's own documents, as the cloud signed them. Nobody can cut fields out of them. A Nitro document names the EC2 instance ID of the parent and, through its certificates, the region. A Google token names the project ID and number, the zone, the VM name and ID, the service account email and the image reference with its registry path, digest (`image_digest`) and ID (`image_id`). It also carries the container's arguments (`submods.container.args`) and its environment (`submods.container.env`), which holds `HOSTNAME`, the container's host name. An MAA token names the attestation provider;
+- from each signer: the setup state (hashes, config versions, number of keys), its HPKE import key and the hash of its TLS key, both made new at every start, and the validator keys with the share keys;
+- with `-setups`, each setup's public form: `cluster_id`, the chain, the safety values, both config groups with the approver public keys, and the salts of these values. With the salts a reader can prove these values to others;
+- with `-orders`, the signed import orders: validator keys, the split, commitment hashes and approver signatures;
+- with `-split`, the commitments of each key;
+- the time the tool asked each signer, and the verifier name (`aws-nitro`, `azure-maa`, `gcp-cs`).
+
+Not in the file:
+
+- the setup's private part: signer name, client CA, store and vault names, KMS key ID. Only `platform_commitment`, a salted hash of it, is there;
+- the addresses and ports the tool connects to;
+- client certificates and keys;
+- the signer names of `cluster.json` and of the split file;
+- key shares or any other secret.
+
+The cloud documents still tie a signer to an AWS instance or a GCP project, and a Google token carries the container's host name. An operator that will not share that cannot give this proof.
+
+### What a passing report does not show
+
+- Before and after. Every document carries its own time, inside the challenge window, and the report says nothing about another time. Repeat it, for example monthly and after every image change.
+- Copies. The keys are loaded in these signers. A backup, or a signer outside the proof that holds a copy, does not show.
+- A wrong `-keys` or `-layout`. They are the challenger's own. If the layout says 3-of-4 and the operator runs five signers, the fifth does not show.
+- That a `dv_share` key is held. It is only shown: the link from the signer's share key to the validator, and the threshold, are the operator's word. The other shares are with other operators.
+- Who holds the approver keys. The operator's approvers signed the setup and the orders. No import order is attested by hash: the state's order slot is for a pending handover order and is zero on this image. An order decides neither t nor n.
+- A pending config update is named, its values are not checked. The setup's private part is not in the proof, so nothing of it is checked.
+- MAA and Google change their signing keys: verify soon after the proof was made, or keep the key set of that day.
 
 ## Admin certificate
 
