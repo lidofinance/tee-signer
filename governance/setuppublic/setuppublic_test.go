@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lidofinance/tee-signer/devkit/fuzzcheck"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 )
 
@@ -216,7 +217,13 @@ func FuzzDecode(f *testing.F) {
 		f.Add(must1(s.Encode()))
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		p, err := Decode(b)
+		fuzzcheck.Watch(t)
+		var p *Setup
+		var err error
+		// Four times the bound of a plain decode: Decode encodes the setup
+		// again to compare the bytes, and the race detector adds to it.
+		limit := uint64(4 * (fuzzcheck.PerByte*len(b) + fuzzcheck.Slack))
+		fuzzcheck.BoundedBy(t, limit, func() { p, err = Decode(b) })
 		if err != nil {
 			return
 		}
