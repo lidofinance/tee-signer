@@ -154,18 +154,27 @@
 //	signer-admin proof-challenge [-expiry 24h] -out challenge.json
 //	    Draw a 32-byte nonce for an attestation proof and write it with
 //	    the time window in which a proof for it counts (proof.go).
-//	signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-setups DIR] [-split FILE]... -out proof.json
+//	signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-split FILE]... -out proof.json
 //	    For someone who cannot connect to the signers: connect to each
 //	    signer as every command does, ask for IDENTITY and ATTEST with the
 //	    challenge nonce and for the key list, and write the raw answers
-//	    to one file, with the signed import orders of DIR and, with
-//	    -setups, the public form of each setup of DIR (policy values,
-//	    salts and the commitment to the private part) and the bodies of
-//	    the cluster's locked updates, and with -split the commitments
-//	    of each key of a split file. The file holds no address, no
-//	    certificate, no signer name and nothing of a setup's private part. It sends only what
-//	    an attest-only certificate may send, and refuses an expired
-//	    challenge.
+//	    to one file. It adds only what belongs to these signers: the
+//	    public form of each one's setup, from the setup files of
+//	    cluster.json (policy values, salts and the commitment to the
+//	    private part), the import orders of -orders for these setups
+//	    and for keys the signers hold, the bodies of the locked updates
+//	    on their chains (the version in force back to the setup, and one
+//	    that waits) from the cluster's updates folder, and with -split
+//	    the commitments of the keys they hold. A file of another cluster
+//	    is named and left out, and so is a file that does not read. The
+//	    file holds no address, no certificate, no signer name and nothing
+//	    of a setup's private part. It sends only what an attest-only
+//	    certificate may send. Before it writes, it runs proof-verify's
+//	    checks that need nothing of the verifier's on the proof (locked
+//	    history, orders and their signatures, keys against orders,
+//	    commitments against share keys) and writes no file that fails
+//	    them, naming the signer and the part. It refuses an expired
+//	    challenge and two split files that disagree on a held key.
 //	signer-admin proof-verify -challenge challenge.json -proof proof.json -keys FILE -layout FILE -release TAG... [-measurements FILE] [-allow-unproven] [-chain mainnet] [-fee-recipient ADDR] [-withdrawal-address ADDR] [-json]
 //	    Offline, on the challenger's side: check a proof file against
 //	    your own challenge, the published image measurements (the notes
@@ -178,7 +187,10 @@
 //	    not show (proofverify.go, proofkeys.go). A key of -keys is proven
 //	    when one cluster holds it and every share index 1 to n of the
 //	    declared layout is shown by one attested signer; -allow-unproven
-//	    turns a key that is not into a warning. A key that only a
+//	    turns a key that is not into a warning. It reads the locked
+//	    config's history: a version that allowed an unpublished image
+//	    fails, a gap in it fails on AWS, and a locked update that waits
+//	    is checked like the one in force. A key that only a
 //	    dv_share cluster shows is "shown, not proven" (a warning, counted
 //	    apart): the operator's commitments are all that ties a dv_share
 //	    signer's share key to a validator. Signers are "signer 1",
@@ -268,7 +280,7 @@ const usage = `usage:
   signer-admin chain-export -beacon URL -lock cluster-lock.json [-out chain.json]
   signer-admin issue-client-cert -ca-cert FILE -ca-key FILE -role admin|attest|signing|-make-intermediate ROLE -name CN -out DIR
   signer-admin proof-challenge [-expiry 24h] -out challenge.json
-  signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-setups DIR] [-split FILE]... -out proof.json
+  signer-admin attest-proof -cluster cluster.json -challenge challenge.json [-orders DIR] [-split FILE]... -out proof.json
   signer-admin proof-verify -challenge challenge.json -proof proof.json -keys FILE -layout FILE -release TAG... [-measurements FILE] [-allow-unproven] [-chain mainnet] [-fee-recipient ADDR] [-withdrawal-address ADDR] [-json]`
 
 // dvtCommands and dvtUsage are the commands of a build with the tag dvt

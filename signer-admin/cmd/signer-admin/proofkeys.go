@@ -327,139 +327,7 @@ func checkProofKeys(signers []provenSigner, f *keyFacts, l *checkLines) *keysRes
 	for _, e := range f.layout {
 		maxN = max(maxN, e.n)
 	}
-	var fails tally
-
-	// The commitments of a key, checked once: commitment 0 is the key,
-	// the top coefficient is not zero, every point is on the curve.
-	type checked struct {
-		c   []cloud.Pubkey
-		at  []cloud.Pubkey // at[i-1]: the value at index i
-		err string
-	}
-	cache := map[cloud.Pubkey]*checked{}
-	commitmentsOf := func(k cloud.Pubkey) *checked {
-		if c := cache[k]; c != nil {
-			return c
-		}
-		c := &checked{c: f.commitments[k]}
-		cache[k] = c
-		switch {
-		case len(c.c) == 0:
-			return c
-		case c.c[0] != k:
-			c.err = "commitment 0 is not the validator key"
-		case len(c.c) > 1 && c.c[len(c.c)-1] == identityPoint:
-			c.err = "the last commitment is the identity, a zero coefficient that only raises the threshold on paper"
-		}
-		for i := 1; c.err == "" && i <= maxN; i++ {
-			v, err := threshold.FeldmanEval(c.c, uint64(i))
-			if err != nil {
-				c.err = "a commitment is not a point of the curve"
-				break
-			}
-			c.at = append(c.at, v)
-		}
-		return c
-	}
-	// For dv_share signers, which list a share under the share's own key:
-	// the validator and index of each share key the commitments give.
-	type owner struct {
-		key   cloud.Pubkey
-		index int
-	}
-	// A share key can fit the commitments of more than one validator (the
-	// operator writes them); then it stands for none.
-	var owners map[cloud.Pubkey][]owner
-	shareOwners := func() map[cloud.Pubkey][]owner {
-		if owners != nil {
-			return owners
-		}
-		owners = map[cloud.Pubkey][]owner{}
-		for k := range f.commitments {
-			if c := commitmentsOf(k); c.err == "" {
-				for i, v := range c.at {
-					owners[v] = append(owners[v], owner{k, i + 1})
-				}
-			}
-		}
-		return owners
-	}
-
-	var clusters []*provenCluster
-	byID := map[[32]byte]*provenCluster{}
-	for _, s := range signers {
-		c := byID[s.cluster]
-		if c == nil {
-			c = &provenCluster{name: fmt.Sprintf("cluster %d", len(clusters)+1), id: s.cluster, kind: kindOf(s.mode),
-				holders: map[cloud.Pubkey]map[int][]int{}, complete: map[cloud.Pubkey]bool{}, lists: map[cloud.Pubkey]bool{}}
-			clusters, byID[s.cluster] = append(clusters, c), c
-		}
-		c.mixed = c.mixed || c.kind != kindOf(s.mode)
-		c.signers = append(c.signers, s.n)
-		if kindOf(s.mode) == kindUnknown {
-			// What its key list holds is not known, so its keys are
-			// neither listed nor shown, and the cluster matches no
-			// layout line.
-			c.unknown = true
-			continue
-		}
-		c.entries += len(s.keys)
-		for _, vk := range s.keys {
-			key, index, t := vk.Pubkey, 0, 0
-			who := fmt.Sprintf("signer %d", s.n)
-			cm := commitmentsOf(key)
-			// By the signer's own mode, not the cluster's kind, which
-			// its first signer set: in a cluster of mixed modes (a
-			// layout failure) a threshold signer still lists validator
-			// keys, and a dv_share signer share keys.
-			dvSigner := kindOf(s.mode) == kindDVShare
-			if !dvSigner {
-				c.lists[key] = true
-			}
-			switch {
-			case len(cm.c) == 0 && dvSigner:
-				os := shareOwners()[vk.SharePubkey]
-				if len(os) > 1 {
-					fails.add(c.name+": "+who+" holds a share key that fits the commitments of more than one validator in the proof, so it shows none of them", vk.SharePubkey)
-					continue
-				}
-				if len(os) == 0 {
-					fails.add(c.name+": "+who+" holds a share key that no commitments of the proof explain (no commitments for its validator, or not a value of them within the declared n)", vk.SharePubkey)
-					continue
-				}
-				key, index, t = os[0].key, os[0].index, len(f.commitments[os[0].key])
-			case len(cm.c) == 0 && vk.SharePubkey == key:
-				// A whole key: the split 1 of 1, whose one commitment is the key.
-				index, t = 1, 1
-			case len(cm.c) == 0:
-				fails.add(c.name+": no commitments in the proof for a key "+who+" holds a share of, so its threshold and share index cannot be checked", key)
-				continue
-			case cm.err != "":
-				fails.add(c.name+": the commitments of a key are refused: "+cm.err, key)
-				continue
-			default:
-				t = len(cm.c)
-				index = slices.Index(cm.at, vk.SharePubkey) + 1
-				if index == 0 {
-					fails.add(fmt.Sprintf("%s: the share key of %s is not the value of its commitments at any share index 1 to %d", c.name, who, maxN), key)
-					continue
-				}
-			}
-			if c.holders[key] == nil {
-				c.holders[key] = map[int][]int{}
-				c.keys = append(c.keys, key)
-			}
-			if !slices.Contains(c.holders[key][index], s.n) {
-				c.holders[key][index] = append(c.holders[key][index], s.n)
-			}
-			if !slices.Contains(c.ts, t) {
-				c.ts = append(c.ts, t)
-			}
-			if !slices.Contains(res.indices[s.n], index) {
-				res.indices[s.n] = append(res.indices[s.n], index)
-			}
-		}
-	}
+	clusters, fails := placeShares(signers, f.commitments, maxN, res.indices)
 
 	// The layout: each declared split passes the chain's rule, and each
 	// cluster of the proof takes one declared entry of its kind and
@@ -660,4 +528,149 @@ func checkProofKeys(signers []provenSigner, f *keyFacts, l *checkLines) *keysRes
 		res.Clusters = append(res.Clusters, r)
 	}
 	return res
+}
+
+// placeShares is the first step of the key check: it groups the signers
+// into clusters by cluster_id and finds, for each key a signer lists, the
+// share index at which the key's commitments give the signer's attested
+// share key, among the indices 1 to maxN. It needs nothing of the
+// verifier's but maxN, so attest-proof runs it on its own proof before it
+// writes it. fails are the keys it could not place: no commitments,
+// commitments that are refused, a share key that is no value of them.
+// indices gets the share indices of each signer, by its place.
+func placeShares(signers []provenSigner, commitments map[cloud.Pubkey][]cloud.Pubkey, maxN int, indices map[int][]int) ([]*provenCluster, *tally) {
+	fails := &tally{}
+
+	// The commitments of a key, checked once: commitment 0 is the key,
+	// the top coefficient is not zero, every point is on the curve.
+	type checked struct {
+		c   []cloud.Pubkey
+		at  []cloud.Pubkey // at[i-1]: the value at index i
+		err string
+	}
+	cache := map[cloud.Pubkey]*checked{}
+	commitmentsOf := func(k cloud.Pubkey) *checked {
+		if c := cache[k]; c != nil {
+			return c
+		}
+		c := &checked{c: commitments[k]}
+		cache[k] = c
+		switch {
+		case len(c.c) == 0:
+			return c
+		case c.c[0] != k:
+			c.err = "commitment 0 is not the validator key"
+		case len(c.c) > 1 && c.c[len(c.c)-1] == identityPoint:
+			c.err = "the last commitment is the identity, a zero coefficient that only raises the threshold on paper"
+		}
+		for i := 1; c.err == "" && i <= maxN; i++ {
+			v, err := threshold.FeldmanEval(c.c, uint64(i))
+			if err != nil {
+				c.err = "a commitment is not a point of the curve"
+				break
+			}
+			c.at = append(c.at, v)
+		}
+		return c
+	}
+	// For dv_share signers, which list a share under the share's own key:
+	// the validator and index of each share key the commitments give.
+	type owner struct {
+		key   cloud.Pubkey
+		index int
+	}
+	// A share key can fit the commitments of more than one validator (the
+	// operator writes them); then it stands for none.
+	var owners map[cloud.Pubkey][]owner
+	shareOwners := func() map[cloud.Pubkey][]owner {
+		if owners != nil {
+			return owners
+		}
+		owners = map[cloud.Pubkey][]owner{}
+		for k := range commitments {
+			if c := commitmentsOf(k); c.err == "" {
+				for i, v := range c.at {
+					owners[v] = append(owners[v], owner{k, i + 1})
+				}
+			}
+		}
+		return owners
+	}
+
+	var clusters []*provenCluster
+	byID := map[[32]byte]*provenCluster{}
+	for _, s := range signers {
+		c := byID[s.cluster]
+		if c == nil {
+			c = &provenCluster{name: fmt.Sprintf("cluster %d", len(clusters)+1), id: s.cluster, kind: kindOf(s.mode),
+				holders: map[cloud.Pubkey]map[int][]int{}, complete: map[cloud.Pubkey]bool{}, lists: map[cloud.Pubkey]bool{}}
+			clusters, byID[s.cluster] = append(clusters, c), c
+		}
+		c.mixed = c.mixed || c.kind != kindOf(s.mode)
+		c.signers = append(c.signers, s.n)
+		if kindOf(s.mode) == kindUnknown {
+			// What its key list holds is not known, so its keys are
+			// neither listed nor shown, and the cluster matches no
+			// layout line.
+			c.unknown = true
+			continue
+		}
+		c.entries += len(s.keys)
+		for _, vk := range s.keys {
+			key, index, t := vk.Pubkey, 0, 0
+			who := fmt.Sprintf("signer %d", s.n)
+			cm := commitmentsOf(key)
+			// By the signer's own mode, not the cluster's kind, which
+			// its first signer set: in a cluster of mixed modes (a
+			// layout failure) a threshold signer still lists validator
+			// keys, and a dv_share signer share keys.
+			dvSigner := kindOf(s.mode) == kindDVShare
+			if !dvSigner {
+				c.lists[key] = true
+			}
+			switch {
+			case len(cm.c) == 0 && dvSigner:
+				os := shareOwners()[vk.SharePubkey]
+				if len(os) > 1 {
+					fails.add(c.name+": "+who+" holds a share key that fits the commitments of more than one validator in the proof, so it shows none of them", vk.SharePubkey)
+					continue
+				}
+				if len(os) == 0 {
+					fails.add(c.name+": "+who+" holds a share key that no commitments of the proof explain (no commitments for its validator, or not a value of them within the declared n)", vk.SharePubkey)
+					continue
+				}
+				key, index, t = os[0].key, os[0].index, len(commitments[os[0].key])
+			case len(cm.c) == 0 && vk.SharePubkey == key:
+				// A whole key: the split 1 of 1, whose one commitment is the key.
+				index, t = 1, 1
+			case len(cm.c) == 0:
+				fails.add(c.name+": no commitments in the proof for a key "+who+" holds a share of, so its threshold and share index cannot be checked", key)
+				continue
+			case cm.err != "":
+				fails.add(c.name+": the commitments of a key are refused: "+cm.err, key)
+				continue
+			default:
+				t = len(cm.c)
+				index = slices.Index(cm.at, vk.SharePubkey) + 1
+				if index == 0 {
+					fails.add(fmt.Sprintf("%s: the share key of %s is not the value of its commitments at any share index 1 to %d", c.name, who, maxN), key)
+					continue
+				}
+			}
+			if c.holders[key] == nil {
+				c.holders[key] = map[int][]int{}
+				c.keys = append(c.keys, key)
+			}
+			if !slices.Contains(c.holders[key][index], s.n) {
+				c.holders[key][index] = append(c.holders[key][index], s.n)
+			}
+			if !slices.Contains(c.ts, t) {
+				c.ts = append(c.ts, t)
+			}
+			if !slices.Contains(indices[s.n], index) {
+				indices[s.n] = append(indices[s.n], index)
+			}
+		}
+	}
+	return clusters, fails
 }

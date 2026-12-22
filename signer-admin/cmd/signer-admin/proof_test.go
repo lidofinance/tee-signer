@@ -178,7 +178,7 @@ func TestAttestProof(t *testing.T) {
 	mustTool(t, "proof-challenge", "-out", ch)
 	nonce, _ := hex.DecodeString(readChallenge(t, ch).Nonce)
 	out := pc.path("proof.json")
-	wantIn(t, mustTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-orders", pc.orders, "-setups", pc.path("setups"), "-split", pc.split, "-out", out),
+	wantIn(t, mustTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-orders", pc.orders, "-split", pc.split, "-out", out),
 		"s1 ", "s2 ", "s3 ", "6 orders", "3 setups", "commitments of 3 keys", "wrote "+out)
 
 	raw := mustRead(t, out)
@@ -279,12 +279,6 @@ func TestAttestProof(t *testing.T) {
 		t.Error("the proof file names the test folder")
 	}
 
-	// Without -orders and -setups the file holds the signers only.
-	bare := pc.path("bare.json")
-	mustTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-out", bare)
-	if p := readProof(t, bare); len(p.Signers) != 3 || len(p.Orders) != 0 || len(p.Setups) != 0 || len(p.Updates) != 0 {
-		t.Fatalf("bare proof: %d signers, %d orders, %d setups, %d updates", len(p.Signers), len(p.Orders), len(p.Setups), len(p.Updates))
-	}
 	wantIn(t, failTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-out", out), "exists")
 }
 
@@ -325,7 +319,6 @@ func TestAttestProofRefuses(t *testing.T) {
 	if _, err := os.Stat(pc.path("proof.json")); err == nil {
 		t.Fatal("a proof file was written though a signer failed")
 	}
-	wantIn(t, failTool(t, append(args(ch), "-orders", pc.path("setups"))...), "no import order")
 }
 
 // A cluster whose locked group a pushed update replaced: attest-proof adds
@@ -338,7 +331,7 @@ func TestAttestProofPushedUpdate(t *testing.T) {
 	wantIn(t, mustTool(t, "push", "-cluster", pc.cluster, signed), "locked v1")
 	ch, out := pc.path("challenge.json"), pc.path("proof.json")
 	mustTool(t, "proof-challenge", "-out", ch)
-	wantIn(t, mustTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-orders", pc.orders, "-setups", pc.path("setups"), "-split", pc.split, "-out", out), "1 updates")
+	wantIn(t, mustTool(t, "attest-proof", "-cluster", pc.cluster, "-challenge", ch, "-orders", pc.orders, "-split", pc.split, "-out", out), "1 updates")
 	p := readProof(t, out)
 	if len(p.Updates) != 1 {
 		t.Fatalf("%d updates in the proof", len(p.Updates))

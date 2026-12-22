@@ -78,7 +78,7 @@ func newProofEnv(t *testing.T, pc *proofCluster) *proofEnv {
 	t.Helper()
 	chPath, out := pc.path("challenge.json"), pc.path("proof.json")
 	mustTool(t, "proof-challenge", "-out", chPath)
-	args := []string{"attest-proof", "-cluster", pc.cluster, "-challenge", chPath, "-orders", pc.orders, "-setups", pc.path("setups"), "-out", out}
+	args := []string{"attest-proof", "-cluster", pc.cluster, "-challenge", chPath, "-orders", pc.orders, "-out", out}
 	if pc.split != "" {
 		args = append(args, "-split", pc.split)
 	}

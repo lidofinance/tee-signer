@@ -18,14 +18,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/lidofinance/tee-signer/attestation-verify/runnerclient"
-	"github.com/lidofinance/tee-signer/governance/importorder"
-	"github.com/lidofinance/tee-signer/governance/setuppublic"
-	"github.com/lidofinance/tee-signer/governance/setupwire"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/wire"
 )
@@ -149,10 +145,9 @@ func cmdAttestProof(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("attest-proof", flag.ContinueOnError)
 	cf := addClusterFlags(fs)
 	challengePath := fs.String("challenge", "", "the challenge file of proof-challenge")
-	ordersDir := fs.String("orders", "", "folder with the signed import orders of the keys the signers hold")
-	setupsDir := fs.String("setups", "", "folder with the signers' setup files: the proof gets the public form of each (policy values, salts and the commitment to the private part, never the private part) and the bodies of the cluster's locked updates")
+	ordersDir := fs.String("orders", "", "folder with the signed import orders of the keys the signers hold (needed when a signer holds keys). Orders for other signers, for keys a signer does not hold, and half-signed copies are named and left out")
 	var splits stringsFlag
-	fs.Var(&splits, "split", "split file of the keys (split, dv-split): the proof gets each key's commitments, which show its threshold and each signer's share index; repeat it. Not needed for keys a single-mode signer holds whole")
+	fs.Var(&splits, "split", "split file of the keys (split, dv-split), needed for keys that are split: the proof gets the commitments of the keys the signers hold, which show a key's threshold and each signer's share index; repeat it. Two files that disagree on a held key are refused. Not needed for keys a single-mode signer holds whole")
 	outPath := fs.String("out", "", "the proof file to write")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -182,56 +177,65 @@ func cmdAttestProof(args []string, out io.Writer) error {
 		return err
 	}
 	p := proofFile{Version: proofVersion, Challenge: ch}
-	if *ordersDir != "" {
-		if p.Orders, err = readDirOf(*ordersDir, "", importorder.MaxSize, func(b []byte) ([]byte, error) { _, err := importorder.Decode(b); return b, err }); err != nil {
-			return err
-		}
-		if len(p.Orders) == 0 {
-			return fmt.Errorf("-orders %s: no import order in it", *ordersDir)
-		}
-	}
-	if *setupsDir != "" {
-		if p.Setups, err = readDirOf(*setupsDir, "", setupwire.MaxSetup, publicOfSetup); err != nil {
-			return err
-		}
-		if len(p.Setups) == 0 {
-			return fmt.Errorf("-setups %s: no setup file in it", *setupsDir)
-		}
-		if p.Updates, err = readDirOf(c.updates, ".signed", setupwire.MaxUpdate, bodyOfLockedUpdate); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
 
-	// Of a split file only the commitments go in: its share indices are
-	// by signer name, and the verifier finds each index itself.
-	have := map[cloud.Pubkey]bool{}
-	for _, path := range splits {
-		sf, err := readSplit(path)
-		if err != nil {
+	// The parts that need no signer come first, so a file that does not
+	// read costs no attestation: an attest-only certificate gets few a
+	// minute.
+	pubs, raws, err := memberSetups(c)
+	if err != nil {
+		return err
+	}
+	p.Setups = raws
+	var orders []orderFile
+	if *ordersDir != "" {
+		if orders, err = memberOrders(out, c, *ordersDir); err != nil {
 			return err
 		}
-		for _, v := range sf.Validators {
-			if !have[v.Pubkey] {
-				have[v.Pubkey] = true
-				p.Commitments = append(p.Commitments, v.Commitments)
-			}
-		}
+	}
+	splitKeys, err := readSplitKeys(splits)
+	if err != nil {
+		return err
 	}
 
 	failed := false
+	var signers []provedSigner
 	for _, m := range c.members {
-		s, err := proveOne(m, nonce, *cf.timeout)
+		s, proved, err := proveOne(m, nonce, *cf.timeout)
 		if err != nil {
 			failed = true
 			fprintf(out, "%s failed: %v\n", m.name, err)
 			continue
 		}
-		p.Signers = append(p.Signers, *s)
+		p.Signers, signers = append(p.Signers, *s), append(signers, *proved)
 		fprintf(out, "%s %s: identity and key attestation for the challenge\n", m.name, s.Platform)
 	}
 	if failed {
 		return errReported
 	}
+
+	// The parts that follow from what the signers attest, then the
+	// verifier's own checks on the whole.
+	bodyRaws, bodies, wrong, err := chainBodies(out, c, signers)
+	if err != nil {
+		return err
+	}
+	p.Updates = bodyRaws
+	p.Orders = usableOrders(out, orders, signers, approverSets(pubs, signers, bodies))
+	if p.Commitments, err = heldCommitments(out, splitKeys, signers); err != nil {
+		return err
+	}
+	maxN := len(signers)
+	for _, k := range splitKeys {
+		maxN = max(maxN, k.n)
+	}
+	if wrong = append(wrong, checkOwnProof(&p, signers, maxN)...); len(wrong) > 0 {
+		if *ordersDir == "" {
+			wrong = append(wrong, "no -orders folder was given")
+		}
+		return fmt.Errorf("no proof written, proof-verify would fail it:\n%s", strings.Join(wrong, "\n"))
+	}
+	fprintf(out, "checked: the orders, the locked history and the commitments of %s fit what the signers attest\n", plural(len(signers), "signer"))
+
 	if err := writeNew(*outPath, p); err != nil {
 		return err
 	}
@@ -243,114 +247,59 @@ func cmdAttestProof(args []string, out io.Writer) error {
 // pin, setup pins), then asks for IDENTITY and ATTEST with nonce and for
 // the key list, and keeps the raw answers. It checks them only as far as
 // a file that proof-verify would refuse needs no sending.
-func proveOne(m *member, nonce []byte, timeout time.Duration) (*proofSigner, error) {
+func proveOne(m *member, nonce []byte, timeout time.Duration) (*proofSigner, *provedSigner, error) {
 	conn, err := memberConn(m)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cl, err := conn.New(runnerclient.WithTimeout(timeout))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer cl.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := wire.EncodeAttest(nonce)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	s := &proofSigner{Verifier: conn.Attestation.Verifier}
 	if s.Identity, err = cl.RoundTrip(ctx, wire.TypeIdentity, req); err != nil {
-		return nil, fmt.Errorf("IDENTITY: %w", err)
+		return nil, nil, fmt.Errorf("IDENTITY: %w", err)
 	}
 	s.Time = now().UTC().Truncate(time.Second)
 	id, err := wire.DecodeIdentity(s.Identity)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := cl.Verify(ctx, nonce, id); err != nil {
-		return nil, fmt.Errorf("identity not verified: %w", err)
+		return nil, nil, fmt.Errorf("identity not verified: %w", err)
 	}
 	if id.State.SetupHash != m.setupHash {
-		return nil, fmt.Errorf("IDENTITY shows setup %s, cluster.json names the setup %s", hex8(id.State.SetupHash), hex8(m.setupHash))
+		return nil, nil, fmt.Errorf("IDENTITY shows setup %s, cluster.json names the setup %s", hex8(id.State.SetupHash), hex8(m.setupHash))
 	}
 	s.Platform = id.Attestation.Platform
 
 	if s.Keys, err = cl.RoundTrip(ctx, wire.TypePublicKeys, nil); err != nil {
-		return nil, fmt.Errorf("PUBLIC_KEYS: %w", err)
+		return nil, nil, fmt.Errorf("PUBLIC_KEYS: %w", err)
 	}
 	keys, err := wire.DecodeKeys(s.Keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.Attest, err = cl.RoundTrip(ctx, wire.TypeAttest, req); err != nil {
-		return nil, fmt.Errorf("ATTEST: %w", err)
+		return nil, nil, fmt.Errorf("ATTEST: %w", err)
 	}
 	st, a, err := wire.DecodeAttestResponse(s.Attest)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch {
 	case *st != id.State:
-		return nil, errors.New("the setup state changed between IDENTITY and ATTEST; run it again")
+		return nil, nil, errors.New("the setup state changed between IDENTITY and ATTEST; run it again")
 	case !bytes.Equal(a.UserData, cloud.AttestUserData(nonce, st, cloud.KeysHash(keys))):
-		return nil, errors.New("ATTEST does not bind the keys of PUBLIC_KEYS; the key set changed in between, run it again")
+		return nil, nil, errors.New("ATTEST does not bind the keys of PUBLIC_KEYS; the key set changed in between, run it again")
 	}
-	return s, nil
-}
-
-// publicOfSetup turns a setup file into its public form
-// (setuppublic.Setup): the policy leaves with their salts and
-// platform_commitment. The private part stays with the operator.
-func publicOfSetup(raw []byte) ([]byte, error) {
-	s, err := setupwire.DecodeSetup(raw)
-	if err != nil {
-		return nil, err
-	}
-	p, err := setuppublic.Of(s)
-	if err != nil {
-		return nil, err
-	}
-	return p.Encode()
-}
-
-// bodyOfLockedUpdate is the body of a signed locked update: the new
-// group's values and salts, which its hash covers. The signatures stay
-// out: the runner checked them, and the attested hash names the body.
-func bodyOfLockedUpdate(raw []byte) ([]byte, error) {
-	u, err := setupwire.DecodeUpdate(raw)
-	if err != nil {
-		return nil, err
-	}
-	if u.Body.Group != setupwire.GroupLocked {
-		return nil, errors.New("not a locked update")
-	}
-	return u.Body.Encode()
-}
-
-// readDirOf reads the regular files of dir whose name ends in suffix, in
-// name order, and returns what form makes of each. A file form refuses is
-// left out, and so is a second copy.
-func readDirOf(dir, suffix string, maxSize int, form func([]byte) ([]byte, error)) ([][]byte, error) {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var out [][]byte
-	for _, e := range ents {
-		fi, err := e.Info()
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() > int64(maxSize) || (suffix != "" && filepath.Ext(e.Name()) != suffix) {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return nil, err
-		}
-		b, err := form(raw)
-		if err == nil && !slices.ContainsFunc(out, func(x []byte) bool { return bytes.Equal(x, b) }) {
-			out = append(out, b)
-		}
-	}
-	return out, nil
+	return s, &provedSigner{m: m, platform: s.Platform, state: id.State, keys: keys}, nil
 }

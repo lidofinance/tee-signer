@@ -111,7 +111,9 @@ var proofLimits = []string{
 	"dv_share keys are shown, never proven. A dv_share signer attests a share key, not the validator key. Which validator the share belongs to, and the threshold, come from commitments the operator writes, and commitments that fit can be made for any validator key. The other shares are with other operators and are not part of the proof.",
 	"No import order is attested by hash: the state's order slot holds a pending handover order, zero on this image. An order shows that approvers of the setup signed for the keys; it decides neither the threshold nor n.",
 	"The operator's approvers signed the setup and the orders. The proof shows what they approved, not who holds their keys.",
-	"A config update that waits (pending) is named, its values are not checked.",
+	"The image history covers the lists the proof shows. On a chain that is not prod the runner does not hold the key policy's images to the list, and the policy itself is not in the proof: key_release_hash is its hash, not its text.",
+	"The open config group: the proof holds it as the setup set it, and the report prints it at open version 0 without a rule for it. After an open update the values in force (fork schedule, revoked client certificates, added time servers) are not in the proof.",
+	"Published images are one list for the running image, the list in force and the history. -release must name every release whose images a locked version listed; a release added for the history also passes a signer that still runs it, so read the release each \"image\" line names.",
 	"The setup's private part (signer name, stores, key names, client CA) is not in the proof, only its commitment hash, so nothing of it is checked.",
 	"GCP: Cloud KMS has no lock on the key rule. MAA and Google change their signing keys, so verify soon after the proof was made, or keep the key set of that day (-jwks).",
 }
@@ -134,6 +136,9 @@ type verifyOptions struct {
 	keys          []cloud.Pubkey
 	layout        []layoutEntry
 	allowUnproven bool
+	// prodChain, if set, says whether a setup's chain is a prod chain, in
+	// place of its own chain values (tests).
+	prodChain *bool
 	// docs are the settings of proofdoc.Verify. verifyDoc, if set,
 	// replaces it (tests).
 	docs      proofdoc.Options
@@ -220,7 +225,8 @@ func verifyProof(ctx context.Context, ch *challengeFile, p *proofFile, o *verify
 		top.add("challenge", statusFail, "proof file version %d, this tool reads version %d", p.Version, proofVersion)
 		return r
 	case !strings.EqualFold(p.Challenge.Nonce, ch.Nonce):
-		top.add("challenge", statusFail, "the proof says it answers another challenge (nonce %.16s...)", p.Challenge.Nonce)
+		// The file's string, quoted: it is not checked to be hex here.
+		top.add("challenge", statusFail, "the proof says it answers another challenge (nonce %.34q)", p.Challenge.Nonce)
 	default:
 		top.add("challenge", statusOK, "the proof names this challenge, made %s, open until %s", ch.Created.UTC().Format(time.RFC3339), ch.Expires.UTC().Format(time.RFC3339))
 	}
@@ -327,7 +333,7 @@ func (o *verifyOptions) verifySigner(ctx context.Context, ch *challengeFile, non
 	case res.Platform == proofdoc.Dev:
 		l.add("image", statusInfo, "dev platform: no image measurement")
 	case res.Image != nil:
-		l.add("image", statusOK, "%s (%s...)", res.Image.Label, short16(res.Measurement))
+		l.add("image", statusOK, "runs an image of %s (%s...)", res.Image.Label, short16(res.Measurement))
 	default:
 		attested = false
 		l.add("image", statusFail, "the %s measurement %s... is not on the published list", res.Platform, short16(res.Measurement))
@@ -390,16 +396,25 @@ func (o *verifyOptions) verifySigner(ctx context.Context, ch *challengeFile, non
 	l.add("signing mode", statusInfo, "%s", setup.SigningMode)
 	l.add("slashing log lock", statusInfo, "slashing_log_min_lock_days = %d", setup.SlashingLogMinLockDays)
 
-	locked, sets, gap, err := attestedLocked(setup, st, m.updates)
+	prod := setup.Chain.Prod()
+	if o.prodChain != nil {
+		prod = *o.prodChain
+	}
+	o.verifyOpen(setup, st, &l)
+
+	hist, gap, err := attestedLocked(setup, st, m.updates)
 	if err != nil {
 		l.add("locked config", statusFail, "%v", err)
 		return rep, shows
 	}
 	l.add("locked config", statusOK, "version %d in force (hash %s)", st.Locked.Version, hex8(st.Locked.Hash))
-	if p := st.Locked.Pending; p.Version != 0 {
-		l.add("locked pending", statusInfo, "update version %d waits, in force from %s; its values are not checked", p.Version, when(p.EffectiveAt))
+	o.verifyLocked(hist[0].locked, st, &l)
+	o.verifyImageHistory(res.Platform, prod, hist, gap, &l)
+	o.verifyPending(setup, st, m.updates, prod, &l)
+	sets := make([]*setupwire.ApproverSet, len(hist))
+	for i := range hist {
+		sets[i] = &hist[i].locked.Approvers
 	}
-	o.verifyLocked(locked, st, &l)
 	o.verifyOrders(setup, sets, gap, st, m.orders, keys, keysOK, &l)
 	return rep, shows
 }
@@ -471,54 +486,113 @@ func (o *verifyOptions) verifyKeys(ctx context.Context, ch *challengeFile, nonce
 	return nil, false
 }
 
-// attestedLocked is the locked group the attested state names: the setup's
-// at version 0, else the one of the update body in updates whose hash is
-// the attested one. The hash covers the body's values (its header holds the
-// root of the new group's leaves), and the runner took the update, so the
-// proof carries no signatures for it.
+// verifyOpen reports the open group. The proof holds it as the setup set
+// it (version 0), so at that version its values are printed, as
+// information: no rule of this tool says which forks, revoked certificates
+// or added time servers are right. The values of an open update, in force
+// or waiting, are not in the proof.
+func (o *verifyOptions) verifyOpen(setup *setuppublic.Setup, st *cloud.SetupState, l *checkLines) {
+	const check = "open config"
+	g := st.Open
+	pending := ""
+	if p := g.Pending; p.Version != 0 {
+		pending = fmt.Sprintf(". An open update, version %d, waits, in force from %s; its values are not in the proof", p.Version, when(p.EffectiveAt))
+	}
+	if g.Version != 0 {
+		l.add(check, statusInfo, "version %d in force (hash %s), set by an open update: its fork schedule, revoked client certificates and added time servers are not in the proof and not checked. The proof holds the open group of the setup only%s", g.Version, hex8(g.Hash), pending)
+		return
+	}
+	first, err := setup.GroupHash(setupwire.GroupOpen)
+	if err != nil || first != [32]byte(g.Hash) {
+		l.add(check, statusFail, "the attested open hash %s at version 0 is not the setup's (%s)", hex8(g.Hash), hex8(first))
+		return
+	}
+	open := &setup.Open
+	var forks []string
+	for _, f := range open.ForkSchedule {
+		forks = append(forks, fmt.Sprintf("%d:0x%x", f.Epoch, f.Version[:]))
+	}
+	gloas := ""
+	if open.GloasForkEpoch != nil {
+		gloas = fmt.Sprintf(", gloas_fork_epoch %d", *open.GloasForkEpoch)
+	}
+	servers := "no added time servers"
+	if len(open.TimeServers) > 0 {
+		var quoted []string
+		for _, ts := range open.TimeServers {
+			quoted = append(quoted, fmt.Sprintf("%q", ts))
+		}
+		servers = "added time servers " + strings.Join(quoted, " ")
+	}
+	revoked := plural(len(open.RevokedClientCerts), "revoked client certificate")
+	if len(open.RevokedClientCerts) == 0 {
+		revoked = "0 revoked client certificates"
+	}
+	l.add(check, statusInfo, "version 0, the setup's: fork schedule %s%s, %s, %s. Shown, not checked%s", strings.Join(forks, " "), gloas, revoked, servers, pending)
+}
+
+// lockedAt is the locked group as one version set it; version 0 is the
+// setup's.
+type lockedAt struct {
+	version uint64
+	locked  *setupwire.Locked
+}
+
+// findLockedBody is the locked update body of the setup's cluster in
+// updates with this hash and a version in [from, to]. The hash covers the
+// body's values: its header holds the root of the new group's leaves.
+func findLockedBody(setup *setuppublic.Setup, updates []*setupwire.UpdateBody, hash [32]byte, from, to uint64) *setupwire.UpdateBody {
+	for _, b := range updates {
+		if b.Group != setupwire.GroupLocked || b.Locked == nil || b.Version < from || b.Version > to || b.ClusterID != setup.ClusterID {
+			continue
+		}
+		if h, err := b.Hash(); err == nil && h == hash {
+			return b
+		}
+	}
+	return nil
+}
+
+// attestedLocked is the history of the locked group, the version in force
+// first: the setup's group at version 0, else the update body in updates
+// whose hash is the attested one, then the bodies before it. The runner
+// took each update, so the proof carries no signatures for them, and each
+// body names the hash of the one before (prev_hash), so the walk back from
+// the attested hash to the setup's group is attested too.
 //
-// sets are the approver sets of the group's history, the one in force
-// first: each body names the hash of the one before (prev_hash), so the
-// walk back from the attested hash to the setup's group is attested too.
+// The history serves three checks: the values in force, the approver sets
+// an import order may be signed by, and the images every version allowed.
 // gap, if not zero, is the version at which the walk stopped because the
-// proof holds no body with the hash the one after it names; the sets of
-// that version and before are then not known.
-func attestedLocked(setup *setuppublic.Setup, st *cloud.SetupState, updates []*setupwire.UpdateBody) (locked *setupwire.Locked, sets []*setupwire.ApproverSet, gap uint64, err error) {
+// proof holds no body with the hash the one after it names; that version
+// and the ones before are then not known.
+func attestedLocked(setup *setuppublic.Setup, st *cloud.SetupState, updates []*setupwire.UpdateBody) (hist []lockedAt, gap uint64, err error) {
 	g := st.Locked
 	first, err := setup.GroupHash(setupwire.GroupLocked)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, 0, err
 	}
+	zero := lockedAt{0, &setup.Locked}
 	if g.Version == 0 {
 		if first != [32]byte(g.Hash) {
-			return nil, nil, 0, fmt.Errorf("the attested locked hash %s is not the setup's (%s)", hex8(g.Hash), hex8(first))
+			return nil, 0, fmt.Errorf("the attested locked hash %s is not the setup's (%s)", hex8(g.Hash), hex8(first))
 		}
-		return &setup.Locked, []*setupwire.ApproverSet{&setup.Locked.Approvers}, 0, nil
+		return []lockedAt{zero}, 0, nil
 	}
-	find := func(hash [32]byte, below uint64) *setupwire.UpdateBody {
-		for _, b := range updates {
-			if b.Group != setupwire.GroupLocked || b.Locked == nil || b.Version >= below || b.ClusterID != setup.ClusterID {
-				continue
-			}
-			if h, err := b.Hash(); err == nil && h == hash {
-				return b
-			}
-		}
-		return nil
+	b := findLockedBody(setup, updates, [32]byte(g.Hash), g.Version, g.Version)
+	if b == nil {
+		return nil, 0, fmt.Errorf("the locked group is at version %d (hash %s), set by a config update; the proof holds no update body with that hash, so the values in force cannot be shown", g.Version, fullHex(g.Hash))
 	}
-	b := find([32]byte(g.Hash), g.Version+1)
-	if b == nil || b.Version != g.Version {
-		return nil, nil, 0, fmt.Errorf("the locked group is at version %d (hash %s), set by a config update; the proof holds no update body with that hash, so the values in force cannot be shown", g.Version, fullHex(g.Hash))
-	}
-	locked = b.Locked
 	for {
-		sets = append(sets, &b.Locked.Approvers)
+		hist = append(hist, lockedAt{b.Version, b.Locked})
 		if b.PrevHash == first {
-			return locked, append(sets, &setup.Locked.Approvers), 0, nil
+			return append(hist, zero), 0, nil
 		}
-		prev := find(b.PrevHash, b.Version)
+		if b.Version <= 1 {
+			return hist, b.Version, nil // names another setup group: nothing before it is known
+		}
+		prev := findLockedBody(setup, updates, b.PrevHash, 1, b.Version-1)
 		if prev == nil {
-			return locked, sets, b.Version - 1, nil
+			return hist, b.Version - 1, nil
 		}
 		b = prev
 	}
@@ -526,7 +600,123 @@ func attestedLocked(setup *setuppublic.Setup, st *cloud.SetupState, updates []*s
 
 func addrText(a cloud.Address) string { return "0x" + hex.EncodeToString(a[:]) }
 
-// verifyLocked checks the values of the locked group in force.
+// imageLabels sorts an allowed_image_measurements list into the images on
+// the published list, by their labels, and the ones that are not on it.
+func (o *verifyOptions) imageLabels(images []setupwire.Image) (listed, unpublished []string) {
+	for _, im := range images {
+		i := slices.IndexFunc(o.published, func(p proofdoc.Image) bool {
+			return p.Platform == im.Kind.String() && bytes.Equal(p.Measurement, im.Measurement)
+		})
+		if i < 0 {
+			unpublished = append(unpublished, fmt.Sprintf("%s %s...", im.Kind, short16(im.Measurement)))
+		} else {
+			listed = append(listed, fmt.Sprintf("%s of %s", im.Kind, o.published[i].Label))
+		}
+	}
+	return listed, unpublished
+}
+
+// verifyImageHistory checks the images that the locked versions before the
+// one in force allowed (the one in force has its own line, "allowed
+// images"). An image that was on the list could run with the shares while
+// it was listed. On AWS there is more: the runner holds the images of the
+// key policy to the list in force only at its start (docs/protocol.md,
+// "Image rule"), so a policy may still name an image that a later update
+// dropped. A list that was never unpublished cannot have let one in.
+//
+// A gap in the history hides the lists before it. On AWS that is a
+// failure, like an unpublished image in a version shown: one of the hidden
+// lists may be the one the key policy was held to. On Azure and GCP the key
+// rule names no image list (the Azure release policy names the one CCE
+// policy hash of the running image, GCP has no rule, and the runner makes
+// no such check there), so both are warnings there. They carry one weight
+// on purpose: if a shown version failed and a hidden one warned, an
+// operator would do better by leaving the body out.
+//
+// On a chain that is not prod the runner only logs a warning when the key
+// policy names an unlisted image, so there a clean history says nothing
+// about the policy, and the line says so.
+func (o *verifyOptions) verifyImageHistory(platform string, prod bool, hist []lockedAt, gap uint64, l *checkLines) {
+	const check = "image history"
+	clean := true
+	for _, h := range hist[1:] {
+		_, unpublished := o.imageLabels(h.locked.AllowedImageMeasurements)
+		if len(unpublished) == 0 {
+			continue
+		}
+		clean = false
+		was := fmt.Sprintf("locked version %d allowed %s, not published. The list in force no longer names it, but an image of it could run with the shares while it was listed", h.version, strings.Join(unpublished, ", "))
+		if platform == proofdoc.Nitro {
+			l.add(check, statusFail, "%s, and the key policy may still release the key to it", was)
+		} else {
+			// The same weight as a version the proof does not show, so
+			// that leaving a body out never reads better than showing it.
+			l.add(check, statusWarn, "%s. On this platform the key rule names no image list, so this is a warning, as a version the proof does not show is", was)
+		}
+	}
+	if gap != 0 {
+		clean = false
+		hidden := fmt.Sprintf("the proof holds no body of locked version %d, so the images that version and the ones before it allowed are not shown", gap)
+		if platform == proofdoc.Nitro {
+			l.add(check, statusFail, "%s; the runner held the key policy's images to one of these lists at a start", hidden)
+		} else {
+			l.add(check, statusWarn, "%s. On this platform the key rule names no image list, so this is a gap in the history only", hidden)
+		}
+	}
+	if !clean {
+		return
+	}
+	span := "version 0, the setup: no update changed the list"
+	if v := hist[0].version; v > 0 {
+		span = fmt.Sprintf("every image allowed in locked versions 0 to %d is published", v)
+	}
+	switch {
+	case platform != proofdoc.Nitro:
+		l.add(check, statusOK, "%s", span)
+	case prod:
+		l.add(check, statusOK, "%s. The runner holds the images of the key policy to the list in force at each start, so the policy releases the key to listed images only", span)
+	default:
+		l.add(check, statusInfo, "%s. This is not a prod chain: the runner only logs a warning when the key policy names an image outside the list, so the policy's images are not checked by the runner", span)
+	}
+}
+
+// verifyPending checks a locked update that waits. It takes effect by
+// itself at its time, so its values are held to the same rules as the ones
+// in force. The body is the one with the attested pending hash.
+func (o *verifyOptions) verifyPending(setup *setuppublic.Setup, st *cloud.SetupState, updates []*setupwire.UpdateBody, prod bool, l *checkLines) {
+	p := st.Locked.Pending
+	if p.Version == 0 {
+		return
+	}
+	const check = "locked pending"
+	head := fmt.Sprintf("pending version %d, in force from %s", p.Version, when(p.EffectiveAt))
+	b := findLockedBody(setup, updates, [32]byte(p.Hash), p.Version, p.Version)
+	if b == nil {
+		// On a prod chain nothing may take effect unseen. Elsewhere it is
+		// a warning.
+		status := statusWarn
+		if prod {
+			status = statusFail
+		}
+		l.add(check, status, "%s: the proof holds no body with its attested hash %s, so the values it brings are not shown", head, fullHex(p.Hash))
+		return
+	}
+	var values checkLines
+	o.lockedValues(b.Locked, &values)
+	good := true
+	for _, c := range values {
+		if c.Status == statusFail {
+			good = false
+			l.add(check, statusFail, "%s: %s: %s", head, c.Check, c.Detail)
+		}
+	}
+	if good {
+		l.add(check, statusOK, "%s: its fee recipients, allowed images, withdrawal credentials and unverified signing pass the checks of the group in force; %d of %d approvers after it", head, b.Locked.Approvers.ApprovalsNeeded, len(b.Locked.Approvers.Keys))
+	}
+}
+
+// verifyLocked checks the locked group in force: its approvers against the
+// attested approver_set_hash, and its values.
 func (o *verifyOptions) verifyLocked(locked *setupwire.Locked, st *cloud.SetupState, l *checkLines) {
 	ap := &locked.Approvers
 	if ap.Hash() == [32]byte(st.ApproverSetHash) {
@@ -534,6 +724,13 @@ func (o *verifyOptions) verifyLocked(locked *setupwire.Locked, st *cloud.SetupSt
 	} else {
 		l.add("approvers", statusFail, "the attested approver_set_hash %s is not the hash of the locked group's approvers", fullHex(st.ApproverSetHash))
 	}
+	o.lockedValues(locked, l)
+}
+
+// lockedValues checks the values of a locked group, in force or pending:
+// fee recipients, allowed images, withdrawal credentials, unverified
+// signing.
+func (o *verifyOptions) lockedValues(locked *setupwire.Locked, l *checkLines) {
 
 	if fr := locked.AllowedFeeRecipients; len(fr) == 1 && fr[0] == o.feeRecipient {
 		l.add("fee recipients", statusOK, "only %s", addrText(o.feeRecipient))
@@ -545,17 +742,7 @@ func (o *verifyOptions) verifyLocked(locked *setupwire.Locked, st *cloud.SetupSt
 		l.add("fee recipients", statusFail, "allowed_fee_recipients is [%s], want exactly %s", strings.Join(got, " "), addrText(o.feeRecipient))
 	}
 
-	var listed, unpublished []string
-	for _, im := range locked.AllowedImageMeasurements {
-		i := slices.IndexFunc(o.published, func(p proofdoc.Image) bool {
-			return p.Platform == im.Kind.String() && bytes.Equal(p.Measurement, im.Measurement)
-		})
-		if i < 0 {
-			unpublished = append(unpublished, fmt.Sprintf("%s %s...", im.Kind, short16(im.Measurement)))
-		} else {
-			listed = append(listed, fmt.Sprintf("%s %s", im.Kind, o.published[i].Label))
-		}
-	}
+	listed, unpublished := o.imageLabels(locked.AllowedImageMeasurements)
 	switch {
 	case len(unpublished) > 0:
 		l.add("allowed images", statusFail, "%d of %d allowed_image_measurements are not published: %s", len(unpublished), len(locked.AllowedImageMeasurements), strings.Join(unpublished, ", "))
