@@ -125,6 +125,47 @@ func TestReleasePolicyContent(t *testing.T) {
 	}
 }
 
+// The authority compares with the setup's maa_endpoint by ASCII letters
+// only: A to Z in any case, and an authority with a character outside
+// ASCII is refused. The escapes are built from "\x5c", so the policy text
+// is ASCII.
+func TestReleasePolicyAuthorityASCII(t *testing.T) {
+	const maa = "sharedkv.weu.attest.azure.net"
+	hd := testHostData
+	pol := func(authority string) string {
+		return `{"version":"1.0.0","anyOf":[{"authority":"` + authority + `","allOf":[` +
+			`{"claim":"x-ms-compliance-status","equals":"azure-compliant-uvm"},` +
+			`{"claim":"x-ms-sevsnpvm-hostdata","equals":"` + hd + `"},` +
+			`{"claim":"x-ms-sevsnpvm-is-debuggable","equals":"false"},` +
+			`{"claim":"x-ms-sevsnpvm-vmpl","equals":"0"}]}]}`
+	}
+	for _, a := range []string{"https://" + maa, "HTTPS://SharedKV.weu.Attest.Azure.NET"} {
+		if _, err := checkReleasePolicy([]byte(pol(a)), maa); err != nil {
+			t.Errorf("authority %q: %v", a, err)
+		}
+	}
+	const c1, c2 = "\x5c" + "u017F", "\x5c" + "u212A"
+	for name, a := range map[string]string{
+		"non-ASCII host, escaped":   "https://" + c1 + "haredkv.weu.attest.azure.net",
+		"non-ASCII host, UTF-8":     "https://" + string(rune(0x017F)) + "haredkv.weu.attest.azure.net",
+		"non-ASCII scheme":          "http" + c1 + "://" + maa,
+		"non-ASCII host 2, escaped": "https://shared" + c2 + "v.weu.attest.azure.net",
+		"non-ASCII host 2, UTF-8":   "https://shared" + string(rune(0x212A)) + "v.weu.attest.azure.net",
+	} {
+		_, err := checkReleasePolicy([]byte(pol(a)), maa)
+		if err == nil || !strings.Contains(err.Error(), "authority is") {
+			t.Errorf("%s: %v, want an error with \"authority is\"", name, err)
+			continue
+		}
+		for i := 0; i < len(err.Error()); i++ {
+			if err.Error()[i] >= 0x80 {
+				t.Errorf("%s: the error %q is not ASCII", name, err)
+				break
+			}
+		}
+	}
+}
+
 // A release policy for another image than the runner's stops the release
 // before the token goes to Key Vault, with an error that names both.
 func TestReleaseRefusesAPolicyForAnotherImage(t *testing.T) {

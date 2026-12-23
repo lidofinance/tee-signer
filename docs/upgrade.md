@@ -226,6 +226,46 @@ connection files, and any other client. Upgrade the client tools first
 (step 2): the new gateway and signer-admin refuse such a file at start
 and name the bound.
 
+## AWS key policies: printable ASCII, known members, exact Effect, no NotAction
+
+From this release the runner reads an AWS key as not locked when its
+key policy has any of these
+([protocol.md](../signer-protocol/docs/protocol.md), "Key rule lock"):
+
+- a character outside printable ASCII in any name or value;
+- a member name other than `Version`, `Id` and `Statement` at the top
+  level, or other than `Sid`, `Effect`, `Principal`, `NotPrincipal`,
+  `Action`, `NotAction`, `Resource`, `NotResource` and `Condition` in a
+  statement, in exactly that spelling;
+- no statement, or a statement whose `Effect` is not exactly `Allow` or
+  `Deny`, or that has none;
+- an Allow statement with `NotAction`, `NotPrincipal` or `NotResource`;
+- an Allow statement with no `Action` entry, or with one that is not
+  `*` or `service:Name` of letters, digits, `*` and `?`.
+
+On mainnet the runner then does not start. A policy from
+`kms-key-policy.json.tmpl`, `main.tf` or `target/main.tf` has none of
+them. Before the rollout, check each locked key. The line needs `jq`
+and prints `false` for a policy with none of them:
+
+```
+aws kms get-key-policy --key-id KEY_ARN --policy-name default --query Policy --output text | jq '([.. | strings, (objects | keys[])] | any(.[] | explode[]; . < 32 or . > 126)) or (keys - ["Id", "Statement", "Version"] != []) or (.Statement | if type == "array" then . else [.] end | length == 0 or any(type != "object" or (keys - ["Action", "Condition", "Effect", "NotAction", "NotPrincipal", "NotResource", "Principal", "Resource", "Sid"] != []) or (.Sid | type | . != "string" and . != "null") or ((.Action?, .NotAction?) | (type == "null" or type == "string" or (type == "array" and all(type == "string"))) | not) or (.Condition | (type == "null" or (type == "object" and all(.[]; type == "object" or type == "null"))) | not) or (.Effect != "Deny" and (.Effect != "Allow" or has("NotAction") or has("NotPrincipal") or has("NotResource") or ((if has("Action") then [.Action] | flatten(1) else [] end) | length == 0 or any(type != "string" or (test("^([*]|[A-Za-z0-9-]+:[A-Za-z0-9*?]+)$") | not)))))))'
+```
+
+Any output other than `false` means stop: `true`, an error, or nothing.
+The key will read as not locked, or the line could not read the policy.
+The line follows the rules above and the shapes the runner reads (a
+list inside a list in `Statement` or `Action` is not one). It does not
+repeat the older lock rules, such as the PCR conditions on Decrypt. It
+does not see a member that is given twice in one object: `jq` keeps the
+last one, and the runner reads such a policy as not locked. Read the
+policy text for a name that appears twice in one object.
+
+A locked policy never changes, so a key that does not print `false`
+cannot be fixed. Move the signer as a new signer with a new key from
+the template and the shares imported again
+([When this works](#when-this-works)).
+
 ## Rules
 
 - Keep t of n signers up. Switch one signer at a time, and finish it

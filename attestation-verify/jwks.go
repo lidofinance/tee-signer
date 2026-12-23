@@ -148,14 +148,26 @@ const maxFetch = 1 << 20
 // defaultFetchTimeout bounds a fetch when the caller passes no client.
 const defaultFetchTimeout = 30 * time.Second
 
-// hostPort is u's host in lower case and its port, the scheme's default
-// when u names none, so host and host:443 compare equal for https.
+// hostPort is u's host with A to Z in lower case and its port, the
+// scheme's default when u names none, so host and host:443 compare equal
+// for https. Only ASCII letters fold; every other byte compares as it is.
 func hostPort(u *url.URL) string {
 	port := u.Port()
 	if port == "" {
 		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
 	}
-	return strings.ToLower(u.Hostname()) + ":" + port
+	return asciiLower(u.Hostname()) + ":" + port
+}
+
+// asciiLower is s with A to Z in lower case. Every other byte stays.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 func httpGet(ctx context.Context, client *http.Client, url string) ([]byte, error) {
@@ -207,9 +219,10 @@ func httpGet(ctx context.Context, client *http.Client, url string) ([]byte, erro
 
 // issuerRoots are the TLS roots for a key set host of a cloud token
 // issuer: Google's for Confidential Space (*.googleapis.com), Azure's for
-// MAA (*.attest.azure.net). nil for any other host.
+// MAA (*.attest.azure.net). nil for any other host. The suffix matches
+// with A to Z in any case; pinIssuerRoots refuses other letters.
 func issuerRoots(host string) *x509.CertPool {
-	host = strings.ToLower(host)
+	host = asciiLower(host)
 	switch {
 	case strings.HasSuffix(host, ".googleapis.com"):
 		return cloudroots.Pool(cloudroots.Google)
@@ -222,10 +235,18 @@ func issuerRoots(host string) *x509.CertPool {
 // pinIssuerRoots makes c trust only the issuer's roots when rawURL is on
 // a cloud issuer's host. A transport other than *http.Transport is the
 // caller's own and stays as it is.
+//
+// A host with a character outside ASCII is refused, for every fetch: the
+// pin goes by the host name as written, so the name must be plain ASCII.
 func pinIssuerRoots(c *http.Client, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return err
+	}
+	for _, r := range u.Hostname() {
+		if r > 0x7F {
+			return fmt.Errorf("attest: refusing URL %+q: its host has the character %U, outside ASCII", rawURL, r)
+		}
 	}
 	roots := issuerRoots(u.Hostname())
 	if roots == nil {
@@ -268,6 +289,8 @@ var jwksOffHost = map[string]string{
 // checkJWKSURI refuses a jwks_uri off the issuer's scheme and host, other
 // than the one jwksOffHost names for the issuer. Whoever answers for the
 // issuer's name could otherwise point jwks_uri at a host of their own.
+// Hosts compare as in hostPort: A to Z in any case and nothing else
+// folded, the scheme's default port named or not.
 func checkJWKSURI(issuer, jwksURI string) error {
 	if want, ok := jwksOffHost[issuer]; ok && jwksURI == want {
 		return nil
@@ -280,7 +303,7 @@ func checkJWKSURI(issuer, jwksURI string) error {
 	if err != nil {
 		return fmt.Errorf("%w: jwks_uri %q: %v", ErrIssuer, jwksURI, err)
 	}
-	if ju.Scheme != iu.Scheme || !strings.EqualFold(ju.Host, iu.Host) || ju.User != nil {
+	if ju.Scheme != iu.Scheme || hostPort(ju) != hostPort(iu) || ju.User != nil {
 		return fmt.Errorf("%w: openid-configuration names jwks_uri %q, not on the issuer's host %s", ErrIssuer, jwksURI, iu.Host)
 	}
 	return nil
