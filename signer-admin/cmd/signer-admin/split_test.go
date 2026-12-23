@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -88,8 +89,10 @@ type splitEnv struct {
 
 func newSplitEnv(t *testing.T, kdfs ...string) *splitEnv {
 	t.Helper()
-	oldFS, oldSwaps := splitOutFS, splitSwaps
-	t.Cleanup(func() { splitOutFS, splitSwaps = oldFS, oldSwaps })
+	oldFS, oldSwaps, oldEnc := splitOutFS, splitSwaps, splitSwapEncrypted
+	t.Cleanup(func() { splitOutFS, splitSwaps, splitSwapEncrypted = oldFS, oldSwaps, oldEnc })
+	// No swap state to read, whatever the test host says.
+	splitSwapEncrypted = nil
 	e := &splitEnv{dir: t.TempDir()}
 	splitOutFS = func(string) error { return nil }
 	// No swap, whatever the test host has.
@@ -223,6 +226,35 @@ func TestSplitKeystores(t *testing.T) {
 	mustTool(t, "pin", "-cluster", fc.cluster)
 	out = mustTool(t, "import-draft", "-cluster", fc.cluster, "-signer", "s2", "-split", filepath.Join(e.out, "split.json"), "-out", fc.path("import.bin"))
 	wantIn(t, out, "3 validators, 3 of 4, share index 2")
+}
+
+// split refuses a folder that this OS's output folder check does not
+// accept, with the check on: on macOS a volume that is not a RAM disk, such
+// as an attached disk image file. SIGNER_ADMIN_SPLIT_REFUSED_DIR names the
+// folder; without it the test is skipped. Nothing is written there.
+func TestSplitRefusesRealFolder(t *testing.T) {
+	base := os.Getenv("SIGNER_ADMIN_SPLIT_REFUSED_DIR")
+	if base == "" {
+		t.Skip("SIGNER_ADMIN_SPLIT_REFUSED_DIR is not set (a folder not on tmpfs, on macOS not on a RAM disk)")
+	}
+	e := newSplitEnv(t, "scrypt")
+	// newSplitEnv restores splitOutFS.
+	splitOutFS = checkOutFS
+	dir, err := os.MkdirTemp(base, "split")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	e.out = filepath.Join(dir, "out")
+	want := []string{"split writes the shares only to"}
+	if runtime.GOOS == "darwin" {
+		// Not the startup disk's refusal: the image lookup must say it.
+		want = append(want, "is not a ram:// image")
+	}
+	wantIn(t, failTool(t, e.args("-chain", "devnet", "-t", "2", "-n", "3", "-signers", "a,b,c")...), want...)
+	if _, err := os.Lstat(e.out); !os.IsNotExist(err) {
+		t.Fatalf("%s exists after the refusal", e.out)
+	}
 }
 
 // The round trip on a folder that split accepts by itself, with this OS's

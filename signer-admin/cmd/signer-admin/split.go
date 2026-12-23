@@ -65,8 +65,9 @@ var (
 // OUT must be a new folder on tmpfs. split refuses to run with swap on,
 // unless -allow-swap says the swap device is safe (zram, encrypted), and
 // turns core dumps off and locks its memory first (lockdown.Secrets). On
-// macOS OUT must be on a RAM disk (checkOutFS), there
-// is no swap check and no memory lock (lockdown_darwin.go). With
+// macOS OUT must be on a RAM disk (checkOutFS), the swap must be encrypted
+// (checkSwapEncrypted, also off with -allow-swap) and there is no memory
+// lock (lockdown_darwin.go). With
 // -expect, exactly the listed keys are split, in that order, and every one
 // must be found.
 func cmdSplit(args []string, out io.Writer) error {
@@ -78,7 +79,7 @@ func cmdSplit(args []string, out io.Writer) error {
 	signers := fs.String("signers", "", "signer names of cluster.json, comma separated, in share index order 1..n")
 	chain := fs.String("chain", string(runnerchain.Mainnet), "the chain of the signers' setups: mainnet, hoodi, devnet or ci-test; t and n must pass its threshold rule")
 	expect := fs.String("expect", "", "file with one 0xPUBKEY per line: exactly these keys are split, in this order")
-	allowSwap := fs.Bool("allow-swap", false, "go on with swap on (zram or an encrypted swap device), with a warning")
+	allowSwap := fs.Bool("allow-swap", false, "go on with swap on (zram or an encrypted swap device), with a warning; on macOS, go on when swap is not encrypted or its state cannot be read")
 	outDir := fs.String("out", "", "output folder: new, on tmpfs (macOS: on a RAM disk)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -137,6 +138,9 @@ func cmdSplit(args []string, out io.Writer) error {
 		return err
 	}
 	if err := checkSwap(splitSwaps, *allowSwap); err != nil {
+		return err
+	}
+	if err := checkSwapEncrypted(splitSwapEncrypted, *allowSwap); err != nil {
 		return err
 	}
 	var want []cloud.Pubkey
@@ -583,7 +587,8 @@ func ksInt(v any) int {
 // active swap device or cannot be read: with swap on, tmpfs pages and the
 // heap, and the secrets in them, can reach a disk. With allow (-allow-swap,
 // for zram or an encrypted swap device) it warns on stderr instead. With no
-// swaps file to read (macOS, osSwaps) it checks nothing.
+// swaps file to read (macOS, osSwaps) it checks nothing; checkSwapEncrypted
+// covers swap there.
 func checkSwap(path string, allow bool) error {
 	if path == "" {
 		return nil

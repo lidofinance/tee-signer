@@ -52,6 +52,12 @@ func TestImportDisablesCoreDumps(t *testing.T) {
 	fc := newFakeCluster(t)
 	mustTool(t, "pin", "-cluster", fc.cluster)
 	shares := writePrivate(t, filepath.Join(fc.dir, "shares.txt"), "")
+	// RLIMIT_CORE may be 0 already from an earlier test (coreDumpsOff), so
+	// the LockMemory call is what shows that import ran lockdown.Secrets.
+	locks := memoryLocks
 	mustTool(t, "import", "-cluster", fc.cluster, "-signer", "s1", "-shares", shares)
 	coreDumpsOff(t, "import")
+	if memoryLocks != locks+1 {
+		t.Fatalf("import called LockMemory %d times, want once", memoryLocks-locks)
+	}
 }

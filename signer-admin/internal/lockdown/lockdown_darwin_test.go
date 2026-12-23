@@ -33,7 +33,7 @@ func TestSecretsDisablesCoreDumps(t *testing.T) {
 // The kernel answers vm.swapusage with a struct that parseSwapUsage takes.
 // The note follows its answer: a note with encrypted swap, else a warning.
 func TestMemoryNoteFollowsSwapUsage(t *testing.T) {
-	enc, err := swapEncrypted()
+	enc, err := SwapEncrypted()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,9 @@ deps: ## apt packages (build tools, cross gcc, qemu-user, clang, cloc, jq)
 check: ## guards: module boundaries, secret scan, release gate, eif-check, release tools, affected.sh and CCE policy check self-tests, script modes, gofmt
 	bash $(ROOT)/scripts/check-imports.sh
 	bash $(ROOT)/scripts/check-forbidden.sh
+	bash $(ROOT)/scripts/check-cgo-os.sh
+	bash $(ROOT)/scripts/check-cgo-os-test.sh
+	bash $(ROOT)/scripts/ci-macos-scope-test.sh
 	bash $(ROOT)/scripts/fetch-nts.sh --check
 	bash $(ROOT)/scripts/affected-test.sh
 	bash $(ROOT)/scripts/nts-verify-crates-test.sh

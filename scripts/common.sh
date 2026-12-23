@@ -87,6 +87,13 @@ tool_for() {
 # Terraform image for scripts/tf-validate.sh (validate only, never apply).
 TERRAFORM_IMAGE="hashicorp/terraform:1.16.3"
 
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  x86_64|amd64) HOST_ARCH=x86_64 ;;
+  aarch64|arm64) HOST_ARCH=aarch64 ;;
+  *) echo "unsupported architecture: $HOST_ARCH" >&2; exit 1 ;;
+esac
+
 # HOST_OS: Linux, or Darwin for macOS. A Mac builds the core and
 # signer-admin for itself (make admin) and nothing else: no cross build, no
 # runner, no image.
@@ -96,13 +103,6 @@ if ! command -v sha256sum >/dev/null 2>&1; then
   # shellcheck disable=SC2120 # the callers are in the scripts that source this file
   sha256sum() { shasum -a 256 "$@"; }
 fi
-
-HOST_ARCH="$(uname -m)"
-case "$HOST_ARCH" in
-  x86_64|amd64) HOST_ARCH=x86_64 ;;
-  aarch64|arm64) HOST_ARCH=aarch64 ;;
-  *) echo "unsupported architecture: $HOST_ARCH" >&2; exit 1 ;;
-esac
 
 # goarch_of <x86_64|aarch64>
 goarch_of() { case "$1" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac; }

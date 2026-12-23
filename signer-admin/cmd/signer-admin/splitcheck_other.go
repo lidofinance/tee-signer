@@ -10,6 +10,10 @@ import (
 // osSwaps is the file that lists the active swap devices (proc(5)).
 const osSwaps = "/proc/swaps"
 
+// osSwapEncrypted is nil: swap can be turned off here, and checkSwap
+// refuses a swap device.
+var osSwapEncrypted func() (bool, error)
+
 // tmpfsMagic is the f_type of tmpfs (linux/magic.h).
 const tmpfsMagic = 0x01021994
 

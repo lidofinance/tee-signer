@@ -79,9 +79,10 @@ func TestSplitEIP2335Vectors(t *testing.T) {
 		})
 	}
 	splitOutFS = func(string) error { return nil }
-	oldSwaps := splitSwaps
+	oldSwaps, oldEnc := splitSwaps, splitSwapEncrypted
 	splitSwaps = writeFile(t, filepath.Join(dir, "swaps"), "Filename\tType\tSize\tUsed\tPriority\n")
-	t.Cleanup(func() { splitOutFS, splitSwaps = checkOutFS, oldSwaps })
+	splitSwapEncrypted = nil
+	t.Cleanup(func() { splitOutFS, splitSwaps, splitSwapEncrypted = checkOutFS, oldSwaps, oldEnc })
 	pass := writePrivate(t, filepath.Join(dir, "password.txt"), eipPassword+"\n")
 	wantIn(t, failTool(t, "split", "-keystores", filepath.Join(dir, "scrypt"), "-password-file", pass, "-chain", "devnet",
 		"-t", "2", "-n", "3", "-signers", "a,b,c", "-out", filepath.Join(dir, "out")), "outside printable ASCII")

@@ -48,7 +48,7 @@ var LockMemory = memoryNote
 // encryption, which this reads from the kernel (vm.swapusage), and
 // FileVault for the hibernation image, which it does not check.
 func memoryNote(warn io.Writer) {
-	enc, err := swapEncrypted()
+	enc, err := SwapEncrypted()
 	switch {
 	case err != nil:
 		fmt.Fprintf(warn, "warning: memory is not locked and vm.swapusage does not say whether swap is encrypted (%v); the keys can reach a disk\n", err)
@@ -59,8 +59,9 @@ func memoryNote(warn io.Writer) {
 	}
 }
 
-// swapEncrypted reads the sysctl vm.swapusage.
-func swapEncrypted() (bool, error) {
+// SwapEncrypted reads from the sysctl vm.swapusage whether the kernel
+// encrypts swap. split refuses to run when it does not (signer-admin split).
+func SwapEncrypted() (bool, error) {
 	raw, err := unix.SysctlRaw("vm.swapusage")
 	if err != nil {
 		return false, err

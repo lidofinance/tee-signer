@@ -8,11 +8,18 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/lidofinance/tee-signer/signer-admin/internal/lockdown"
 )
 
 // osSwaps is empty: macOS has no /proc/swaps and no supported way to turn
-// swap off. lockdown.Secrets reports whether the swap is encrypted.
+// swap off.
 const osSwaps = ""
+
+// osSwapEncrypted reads whether macOS encrypts its swap (vm.swapusage).
+// split refuses to run when it does not, or when the reading fails
+// (checkSwapEncrypted).
+var osSwapEncrypted = lockdown.SwapEncrypted
 
 // checkOutFS refuses a folder that is not on a RAM disk, so the shares never
 // reach a disk. The volume's device, or for APFS its one physical store
