@@ -18,10 +18,15 @@ var (
 	AttestationReasons = []string{"tls", "key_pin", "identity", "verifier"}
 	SignerResults      = []string{"ok", "refused", "error", "timeout"}
 	CombineReasons     = []string{"bad_partial", "below_threshold", "verify"}
+	Classes            = []string{"urgent", "normal"}
 )
 
 // signBuckets are the bucket bounds of the signing time, in seconds.
 var signBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// waitBuckets are the bucket bounds of the wait for a connection, in
+// seconds.
+var waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 // Gateway is the set of gateway metrics. Every field is safe for
 // concurrent use.
@@ -35,6 +40,11 @@ type Gateway struct {
 	SignerAttestationFailures *CounterVec // reason: AttestationReasons
 	SignerRequests            *CounterVec // result: SignerResults
 	SignerKeysRefreshed       *GaugeVec
+	// SignerWait is how long a call waited for a connection, by class
+	// (Classes), whether it got one or gave up.
+	SignerWait *HistogramVec
+	// SignerWaiting is the calls that wait for a connection now, by class.
+	SignerWaiting *GaugeVec
 
 	// Keys is the number of validator keys the gateway signs for.
 	Keys *GaugeVec
@@ -64,9 +74,15 @@ func New() *Gateway {
 				"key_pin, identity (IDENTITY, nonce, TLS key binding), verifier (attestation document, setup pins).",
 			"signer", "reason"),
 		SignerRequests: r.Counter(prefix+"signer_requests_total",
-			"Calls to the signer (SIGN and PUBLIC_KEYS), by result.", "signer", "result"),
+			"Calls to the signer (SIGN, PUBLIC_KEYS and HEALTH), by result; timeout also counts a call that ran out "+
+				"of time while it waited for a connection.", "signer", "result"),
 		SignerKeysRefreshed: r.Gauge(prefix+"signer_keys_refreshed_timestamp_seconds",
 			"Unix time of the last key list the signer answered.", "signer"),
+		SignerWait: r.Histogram(prefix+"signer_connection_wait_seconds",
+			"Time a call to the signer waited for a free connection, by class, for calls that got one and calls "+
+				"that gave up.", waitBuckets, "signer", "class"),
+		SignerWaiting: r.Gauge(prefix+"signer_waiting_requests",
+			"Calls that wait for a free connection to the signer at the scrape, by class.", "signer", "class"),
 		Keys: r.Gauge(prefix+"keys", "Validator keys the gateway signs for."),
 		Requests: r.Counter(prefix+"requests_total",
 			"Sign requests whose body parsed, by type and result: ok, unknown_key, policy, denied, error, timeout.",
@@ -100,6 +116,10 @@ func (g *Gateway) Signer(name string) {
 	}
 	for _, r := range SignerResults {
 		g.SignerRequests.Add(0, name, r)
+	}
+	for _, c := range Classes {
+		g.SignerWait.Init(name, c)
+		g.SignerWaiting.Set(0, name, c)
 	}
 }
 

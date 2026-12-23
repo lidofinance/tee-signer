@@ -268,6 +268,13 @@ func (h *HistogramVec) Observe(v float64, values ...string) {
 	p.n++
 }
 
+// Init makes the series of values, with no observation.
+func (h *HistogramVec) Init(values ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.at(values)
+}
+
 // Count is the number of observations of the series.
 func (h *HistogramVec) Count(values ...string) uint64 {
 	h.mu.Lock()

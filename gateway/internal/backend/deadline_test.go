@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,12 +40,15 @@ func deadlineSigners(t *testing.T, threshold, n int, pooled bool, timeout time.D
 			rs[i] = p
 		}
 	}
-	s := newSigners(names(n), rs, 0, timeout, discard())
+	// The key load gets a long timeout, so a slow machine does not fail
+	// it; timeout then bounds the SIGN of a request without a deadline.
+	s := newSigners(names(n), rs, 0, time.Minute, discard())
 	s.m = m
 	t.Cleanup(func() { s.Close() })
 	if _, err := s.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	s.timeout = timeout
 
 	return s, k, fakes, m
 }
@@ -137,26 +142,74 @@ func TestDeadlineIsATimeout(t *testing.T) {
 	}
 }
 
+// answered counts the SIGN calls of a runner that returned.
+type answered struct {
+	runner
+	n atomic.Int32
+}
+
+func (a *answered) Sign(ctx context.Context, req proto.SignRequest) (proto.Signature, error) {
+	defer a.n.Add(1)
+
+	return a.runner.Sign(ctx, req)
+}
+
 // One signer of a 2 of 3 key refuses at once and the others do not answer:
 // the refusal alone does not decide, so at the deadline the request is a
-// timeout, not a denial. The refusal stays in the outcomes.
+// timeout, not a denial, and the refusal stays in the outcomes. The test
+// passes the deadline by hand once the refusal is in, so every request
+// must show it.
 func TestRefusalThenDeadlineIsATimeout(t *testing.T) {
 	for _, pooled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pooled %v", pooled), func(t *testing.T) {
 			s, k, fakes, m := deadlineSigners(t, 2, 3, pooled, time.Minute)
+			first := &answered{runner: s.nodes[0]}
+			s.nodes[0] = first
 			hang := make(chan struct{})
 			defer close(hang)
 			fakes[0].set(func(f *fakeRunner) { f.err = proto.Refused(proto.StatusSlashTarget, "double vote") })
 			fakes[1].set(func(f *fakeRunner) { f.hang = hang })
 			fakes[2].set(func(f *fakeRunner) { f.hang = hang })
-			for _, err := range signTogether(s, k, 20, 20*time.Millisecond) {
+			for i := range 3 {
+				ctx := newDeadlineCtx(t, context.Background())
+				done := make(chan error, 1)
+				go func() {
+					_, err := s.Sign(ctx, k.pk, attestationJob())
+					done <- err
+				}()
+				waitFor(t, "the refusal of signer-1", 30*time.Second, func() bool { return int(first.n.Load()) == i+1 })
+				// fanOut reads the answer right after the call returns.
+				time.Sleep(100 * time.Millisecond)
+				ctx.pass()
+				err := <-done
 				var denied *DeniedError
 				if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &denied) {
 					t.Fatalf("want a timeout and no denial, got %v", err)
 				}
 				out := outcomesOf(t, err)
-				if o := out["signer-1"]; o.Result != ResultDenied || o.Reason != proto.StatusSlashTarget.String() {
+				if o := out["signer-1"]; o.Result != ResultDenied || o.Reason != proto.StatusSlashTarget.String() || o.Detail != "double vote" {
 					t.Fatalf("signer-1: outcome %+v, want the denial", o)
+				}
+				if out["signer-2"].Result != ResultPending || out["signer-3"].Result != ResultPending {
+					t.Fatalf("outcomes %+v, want signer-2 and signer-3 pending", out)
+				}
+				var se *SignError
+				errors.As(err, &se)
+				if got := fmt.Sprint(se.LogAttr().Value); !strings.Contains(got, "signer-1=[result=denied reason="+proto.StatusSlashTarget.String()) ||
+					!strings.Contains(got, "signer-2=[result=pending]") || !strings.Contains(got, "signer-3=[result=pending]") {
+					t.Fatalf("log group %s", got)
+				}
+			}
+			// With the deadline of the request itself the refusal and
+			// the deadline race, so signer-1 is denied or silent.
+			for _, err := range signTogether(s, k, 2, 20*time.Millisecond) {
+				var denied *DeniedError
+				if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &denied) {
+					t.Fatalf("want a timeout and no denial, got %v", err)
+				}
+				out := outcomesOf(t, err)
+				if o := out["signer-1"]; o.Result != ResultDenied && !silent(o) {
+					t.Fatalf("signer-1: outcome %+v", o)
 				}
 				if !silent(out["signer-2"]) || !silent(out["signer-3"]) {
 					t.Fatalf("outcomes %+v, want signer-2 and signer-3 pending or a timeout", out)

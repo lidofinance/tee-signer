@@ -700,7 +700,8 @@ type partial struct {
 // as they are in, or as soon as the answers so far leave too few to reach
 // the threshold. The calls to the other signers go on until the deadline
 // of ctx: those signers still see the request, and their slashing
-// protection with it.
+// protection with it. At each signer the call waits for a connection in
+// the line of duty's class (classOf).
 //
 // An error is a *SignError with the outcome at every configured signer.
 // When the request signs, each signer that failed or refused, before or
@@ -717,7 +718,7 @@ func (s *Signers) fanOut(ctx context.Context, pubkey phase0.BLSPubKey, g group, 
 	if !ok {
 		deadline = time.Now().Add(s.timeout)
 	}
-	callCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	callCtx, cancel := context.WithDeadline(withClass(context.WithoutCancel(ctx), classOf(duty)), deadline)
 	results := make(chan partial, len(g.shares))
 	// end is set once fanOut has its result. A failed answer before that
 	// goes to results; after it, the call logs it itself if the request
