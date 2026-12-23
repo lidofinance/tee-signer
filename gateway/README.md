@@ -176,7 +176,7 @@ scrape_configs:
 3. It turns the request into the typed message of the signers' `SIGN` (attestation data, block header, aggregate SSZ and so on) and sends it to every signer that holds a share of the key, all at once.
 4. Each signer computes the signing root from the typed message with its own chain config, refuses a domain that differs from its own, applies slashing protection and policy, and returns a partial signature.
 5. The gateway checks each partial signature against the share key that signer listed and the root the gateway computed. As soon as a threshold of them pass, it combines them (Lagrange interpolation at zero with the share indices), checks the result against the validator key, and returns it.
-6. It stops waiting as soon as the threshold is in or out of reach. A refusal by the signers is a 412; signers that failed, timed out or sent a partial that does not verify are a 500. The calls to the other signers go on until the request's deadline, so every signer sees every request.
+6. It stops waiting as soon as the threshold is in or out of reach. A refusal by the signers is a 412; signers that failed, timed out or sent a partial that does not verify are a 500. A request whose deadline passes before the threshold is in or out of reach is a timeout, a 500, whatever the signers answered until then: one signer's refusal makes a 412 only when the refusals and failures that came before the deadline leave too few signers for the threshold. The log line still shows what each signer did. The calls to the other signers go on until the request's deadline, so every signer sees every request.
 
 Every new connection to a signer goes through all of `runnerclient`'s checks before a request goes on it:
 
@@ -216,7 +216,7 @@ Errors use Web3Signer's JSON shape, `{"code":<status>,"message":"..."}`:
 | 400 | Malformed body, unknown or unsupported `type`, a `signingRoot`/`signing_root` that differs from the root computed from the data, or a `fork_info` that disagrees with the pinned chain (another `genesis_validators_root`, a fork not in the schedule, or a fork version the schedule does not give for the message's epoch); the gateway log names the reason |
 | 404 | The identifier is not a key the signers hold |
 | 413 | Body over 10 MiB |
-| 412 | Gateway policy refused, or signers refused (slashing protection or its floor, their policy, another domain) and the threshold was out of reach |
+| 412 | Gateway policy refused, or signers refused (slashing protection or its floor, their policy, another domain) and the threshold was out of reach before `signers.timeout` |
 | 500 | Too few signers answered with a partial signature that verifies, before `signers.timeout` |
 
 A 412 means the signers refused the request, for example because another client already signed that duty. Lighthouse logs it as `CRIT Failed to sign ...`. It is not a gateway error.
@@ -417,7 +417,7 @@ No label holds a public key or a value a client picks. `signer` is a name from `
 | `teesigner_gateway_signer_requests_total` | counter | `signer`, `result`: `ok`, `refused`, `error`, `timeout` | Calls to the signer, `SIGN` and `PUBLIC_KEYS`; `refused` is an answer with a refusal (slashing protection, policy, not ready) |
 | `teesigner_gateway_signer_keys_refreshed_timestamp_seconds` | gauge | `signer` | Unix time of the last key list the signer answered, 0 before the first |
 | `teesigner_gateway_keys` | gauge | | Validator keys the gateway signs for |
-| `teesigner_gateway_requests_total` | counter | `type`, `result`: `ok`, `unknown_key`, `policy`, `denied`, `error`, `timeout` | Sign requests whose body parsed. `policy` is the gateway's own rule, `denied` a refusal by the signers (both 412), `timeout` the end of `signers.timeout`. A body that does not parse has no type and is not counted |
+| `teesigner_gateway_requests_total` | counter | `type`, `result`: `ok`, `unknown_key`, `policy`, `denied`, `error`, `timeout` | Sign requests whose body parsed. `policy` is the gateway's own rule, `denied` a refusal by the signers (both 412), `timeout` the end of `signers.timeout` before the threshold was in or out of reach, also when some signers had refused or failed by then. A body that does not parse has no type and is not counted |
 | `teesigner_gateway_sign_duration_seconds` | histogram | `type` | Time from sending a request to the signers to the combined signature, for requests that signed; buckets from 5 ms to 10 s. A request that got a shared or stored signature (Coalescing) made no call and is not in it |
 | `teesigner_gateway_combine_failures_total` | counter | `reason`: `bad_partial`, `below_threshold`, `verify` | Partial signatures that do not verify under their share key, requests that got too few good partial signatures before the deadline ran out of signers, and combined signatures that do not verify |
 
