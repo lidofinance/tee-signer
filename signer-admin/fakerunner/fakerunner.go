@@ -1,8 +1,8 @@
 // Package fakerunner is a cloud runner for the tests of signer-admin and
 // proof-check. It serves mutual TLS 1.3 on 127.0.0.1 with
-// a client CA of its own, and answers IDENTITY with the dev platform's
-// document and a setup state the test sets, HEALTH, PUBLIC_KEYS and
-// IMPORT_SHARE_SEALED. It opens each sealed share with a real HPKE key, so a
+// a client CA of its own, and answers IDENTITY and ATTEST with the dev
+// platform's document and a setup state the test sets, HEALTH, PUBLIC_KEYS
+// and IMPORT_SHARE_SEALED. It opens each sealed share with a real HPKE key, so a
 // share sealed to its identity imports. A runner made with StartSetup has a
 // setup and takes CONFIG_UPDATE (config.go). It counts the requests it gets
 // by type, and signs only with the function a test gives it (SetSigner).
@@ -64,6 +64,17 @@ type Runner struct {
 	image *cloud.ImageCheck
 	// conns are the open connections (DropConns).
 	conns map[net.Conn]struct{}
+	// countKeys: the state reports the number of keys as imported_keys
+	// (SetKeys).
+	countKeys bool
+}
+
+// SetKeys gives the runner these keys, as if imported, and makes its setup
+// state count them (key_origin.imported_keys), as a runner's does.
+func (r *Runner) SetKeys(keys []cloud.ValidatorKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keys, r.countKeys = append([]cloud.ValidatorKey(nil), keys...), true
 }
 
 // DropConns closes every open connection, as a runner does with one that
@@ -265,6 +276,16 @@ func (r *Runner) serve(c net.Conn) {
 				return
 			}
 			answer = wire.EncodeOK(body)
+		case wire.TypeAttest:
+			nonce, err := wire.DecodeAttest(f.Payload)
+			if err != nil {
+				return
+			}
+			body, err := r.attest(nonce)
+			if err != nil {
+				return
+			}
+			answer = wire.EncodeOK(body)
 		case wire.TypeHealth:
 			h := &cloud.Health{Platform: "dev", Ready: true, ClockUnix: uint64(time.Now().Unix())}
 			if !r.chain.Prod() {
@@ -323,21 +344,48 @@ func (r *Runner) signFrame(p []byte) []byte {
 // identity is the IDENTITY answer: the state, the HPKE import key, the TLS
 // key hash and the dev platform's document over them.
 func (r *Runner) identity(nonce []byte) ([]byte, error) {
+	state, _ := r.stateAndKeys()
+	id := &cloud.Identity{State: state, TLSKeyHash: r.tlsKey}
+	r.importer.Fill(id)
+	var err error
+	if id.Attestation, err = devDocument(nonce, cloud.IdentityUserData(nonce, id)); err != nil {
+		return nil, err
+	}
+	return wire.EncodeIdentity(id)
+}
+
+// attest is the ATTEST answer: the state and the dev platform's document
+// over it and the keys.
+func (r *Runner) attest(nonce []byte) ([]byte, error) {
+	state, keys := r.stateAndKeys()
+	a, err := devDocument(nonce, cloud.AttestUserData(nonce, &state, cloud.KeysHash(keys)))
+	if err != nil {
+		return nil, err
+	}
+	return wire.EncodeAttestResponse(&state, a)
+}
+
+// stateAndKeys are the setup state the runner reports now and its keys.
+func (r *Runner) stateAndKeys() (cloud.SetupState, []cloud.ValidatorKey) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	state := r.state
 	if r.config != nil {
 		state = r.config.state(unixNow())
 	}
-	r.mu.Unlock()
-	id := &cloud.Identity{State: state, TLSKeyHash: r.tlsKey}
-	r.importer.Fill(id)
-	ud := cloud.IdentityUserData(nonce, id)
+	if r.countKeys {
+		state.KeyOrigin.Imported = uint32(len(r.keys))
+	}
+	return state, append([]cloud.ValidatorKey(nil), r.keys...)
+}
+
+// devDocument is the dev platform's unsigned document for nonce and ud.
+func devDocument(nonce, ud []byte) (*cloud.Attestation, error) {
 	doc, err := json.Marshal(map[string]any{"nonce": nonce, "user_data": ud})
 	if err != nil {
 		return nil, err
 	}
-	id.Attestation = &cloud.Attestation{Platform: "dev", Format: "dev-json", UserData: ud, Document: doc}
-	return wire.EncodeIdentity(id)
+	return &cloud.Attestation{Platform: "dev", Format: "dev-json", UserData: ud, Document: doc}, nil
 }
 
 // importBatch opens each share of the batch and keeps their keys, all or
