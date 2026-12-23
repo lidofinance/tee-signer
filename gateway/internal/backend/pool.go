@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -88,12 +89,20 @@ type slot struct {
 // signer goes through every check again. A request takes an idle client
 // and gives it back.
 //
+// When no client is idle, a request waits in the line of its class, each
+// line in the order of arrival. A client that comes back goes to the head
+// of the urgent line. After urgentRun urgent requests in a row with a
+// normal one waiting, it goes to the head of the normal line. A request
+// whose ctx ends leaves its line at once.
+//
 // When the client certificate changes (certs), the node moves its clients
 // to the new one in the background, one at a time: it makes a client with
 // the new certificate, which dials and passes every check above, and only
 // then puts it in the place of an idle client of an older certificate and
-// closes that one. The pool never has fewer than size clients ready, and a
-// request in flight ends on its own connection. A failed move leaves the
+// closes that one. With every client busy, the client that comes back
+// first is replaced before the next request gets it. The pool never has
+// fewer than size clients ready, and a request in flight ends on its own
+// connection. A failed move leaves the
 // old client and is tried again after retry.
 type node struct {
 	addr string
@@ -103,15 +112,44 @@ type node struct {
 	// now is the clock of the expiry check in acquire.
 	now func() time.Time
 
-	// avail holds one token per idle slot.
-	avail chan struct{}
-	mu    sync.Mutex
-	idle  []*slot
-	all   []*slot
-	// released is closed and replaced when a slot goes back to idle.
-	released chan struct{}
+	mu sync.Mutex
+	// idle is the slots no request holds. It is empty while a request
+	// waits.
+	idle []*slot
+	all  []*slot
+	// lines holds the requests that wait for a slot (*waiter), by class.
+	lines [numClasses]list.List
+	// run counts the urgent requests that got a slot in a row while a
+	// normal one waited. It is 0 whenever the normal line is empty: a
+	// grant to that line and the last request to leave it both end the
+	// run.
+	run int
+	// want is the move that waits for a busy slot, nil without one.
+	want *pendingMove
 
 	stop context.CancelFunc
+	done chan struct{}
+}
+
+// waiter is a request in a line.
+type waiter struct {
+	// got receives the slot. It has room for one, so release never
+	// blocks.
+	got chan *slot
+	// granted says a slot was sent to got; n.mu guards it.
+	granted bool
+	// turn says the grant was the turn of the normal line after a run of
+	// urgent requests, not a grant with no urgent request in line; n.mu
+	// guards it.
+	turn bool
+}
+
+// pendingMove is a move to the pair cur that waits for a slot of an older
+// pair to come back (swapIn). release sets s to that slot, or leaves it
+// nil when no such slot is left, and closes done; n.mu guards s.
+type pendingMove struct {
+	cur  *certreload.Pair
+	s    *slot
 	done chan struct{}
 }
 
@@ -160,7 +198,7 @@ func newPool(addr string, pc poolConfig, mk func(*certreload.Pair) (runner, erro
 		pc.m = metrics.New()
 	}
 	pc.m.Signer(pc.name)
-	n := &node{addr: addr, pc: pc, mk: mk, now: time.Now, avail: make(chan struct{}, pc.size), released: make(chan struct{})}
+	n := &node{addr: addr, pc: pc, mk: mk, now: time.Now}
 	var pair *certreload.Pair
 	if pc.certs != nil {
 		pair = pc.certs.Current()
@@ -175,7 +213,6 @@ func newPool(addr string, pc poolConfig, mk func(*certreload.Pair) (runner, erro
 		s := &slot{c: c, pair: pair}
 		n.all = append(n.all, s)
 		n.idle = append(n.idle, s)
-		n.avail <- struct{}{}
 	}
 	if pc.certs != nil {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -186,33 +223,112 @@ func newPool(addr string, pc poolConfig, mk func(*certreload.Pair) (runner, erro
 	return n, nil
 }
 
-// acquire takes an idle slot. A slot whose certificate expired while the
-// node could not move it (its signer was down, say) gets a client of the
-// pair in force first; that client dials, with every check, at the
-// request.
-func (n *node) acquire(ctx context.Context) (*slot, error) {
+// acquire takes an idle slot, or waits in the line of class cl for one. A
+// slot whose certificate expired while the node could not move it (its
+// signer was down, say) gets a client of the pair in force first; that
+// client dials, with every check, at the request.
+func (n *node) acquire(ctx context.Context, cl class) (*slot, error) {
+	t0 := time.Now()
+	s, err := n.take(ctx, cl)
+	n.pc.m.SignerWait.Observe(time.Since(t0).Seconds(), n.pc.name, cl.String())
+	if err != nil {
+		return nil, fmt.Errorf("%s: no idle connection: %w", n.addr, err)
+	}
+
+	return n.renew(s), nil
+}
+
+// take returns an idle slot, or the slot release hands to this request
+// in the line of class cl. When ctx ends first, the request leaves the
+// line; a slot handed to it in that moment goes on to the next request,
+// to a normal one if this one got it as the turn of the normal line.
+func (n *node) take(ctx context.Context, cl class) (*slot, error) {
+	n.mu.Lock()
+	if len(n.idle) > 0 {
+		s := n.idle[0]
+		n.idle = n.idle[1:]
+		n.mu.Unlock()
+
+		return s, nil
+	}
+	w := &waiter{got: make(chan *slot, 1)}
+	e := n.lines[cl].PushBack(w)
+	n.publishWaitingLocked(cl)
+	n.mu.Unlock()
 	select {
-	case <-n.avail:
+	case s := <-w.got:
+		return s, nil
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%s: no idle connection: %w", n.addr, ctx.Err())
 	}
 	n.mu.Lock()
-	s := n.idle[0]
-	n.idle = n.idle[1:]
+	granted := w.granted
+	switch {
+	case !granted:
+		n.lines[cl].Remove(e)
+		n.publishWaitingLocked(cl)
+		if n.lines[classNormal].Len() == 0 {
+			// No normal request is left for the run to pass.
+			n.run = 0
+		}
+	case w.turn && n.lines[classNormal].Len() > 0:
+		// The turn of the normal line stays for the next normal request.
+		n.run = urgentRun
+	}
 	n.mu.Unlock()
+	if granted {
+		n.release(<-w.got)
+	}
+
+	return nil, ctx.Err()
+}
+
+// nextLocked takes the request that gets the next free slot out of its
+// line: the oldest urgent one, or the oldest normal one when no urgent
+// one waits or urgentRun urgent ones went in a row past a waiting normal
+// one. It returns nil when no request waits. The caller holds n.mu.
+func (n *node) nextLocked() *waiter {
+	urgent, normal := n.lines[classUrgent].Len() > 0, n.lines[classNormal].Len() > 0
+	cl := classNormal
+	switch {
+	case !urgent && !normal:
+		return nil
+	case !normal:
+		cl = classUrgent
+	case urgent && n.run < urgentRun:
+		cl = classUrgent
+		n.run++
+	default:
+		n.run = 0
+	}
+	w := n.lines[cl].Remove(n.lines[cl].Front()).(*waiter)
+	w.turn = cl == classNormal && urgent
+	n.publishWaitingLocked(cl)
+
+	return w
+}
+
+// publishWaitingLocked sets the gauge of the requests that wait in the
+// line of class cl. The caller holds n.mu.
+func (n *node) publishWaitingLocked(cl class) {
+	n.pc.m.SignerWaiting.Set(float64(n.lines[cl].Len()), n.pc.name, cl.String())
+}
+
+// renew gives s, which the caller holds, a client of the pair in force
+// when the certificate of its own client expired.
+func (n *node) renew(s *slot) *slot {
 	if n.pc.certs == nil || s.pair == nil || !n.now().After(s.pair.NotAfter()) {
-		return s, nil
+		return s
 	}
 	cur := n.pc.certs.Current()
 	if cur == s.pair {
-		return s, nil
+		return s
 	}
 	c, err := n.mk(cur)
 	if err != nil {
 		n.pc.m.SignerRotations.Inc(n.pc.name, "failed")
 		n.pc.log.Warn("new client for an expired certificate failed", "address", n.addr, "err", err.Error())
 
-		return s, nil
+		return s
 	}
 	n.pc.m.SignerRotations.Inc(n.pc.name, "ok")
 	n.mu.Lock()
@@ -224,16 +340,37 @@ func (n *node) acquire(ctx context.Context) (*slot, error) {
 	n.pc.log.Info("connection moved to the new client certificate", "address", n.addr, "serial", cur.Serial(),
 		"reason", "old certificate expired")
 
-	return s, nil
+	return s
 }
 
+// release gives s back: to the move that waits for a slot of its pair,
+// else to the next waiting request, or to idle when none waits.
 func (n *node) release(s *slot) {
 	n.mu.Lock()
+	defer n.mu.Unlock()
+	if m := n.want; m != nil && (s.pair != m.cur || !n.hasOldLocked(m.cur)) {
+		n.want = nil
+		close(m.done)
+		if s.pair != m.cur {
+			// swapIn gives s on once it holds the new client.
+			m.s = s
+
+			return
+		}
+	}
+	n.giveLocked(s)
+}
+
+// giveLocked hands the free slot s to the next waiting request, or puts
+// it in idle when none waits. The caller holds n.mu.
+func (n *node) giveLocked(s *slot) {
+	if w := n.nextLocked(); w != nil {
+		w.granted = true
+		w.got <- s
+
+		return
+	}
 	n.idle = append(n.idle, s)
-	close(n.released)
-	n.released = make(chan struct{})
-	n.mu.Unlock()
-	n.avail <- struct{}{}
 }
 
 // do runs f on an idle client. A call that failed on the connection
@@ -244,7 +381,8 @@ func (n *node) release(s *slot) {
 // signer signs an exact repeat of an attestation or block again with the
 // same signature, so a SIGN may go twice. A refusal, a failed check, a
 // timeout or the end of ctx is not tried again. With an expired client
-// certificate f does not run.
+// certificate f does not run. The class of ctx (withClass) is the line
+// the request waits in.
 func (n *node) do(ctx context.Context, f func(runner) error) (err error) {
 	defer func() { n.pc.m.SignerRequests.Inc(n.pc.name, callResult(err)) }()
 	if n.pc.certs != nil {
@@ -253,7 +391,7 @@ func (n *node) do(ctx context.Context, f func(runner) error) (err error) {
 		}
 	}
 	var s *slot
-	if s, err = n.acquire(ctx); err != nil {
+	if s, err = n.acquire(ctx, classFrom(ctx)); err != nil {
 		return err
 	}
 	defer n.release(s)
@@ -453,38 +591,55 @@ func (n *node) hasOldLocked(cur *certreload.Pair) bool {
 }
 
 // swapIn puts c, a checked client of cur, in the place of an idle client
-// of an older pair and closes that one. It waits for a request to give
-// one back if all are busy. It returns false if none is left to replace
-// or ctx ends.
+// of an older pair and closes that one. If all are busy, it takes the
+// first slot of an older pair that a request gives back, and hands it
+// with c to the next waiting request (release). It returns false if none
+// is left to replace or ctx ends.
 func (n *node) swapIn(ctx context.Context, c runner, cur *certreload.Pair) bool {
-	for {
-		n.mu.Lock()
-		for _, s := range n.idle {
-			if s.pair == cur {
-				continue
-			}
-			old := s.c
-			s.c, s.pair, s.up = c, cur, true
-			n.publishUpLocked()
-			n.mu.Unlock()
-			_ = old.Close()
-			n.pc.log.Info("connection moved to the new client certificate", "address", n.addr, "serial", cur.Serial())
+	n.mu.Lock()
+	var s *slot
+	for _, is := range n.idle {
+		if is.pair != cur {
+			s = is
 
-			return true
+			break
 		}
+	}
+	busy := s == nil
+	if busy {
 		if !n.hasOldLocked(cur) {
 			n.mu.Unlock()
 
 			return false
 		}
-		released := n.released
+		m := &pendingMove{cur: cur, done: make(chan struct{})}
+		n.want = m
 		n.mu.Unlock()
 		select {
-		case <-released:
+		case <-m.done:
 		case <-ctx.Done():
+		}
+		n.mu.Lock()
+		if n.want == m {
+			n.want = nil
+		}
+		if s = m.s; s == nil {
+			n.mu.Unlock()
+
 			return false
 		}
 	}
+	old := s.c
+	s.c, s.pair, s.up = c, cur, true
+	n.publishUpLocked()
+	if busy {
+		n.giveLocked(s)
+	}
+	n.mu.Unlock()
+	_ = old.Close()
+	n.pc.log.Info("connection moved to the new client certificate", "address", n.addr, "serial", cur.Serial())
+
+	return true
 }
 
 // connectionLost reports whether err says the connection ended under the
@@ -499,9 +654,12 @@ func connectionLost(err error) bool {
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
+// PublicKeys and Health are the key list calls. They wait in the urgent
+// line: a whole key leaves the key list when HEALTH stays unanswered
+// (modeMaxAge), so a burst of normal requests must not hold them back.
 func (n *node) PublicKeys(ctx context.Context) ([]proto.ValidatorKey, error) {
 	var keys []proto.ValidatorKey
-	err := n.do(ctx, func(c runner) error {
+	err := n.do(withClass(ctx, classUrgent), func(c runner) error {
 		var err error
 		keys, err = c.PublicKeys(ctx)
 
@@ -513,7 +671,7 @@ func (n *node) PublicKeys(ctx context.Context) ([]proto.ValidatorKey, error) {
 
 func (n *node) Health(ctx context.Context) (*proto.Health, error) {
 	var h *proto.Health
-	err := n.do(ctx, func(c runner) error {
+	err := n.do(withClass(ctx, classUrgent), func(c runner) error {
 		var err error
 		h, err = c.Health(ctx)
 
@@ -523,6 +681,8 @@ func (n *node) Health(ctx context.Context) (*proto.Health, error) {
 	return h, err
 }
 
+// Sign waits in the line of the class of ctx (withClass), which fanOut
+// sets from the request type.
 func (n *node) Sign(ctx context.Context, req proto.SignRequest) (proto.Signature, error) {
 	var sig proto.Signature
 	err := n.do(ctx, func(c runner) error {
