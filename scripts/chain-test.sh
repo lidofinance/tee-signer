@@ -37,9 +37,10 @@ fi
 [ "$(jq -c .gloas_fork_epoch "$HOODI")" = 143616 ] && ok "gloas_fork_epoch 143616" || bad "gloas_fork_epoch: $(jq -c .gloas_fork_epoch "$HOODI")"
 bash "$CHAIN" build mainnet "$T/mainnet.json" 2>/dev/null
 if cmp -s "$T/mainnet.json" "$MAINNET"; then ok "mainnet.json rebuilds to the committed bytes"; else bad "mainnet.json differs from a fresh build"; fi
-[ "$(jq -c '[.forks[] | .epoch]' "$MAINNET")" = "[74240,144896,194048,269568,364032,411392]" ] && ok "mainnet fork epochs Altair to Fulu" || bad "mainnet fork epochs: $(jq -c '[.forks[] | .epoch]' "$MAINNET")"
-[ "$(jq -c '[.genesis_fork_version, .voluntary_exit_fork_version, .genesis_time, .genesis_validators_root, has("gloas_fork_epoch")]' "$MAINNET")" = \
-  '["0x00000000","0x03000000",1606824023,"0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",false]' ] &&
+[ "$(jq -c '[.forks[] | .epoch]' "$MAINNET")" = "[74240,144896,194048,269568,364032,411392,505600]" ] && ok "mainnet fork epochs Altair to Gloas" || bad "mainnet fork epochs: $(jq -c '[.forks[] | .epoch]' "$MAINNET")"
+[ "$(jq -c '[.forks[6].version, .gloas_fork_epoch]' "$MAINNET")" = '["0x07000000",505600]' ] && ok "mainnet Gloas version and gloas_fork_epoch 505600" || bad "mainnet Gloas: $(jq -c '[.forks[6], .gloas_fork_epoch]' "$MAINNET")"
+[ "$(jq -c '[.genesis_fork_version, .voluntary_exit_fork_version, .genesis_time, .genesis_validators_root]' "$MAINNET")" = \
+  '["0x00000000","0x03000000",1606824023,"0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"]' ] &&
   ok "mainnet genesis values and exit fork version" || bad "mainnet values: $(jq -c . "$MAINNET")"
 
 # ---- identify and verify ----
@@ -50,7 +51,8 @@ expect_ok "verify mainnet mainnet.json" bash "$CHAIN" verify mainnet "$MAINNET"
 expect_fail "verify hoodi refuses mainnet.json" bash "$CHAIN" verify hoodi "$MAINNET"
 expect_fail "verify mainnet refuses hoodi.json" bash "$CHAIN" verify mainnet "$HOODI"
 expect_fail "verify mainnet refuses chain.ci-test.json" bash "$CHAIN" verify mainnet "$CITEST"
-for mut in '.genesis_validators_root = "0x" + ("00" * 32)' '.genesis_time += 1' '.forks[5].epoch = 411393' '.voluntary_exit_fork_version = "0x04000000"' '.gloas_fork_epoch = 411392'; do
+for mut in '.genesis_validators_root = "0x" + ("00" * 32)' '.genesis_time += 1' '.forks[5].epoch = 411393' '.forks[6].epoch = 505601' \
+  '.forks |= .[:6]' '.voluntary_exit_fork_version = "0x04000000"' 'del(.gloas_fork_epoch)' '.gloas_fork_epoch = 505601' '.gloas_fork_epoch = 411392'; do
   jq "$mut" "$MAINNET" >"$T/mut.json"
   expect_fail "identify refuses mainnet.json with $mut" bash "$CHAIN" identify "$T/mut.json"
 done
