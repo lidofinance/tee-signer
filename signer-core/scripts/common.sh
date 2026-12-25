@@ -27,6 +27,12 @@ CS_SSZ_VERSION="v1.7.0-beta.5"
 CS_SSZ_ASSET="minimal.tar.gz"
 CS_SSZ_SHA256="d27cebe9faf09dc688abd6fd046434b45a13687e3b2c7bae18fe750ac58f3bc5"
 CS_SSZ_DIR="$VECTORS_DIR/consensus-specs/$CS_SSZ_VERSION/tests/minimal"
+# Signers on a public network use the mainnet preset. It changes the roots of
+# AggregateAndProof (from Electra on) and ContributionAndProof. Those cases of
+# the same release are in the repo (tests/data/ssz_static_mainnet/README.md),
+# so no script downloads mainnet.tar.gz.
+SSZ_MAINNET_DATA="$CORE_DIR/tests/data/ssz_static_mainnet"
+CS_SSZ_MAINNET_DIR="$SSZ_MAINNET_DATA/tests/mainnet"
 # The consensus-specs general.tar.gz has no phase0/bls/sign, and neither has
 # consensus-spec-tests v1.6.0-beta.0, so the BLS sign vectors come from
 # consensus-spec-tests v1.5.0, the newest release that has them. GitHub
@@ -47,7 +53,10 @@ SPIT_DIR="$VECTORS_DIR/slashing-protection-interchange-tests"
 # Containers the core implements that also have ssz_static vectors. Each
 # needs a runner in tests/test_ssz_static.c: the test fails on a container
 # directory it has no runner for.
-SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData ProposerPreferences AggregateAndProof ExecutionPayloadEnvelope"
+SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData ProposerPreferences AggregateAndProof ContributionAndProof SyncAggregatorSelectionData ExecutionPayloadEnvelope"
+# The number of ssz_static cases per preset, fork and container at the pins
+# above. test_ssz_static fails on any other number.
+SSZ_COUNTS="$CORE_DIR/tests/data/ssz_static_counts.txt"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in

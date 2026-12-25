@@ -3,10 +3,13 @@
  * implements. For each case: snappy-decode serialized.ssz_snappy, SSZ-decode,
  * re-encode (must match byte for byte), hash_tree_root (must match roots.yaml).
  *
- * Two containers do not go through an SSZ decoder of the core:
+ * Four containers do not go through an SSZ decoder of the core:
  *   AggregateAndProof: sc_decode_aggregate_and_proof gives the root and the
  *   fields the signer reads. The form (phase0, Electra, Gloas) follows the
- *   fork directory; the preset is minimal.
+ *   fork directory.
+ *   ContributionAndProof: sc_decode_contribution_and_proof gives the root
+ *   and the fields the signer reads.
+ *   SyncAggregatorSelectionData: the core takes its two fields as numbers.
  *   ExecutionPayloadEnvelope: the core takes it as sc_payload_envelope, with
  *   the variable-size fields as roots. The test splits the spec SSZ, hashes
  *   those fields with the small merkleization below, and the core computes
@@ -15,14 +18,27 @@
  * The vectors directory holds only the containers of SSZ_CONTAINERS
  * (scripts/common.sh, extracted by scripts/fetch.sh). A container directory
  * with no entry in CONTAINERS below fails the run, and so does an entry that
- * no fork has vectors for: the two lists cannot drift apart unseen.
+ * no fork of the minimal vectors has cases for: the two lists cannot drift
+ * apart unseen.
  *
- * usage: test_ssz_static <path to tests/minimal or tests/mainnet>
+ * The minimal vectors are downloaded. The mainnet cases whose root depends on
+ * the preset are in the repo (tests/data/ssz_static_mainnet).
+ *
+ * The counts file (tests/data/ssz_static_counts.txt) names the number of
+ * cases of every preset, fork and container at the pinned release. The run
+ * fails on any other number, on a pair the file does not name and on a named
+ * pair with no cases: a fork, a suite or a container cannot go missing
+ * unseen.
+ *
+ * usage: test_ssz_static <minimal|mainnet> <path to tests/<preset>> <counts file>
  */
 #include "testutil.h"
 
 /* 0, or -1 decode failed, -2 re-encode mismatch, -3 no rule for this fork. */
 typedef int (*run_fn)(const char *fork, const uint8_t *ssz, size_t len, uint8_t root[32]);
+
+/* The preset of the vectors: it sets the bit list and bit vector sizes. */
+static const sc_preset *g_preset;
 
 #define DEFINE_RUN(NAME, TYPE, LEN)                                                \
     static int run_##NAME(const char *fork, const uint8_t *ssz, size_t len,        \
@@ -91,8 +107,7 @@ static int run_aggregate_and_proof(const char *fork, const uint8_t *ssz, size_t 
 
     if (form < 0)
         return -3;
-    if (sc_decode_aggregate_and_proof(ssz, len, form, &SC_PRESET_MINIMAL, scratch, &info) !=
-        SC_OK)
+    if (sc_decode_aggregate_and_proof(ssz, len, form, g_preset, scratch, &info) != SC_OK)
         return -1;
     /* The decoder keeps no bytes to encode again: compare the fields it
      * reports with the input. aggregator_index (8) | offset (4) |
@@ -103,6 +118,42 @@ static int run_aggregate_and_proof(const char *fork, const uint8_t *ssz, size_t 
         memcmp(data, ssz + 12 + SC_SIGNATURE_LEN + 4, sizeof data) != 0)
         return -2;
     memcpy(root, info.object_root, 32);
+    return 0;
+}
+
+/* ---- ContributionAndProof, SyncAggregatorSelectionData -------------------- */
+
+/*
+ * aggregator_index (8) | contribution: slot (8) | beacon_block_root (32) |
+ * subcommittee_index (8) | aggregation_bits | signature (96) |
+ * selection_proof (96). The decoder keeps no bytes to encode again: compare
+ * the fields it reports with the input.
+ */
+static int run_contribution_and_proof(const char *fork, const uint8_t *ssz, size_t len,
+                                      uint8_t root[32])
+{
+    sc_contribution_info info;
+
+    (void)fork;
+    if (sc_decode_contribution_and_proof(ssz, len, g_preset, &info) != SC_OK)
+        return -1;
+    if (len < 56 + 2 * SC_SIGNATURE_LEN || info.aggregator_index != get64(ssz) ||
+        info.slot != get64(ssz + 8) || memcmp(info.beacon_block_root, ssz + 16, 32) != 0 ||
+        info.subcommittee_index != get64(ssz + 48) ||
+        memcmp(info.selection_proof, ssz + len - SC_SIGNATURE_LEN, SC_SIGNATURE_LEN) != 0)
+        return -2;
+    memcpy(root, info.object_root, 32);
+    return 0;
+}
+
+/* slot (8) | subcommittee_index (8). */
+static int run_sync_aggregator_selection_data(const char *fork, const uint8_t *ssz, size_t len,
+                                              uint8_t root[32])
+{
+    (void)fork;
+    if (len != 16)
+        return -1;
+    sc_htr_sync_aggregator_selection_data(get64(ssz), get64(ssz + 8), root);
     return 0;
 }
 
@@ -449,6 +500,8 @@ static const struct {
     {"PayloadAttestationData", run_payload_attestation_data}, /* from gloas on */
     {"ProposerPreferences", run_proposer_preferences},         /* from gloas on */
     {"AggregateAndProof", run_aggregate_and_proof},
+    {"ContributionAndProof", run_contribution_and_proof},                /* from altair on */
+    {"SyncAggregatorSelectionData", run_sync_aggregator_selection_data}, /* from altair on */
     {"ExecutionPayloadEnvelope", run_execution_payload_envelope}, /* from gloas on */
 };
 #define N_CONTAINERS (sizeof CONTAINERS / sizeof CONTAINERS[0])
@@ -547,19 +600,83 @@ static void run_container(const char *fork, const char *cdir, run_fn run, int *p
         free(suites);
 }
 
+/* One line of the counts file: the cases of a fork and container. */
+struct count {
+    char fork[16], name[48];
+    int want, got; /* got is -1 until the run meets the pair */
+};
+static struct count g_counts[256];
+static size_t g_ncounts;
+
+/* Reads the lines "<preset> <fork> <container> <cases>" of one preset.
+ * '#' starts a comment line. -1 on a line it cannot read. */
+static int load_counts(const char *path, const char *preset)
+{
+    size_t len = 0;
+    char *text = (char *)read_file(path, &len), *line, *end;
+    int rc = 0;
+
+    if (!text)
+        return -1;
+    for (line = text; rc == 0 && *line; line = end) {
+        char p[16];
+        struct count c;
+        end = strchr(line, '\n');
+        end = end ? end + 1 : line + strlen(line);
+        if (*line == '#' || *line == '\n')
+            continue;
+        c.got = -1;
+        if (sscanf(line, "%15s %15s %47s %d", p, c.fork, c.name, &c.want) != 4 || c.want <= 0 ||
+            g_ncounts == sizeof g_counts / sizeof g_counts[0])
+            rc = -1;
+        else if (strcmp(p, preset) == 0)
+            g_counts[g_ncounts++] = c;
+    }
+    free(text);
+    return rc;
+}
+
+/* Compares the cases of one fork and container with the counts file.
+ * Returns 1 on a difference. */
+static int check_count(const char *cdir, const char *fork, const char *name, int cases)
+{
+    for (size_t i = 0; i < g_ncounts; i++) {
+        struct count *c = &g_counts[i];
+        if (strcmp(c->fork, fork) != 0 || strcmp(c->name, name) != 0)
+            continue;
+        c->got = cases;
+        if (cases == c->want)
+            return 0;
+        fprintf(stderr, "FAIL %s: %d cases, the counts file names %d\n", cdir, cases, c->want);
+        return 1;
+    }
+    fprintf(stderr, "FAIL %s: %d cases, the counts file does not name this fork and container\n",
+            cdir, cases);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     struct dirent **forks;
-    int nforks, total = 0, failed = 0, unknown = 0, unused = 0;
+    int nforks, total = 0, failed = 0, unknown = 0, unused = 0, miscounted = 0;
     int seen[N_CONTAINERS] = {0};
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <tests/minimal dir>\n", argv[0]);
+    if (argc == 4 && strcmp(argv[1], "minimal") == 0)
+        g_preset = &SC_PRESET_MINIMAL;
+    else if (argc == 4 && strcmp(argv[1], "mainnet") == 0)
+        g_preset = &SC_PRESET_MAINNET;
+    if (!g_preset) {
+        fprintf(stderr, "usage: %s <minimal|mainnet> <tests/<preset> dir> <counts file>\n",
+                argv[0]);
         return 2;
     }
-    nforks = list_dir(argv[1], &forks);
+    if (load_counts(argv[3], argv[1]) != 0) {
+        fprintf(stderr, "%s: cannot read the counts\n", argv[3]);
+        return 2;
+    }
+    nforks = list_dir(argv[2], &forks);
     if (nforks < 0) {
-        perror(argv[1]);
+        perror(argv[2]);
         return 2;
     }
     for (int f = 0; f < nforks; f++) {
@@ -571,7 +688,7 @@ int main(int argc, char **argv)
             free(forks[f]);
             continue;
         }
-        snprintf(fdir, sizeof fdir, "%s/%s/ssz_static", argv[1], fork);
+        snprintf(fdir, sizeof fdir, "%s/%s/ssz_static", argv[2], fork);
         nnames = list_dir(fdir, &names);
         for (int n = 0; n < nnames; n++) {
             const char *name = names[n]->d_name;
@@ -590,6 +707,7 @@ int main(int argc, char **argv)
             }
             run_container(fork, cdir, CONTAINERS[c].run, &cpass, &cfail);
             printf("ssz_static %-10s %-24s pass=%d fail=%d\n", fork, name, cpass, cfail);
+            miscounted += check_count(cdir, fork, name, cpass + cfail);
             seen[c] += cpass + cfail;
             total += cpass + cfail;
             failed += cfail;
@@ -600,12 +718,25 @@ int main(int argc, char **argv)
         free(forks[f]);
     }
     free(forks);
-    for (size_t c = 0; c < N_CONTAINERS; c++)
+    /* The minimal folder holds every container. The mainnet folder holds a
+     * part of them: there the counts file alone says what must run. */
+    for (size_t c = 0; c < N_CONTAINERS && g_preset == &SC_PRESET_MINIMAL; c++)
         if (!seen[c]) {
             fprintf(stderr, "FAIL %s: no vectors in any fork\n", CONTAINERS[c].name);
             unused++;
         }
-    printf("SSZ_STATIC total=%d pass=%d fail=%d no_runner=%d no_vectors=%d\n", total,
-           total - failed, failed, unknown, unused);
-    return (failed || unknown || unused || total == 0) ? 1 : 0;
+    for (size_t i = 0; i < g_ncounts; i++)
+        if (g_counts[i].got < 0) {
+            fprintf(stderr, "FAIL %s %s: no cases, the counts file names %d\n", g_counts[i].fork,
+                    g_counts[i].name, g_counts[i].want);
+            miscounted++;
+        }
+    /* Downloaded vectors of another pin or container list look like this. */
+    if (unknown || miscounted)
+        fprintf(stderr, "%s does not hold the cases of the pinned release: for downloaded "
+                        "vectors run scripts/fetch.sh\n",
+                argv[2]);
+    printf("SSZ_STATIC %s total=%d pass=%d fail=%d no_runner=%d no_vectors=%d miscounted=%d\n",
+           argv[1], total, total - failed, failed, unknown, unused, miscounted);
+    return (failed || unknown || unused || miscounted || total == 0) ? 1 : 0;
 }

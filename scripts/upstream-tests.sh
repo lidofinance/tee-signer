@@ -23,12 +23,18 @@ for t in test_unit test_ssz_static test_bls_sign test_eip3076; do
     -I"$ROOT/markformat" -I"$SRC/src" -I"$SRC/include" -I"$BLST_DIR/bindings" -I"$UP/tests" \
     "$UP/tests/$t.c" "$ROOT/markformat/markformat.c" -o "$OUT/$t" "$LIB/libsigner_core.a" "$LIB/libblst.a"
 done
-ssz="$(ls -d "$UP"/vectors/consensus-specs/v1.7.0-beta.5/tests/minimal)"
-bls="$(ls -d "$UP"/vectors/consensus-spec-tests/v1.5.0/tests/general/phase0/bls/sign)"
+ssz="$UP/vectors/consensus-specs/v1.7.0-beta.5/tests/minimal"
+ssz_mainnet="$UP/tests/data/ssz_static_mainnet/tests/mainnet"
+bls="$UP/vectors/consensus-spec-tests/v1.5.0/tests/general/phase0/bls/sign"
+# Vectors of an older pin, or none of this pin: say how to get them.
+for d in "$ssz" "$bls" "$UP/vectors/slashing-protection-interchange-tests/tests/generated"; do
+  [ -d "$d" ] || { log "missing $d: run signer-core/scripts/fetch.sh"; exit 1; }
+done
 python3 -I "$UP/tests/eip3076_convert.py" "$UP/vectors/slashing-protection-interchange-tests/tests/generated" >"$OUT/eip3076.txt"
 status=0
 "$OUT/test_unit" "$UP/tests/data" >"$OUT/unit.log" 2>&1 || status=1
-"$OUT/test_ssz_static" "$ssz" >"$OUT/ssz.log" 2>&1 || status=1
+"$OUT/test_ssz_static" minimal "$ssz" "$UP/tests/data/ssz_static_counts.txt" >"$OUT/ssz.log" 2>&1 || status=1
+"$OUT/test_ssz_static" mainnet "$ssz_mainnet" "$UP/tests/data/ssz_static_counts.txt" >"$OUT/ssz_mainnet.log" 2>&1 || status=1
 "$OUT/test_bls_sign" "$bls" >"$OUT/bls.log" 2>&1 || status=1
 "$OUT/test_eip3076" "$OUT/eip3076.txt" >"$OUT/eip3076.log" 2>&1 || status=1
 grep -hE "^(UNIT|SSZ_STATIC|BLS_SIGN|EIP3076|restart property)" "$OUT"/*.log
