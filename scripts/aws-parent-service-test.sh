@@ -26,6 +26,14 @@
 #             touches neither; cleanup leaves the enclave alone
 #   cleanup   after a run killed with SIGKILL, cleanup terminates the
 #             enclave it started
+#   install   check names each installed file that root does not own or
+#             that its group or others can write, each file that others
+#             cannot read and each program or folder that others cannot
+#             run, and exits 1; with every file root's and mode 755 or 644
+#             it exits 0 and lists the files (in a user namespace, where
+#             this user's files show as root's; skipped without unshare
+#             -r). Without SETUP and EIF in the environment it takes them
+#             from the settings file. run goes on and logs a warning
 # shellcheck disable=SC2016 # wait_for evaluates its condition later
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,6 +83,89 @@ if command -v systemd-analyze >/dev/null; then
 else
   echo "skip unit: no systemd-analyze"
 fi
+
+# ---- install ----------------------------------------------------------------
+inst="$work/inst"
+mkdir -p "$inst"
+cp "$ROOT/platform-aws/deploy/parent-service.sh" "$inst/"
+for f in parent-run.sh hostagent forwarder udprelay; do : >"$inst/$f"; chmod 755 "$inst/$f"; done
+for f in runner.eif signer.setup allocator.yaml; do : >"$inst/$f"; chmod 644 "$inst/$f"; done
+chmod 755 "$inst" "$inst/parent-service.sh"
+chk() { if out="$(env PARENT_ENV=/nonexistent EIF="$inst/runner.eif" SETUP="$inst/signer.setup" "$@" bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi; }
+chk
+if [ "$rc" = 1 ] && has "$inst/hostagent: owner $(id -un), not root" "$out" && has "$inst/runner.eif: owner" "$out" &&
+  has "$inst/signer.setup: owner" "$out" && has "$inst: owner" "$out"; then
+  ok "install: check names the files that root does not own, exit 1"
+else
+  bad "install: files of $(id -un): rc $rc: $out"
+fi
+if unshare -r true 2>/dev/null; then
+  chk unshare -r
+  [ "$rc" = 0 ] && has "owned by root" "$out" && has "checked: $inst " "$out" && has " $inst/signer.setup" "$out" && has " $inst/runner.eif" "$out" &&
+    ok "install: check passes with every file root's, mode 755 or 644, and lists them" || bad "install: root's files: rc $rc: $out"
+  chmod g+w "$inst/forwarder"
+  chk unshare -r
+  [ "$rc" = 1 ] && has "$inst/forwarder: writable by its group or by others" "$out" && ! has "hostagent:" "$out" &&
+    ok "install: check names a file that its group can write, exit 1" || bad "install: group-writable file: rc $rc: $out"
+  chmod 755 "$inst/forwarder"
+  # Modes a tight umask leaves: the service user could not start from them.
+  chmod 600 "$inst/signer.setup" "$inst/runner.eif"
+  chmod 744 "$inst/hostagent"
+  chmod 644 "$inst/parent-run.sh"
+  chk unshare -r
+  [ "$rc" = 1 ] && has "$inst/signer.setup: mode 600, the service user cannot read it" "$out" &&
+    has "$inst/runner.eif: mode 600, the service user cannot read it" "$out" &&
+    has "$inst/hostagent: mode 744, the service user cannot run it" "$out" &&
+    has "$inst/parent-run.sh: mode 644, the service user cannot run it" "$out" && ! has "forwarder:" "$out" &&
+    ok "install: check names files that the service user cannot read or run, exit 1" || bad "install: modes 600 and 744: rc $rc: $out"
+  chmod 644 "$inst/signer.setup" "$inst/runner.eif"
+  chmod 755 "$inst/hostagent" "$inst/parent-run.sh"
+  chmod 700 "$inst"
+  chk unshare -r
+  [ "$rc" = 1 ] && has "$inst: mode 700, the service user cannot enter it" "$out" &&
+    ok "install: check names a folder that the service user cannot enter" || bad "install: folder 700: rc $rc: $out"
+  chmod 755 "$inst"
+  # The settings file names a setup and an EIF outside the folder.
+  mkdir -p "$work/else"
+  : >"$work/else/other.setup"; : >"$work/else/other.eif"
+  chmod 666 "$work/else/other.setup"; chmod 600 "$work/else/other.eif"
+  printf '# settings\nSETUP=%s\nSTATE_DIR=/var/lib/x\nEIF=%s\n' "$work/else/other.setup" "$work/else/other.eif" >"$work/else/parent.env"
+  if out="$(env -u SETUP -u EIF PARENT_ENV="$work/else/parent.env" unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi
+  [ "$rc" = 1 ] && has "$work/else/other.setup: writable by its group or by others" "$out" && has "$work/else/other.eif: mode 600" "$out" &&
+    ok "install: check takes SETUP and EIF from the settings file" || bad "install: settings file: rc $rc: $out"
+  if out="$(env -u SETUP -u EIF PARENT_ENV=/nonexistent unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi
+  [ "$rc" = 1 ] && has "no SETUP" "$out" && ok "install: check without a setup to check exits 1" || bad "install: no SETUP anywhere: rc $rc: $out"
+  # EIF and SETUP as links, the setup's name in quotes as systemd takes it:
+  # check looks at the targets and at the folder that holds them.
+  ln -s other.eif "$work/else/link.eif"; ln -s "$work/else/other.setup" "$inst/link.setup"
+  chmod 644 "$work/else/other.setup" "$work/else/other.eif"; chmod 755 "$work/else"
+  printf 'SETUP="%s"\nEIF=%s\n' "$inst/link.setup" "$work/else/link.eif" >"$work/else/parent.env"
+  lchk() { if out="$(env -u SETUP -u EIF PARENT_ENV="$work/else/parent.env" unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi; }
+  lchk
+  [ "$rc" = 0 ] && has "$work/else/other.setup" "$out" && has "$work/else/other.eif" "$out" &&
+    ok "install: check follows links of EIF and SETUP and passes on root's targets" || bad "install: links: rc $rc: $out"
+  chmod 600 "$work/else/other.eif"
+  lchk
+  [ "$rc" = 1 ] && has "$work/else/link.eif -> $work/else/other.eif: mode 600, the service user cannot read it" "$out" &&
+    ok "install: check names the target of a link that the service user cannot read" || bad "install: link to a 600 file: rc $rc: $out"
+  chmod 644 "$work/else/other.eif"; chmod 777 "$work/else"
+  lchk
+  [ "$rc" = 1 ] && has "$work/else: writable by its group or by others" "$out" &&
+    ok "install: check names the folder of a target that others can write" || bad "install: folder of a target: rc $rc: $out"
+  chmod 755 "$work/else"
+  # The store in the install folder: the folder stays the service user's.
+  chk unshare -r env STATE_DIR="$inst"
+  [ "$rc" = 1 ] && has "STATE_DIR is $inst" "$out" && has "move the store" "$out" &&
+    ok "install: check reports a store kept in the install folder" || bad "install: STATE_DIR in the folder, root's: rc $rc: $out"
+else
+  echo "skip install, root's files: unshare -r does not work here"
+fi
+printf 'SETUP=%s\nSTATE_DIR=%s\n' "$inst/signer.setup" "$inst" >"$work/state.env"
+if out="$(env -u SETUP -u STATE_DIR PARENT_ENV="$work/state.env" bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi
+[ "$rc" = 1 ] && has "STATE_DIR is $inst" "$out" && ok "install: check takes STATE_DIR from the settings file" || bad "install: STATE_DIR in the settings file: rc $rc: $out"
+chk env STATE_DIR="$inst"
+[ "$rc" = 1 ] && has "STATE_DIR is $inst" "$out" && ! has "$inst: owner" "$out" && has "$inst/hostagent: owner" "$out" &&
+  ok "install: with the store in the install folder, the folder may be the service user's" || bad "install: STATE_DIR in the folder: rc $rc: $out"
 
 # ---- fakes ------------------------------------------------------------------
 # nitro-cli: one enclave at most, its state in fake/enclave; calls logged.
@@ -169,6 +260,8 @@ if [ "$rc" = 1 ] && has "the enclave ended (failure 1)" "$log1" && has "runner: 
 else
   bad "crash: rc $rc, tools $(tools_up): $log1"
 fi
+has "warning: $work/opt/parent-service.sh: owner $(id -un), not root" "$log1" &&
+  ok "install: run warns about files that root does not own, and goes on" || bad "install: no warning in run: $log1"
 svc cleanup >/dev/null
 # The restart after it: waits BACKOFF_BASE, starts again.
 svc_bg "$work/run2.log"

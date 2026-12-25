@@ -149,6 +149,19 @@ variable "mark_min_lock_days" {
     condition     = var.mark_min_lock_days == null || try(var.mark_min_lock_days >= 1 && floor(var.mark_min_lock_days) == var.mark_min_lock_days, false)
     error_message = "mark_min_lock_days must be a whole number of days, at least 1."
   }
+  # The floor of a new setup on a prod chain (setup-tool refuses fewer than
+  # 7 slashing_log_min_lock_days there). key_policy_locked stands for the
+  # prod chain: mainnet needs it.
+  validation {
+    condition     = var.mark_min_lock_days == null || !var.key_policy_locked || var.mark_short_lock_days || try(var.mark_min_lock_days >= 7, false)
+    error_message = "mark_min_lock_days must be at least 7 with key_policy_locked. For a bucket whose setups were made with fewer lock days, or for a rollback to an older image that needs the value lowered by 1, keep the value and set mark_short_lock_days = true."
+  }
+}
+
+variable "mark_short_lock_days" {
+  description = "true: take a mark_min_lock_days under 7 with key_policy_locked. For a bucket whose setups were made with fewer slashing_log_min_lock_days, before 7 became the least on a prod chain (the value must stay at their lowest, or S3 refuses the runner's writes), and for a rollback through prev_pcrs to an older image, which needs the value lowered by 1 (README, mark_min_lock_days). It changes nothing in AWS."
+  type        = bool
+  default     = false
 }
 
 provider "aws" { region = var.region }
@@ -540,13 +553,20 @@ resource "aws_instance" "node" {
   enclave_options { enabled = true }
   metadata_options {
     http_tokens = "required" # IMDSv2, used by the host agent
+    # The token answer goes one hop: to the parent itself, where the host
+    # agent runs, and not on to a container behind a bridge network. Read at
+    # launch only (ignore_changes below).
+    http_put_response_hop_limit = 1
   }
   tags = { Name = var.instance_name }
   # A new key_name replaces the instance, and the parent's host store with
   # it. EC2 reads the key pair only at launch, so a renamed or replaced key
   # pair changes nothing on a running parent.
+  # The hop limit is this file's value for a new parent only. A parent
+  # launched before it was set keeps the limit it has, and the plan shows no
+  # change; README.md, "Containers on the parent", has the command for it.
   lifecycle {
-    ignore_changes = [key_name]
+    ignore_changes = [key_name, metadata_options[0].http_put_response_hop_limit]
   }
 }
 

@@ -247,6 +247,96 @@ and name the bound.
   images in force on every signer before the first switch. Across a
   format change the new setups list them ("A new setup format").
 
+## Client credentials when a signer gets a new setup
+
+A signer that moves as a new signer (a new setup format, an immutable key
+on Azure, a replaced parent or project, a move to another cloud) trusts
+the client CA of its new setup and nothing of the old signer's config log.
+A setup copied from the old one keeps the old `allowed_client_ca`, and its
+open group starts again at version 0. Every client certificate issued
+under that CA then opens the new signer too, on any machine that still
+holds one, and the hashes that open updates had added to
+`revoked_client_certs` on the old signer are gone. So renew the client
+credentials as part of each such move.
+
+The steps keep the root. They cover every certificate below an
+intermediate. They do not cover a leaf that the root signed itself
+(`signer-admin issue-client-cert -role ...` with the root as `-ca-cert`):
+no intermediate stands between it and the root, so revoking the
+intermediates leaves it valid. Before you start, go through the record
+of what the root has signed:
+
+- the root signed intermediates only: follow the steps;
+- the root signed leaves too, and the record has each of them: follow
+  the steps, and in step 3 also list every such leaf that has not
+  expired, and test one of them in step 4;
+- there is no complete record: do not keep the root. Use a new one (the
+  paragraph after the steps).
+
+1. Issue a new signing intermediate under the pinned root, and from it
+   new leaves for the gateway (`signers.client_cert`), the health
+   exporter and every other client. Do the same for the admin CA and the
+   admin leaves. The root's key stays offline
+   ([platform-aws/deploy/README.md](../platform-aws/deploy/README.md),
+   "Client certificates, the clock and the CA"; the chain rules there
+   hold on every platform).
+2. Give the clients the new files before the first signer moves. The old
+   and the new signers both chain them to the root, and the gateway
+   reads a renewed pair without a restart, so one certificate serves the
+   cluster through the whole switch.
+3. In each new setup, list in `revoked_client_certs`:
+   - the SubjectPublicKeyInfo hash of each old intermediate, which
+     refuses every certificate below that key;
+   - the certificate fingerprint of every leaf that the root signed
+     itself and that has not expired;
+   - every entry in force on the old signer: the list of its setup and
+     the lists of the open updates it took since.
+
+   ```sh
+   # an intermediate: the hash of its public key
+   openssl x509 -in old-signing-ca.pem -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
+   # a leaf signed by the root: the certificate's fingerprint, without the colons
+   openssl x509 -in root-signed-leaf.pem -noout -fingerprint -sha256
+   ```
+4. Before the new signer gets its shares, connect to it with one
+   certificate of each kind: an old leaf under each old intermediate, a
+   leaf that the root signed itself if there is one, a new signing leaf
+   and a new admin leaf. Put the certificate and its key in the signer's
+   connection file and run
+   `signer-admin probe -cluster cluster.json -signers NAME`, which
+   changes nothing on the signer. It prints one of three lines:
+   - `... remote error: tls: bad certificate ...`: the signer refused
+     the certificate. Every old certificate must give this line;
+   - `not admin: the runner refuses admin messages from this certificate
+     (FORBIDDEN); ...`, exit 1: the signer accepted the certificate, with the
+     signing or the attest-only role. A new signing leaf must give this
+     line. An old leaf that gives it is still accepted: add it to
+     `revoked_client_certs` and make the setup again;
+   - `admin: the role check passed`: accepted with the admin role. A new
+     admin leaf must give this line.
+
+   Only then import.
+5. Destroy the old leaves' keys and the old intermediates' keys. A new
+   intermediate needs a new key: one made from an old key matches the
+   revoked hash.
+
+A signer that has not moved yet still accepts the old certificates,
+until it moves or stops. If an old key may have been copied, revoke it
+on those signers now with an open update (last paragraph of this
+section).
+
+Use a new root, not only new intermediates, when the root's key or an
+admin CA's key may have been exposed, and when no complete record says
+which certificates the old root has signed. A setup names 1 to 4 roots, and a
+client holds one certificate, so a new root needs a plan for the switch:
+either every signer of the cluster moves in one window, or the new
+setups name both roots and a later setup drops the old one.
+
+A signer that stays on its setup (an in-place image upgrade with a locked
+update) keeps its config log and its revoked hashes. There, revoke and
+renew with an open update at any time (`signer-protocol/docs/protocol.md`,
+"Client roles").
+
 ## Downtime per signer
 
 An estimate: the stop and start time of the platform (minutes) plus the
@@ -425,8 +515,16 @@ the old images, signed and pushed as in step 3.
   PCR2. Do not copy them to `/opt/signer-runner` while the service runs:
   the service restarts on any failure and would start the new EIF before
   step 4.4, and a running program cannot be overwritten.
-- Stop (4.4): `sudo systemctl stop signer-runner`. Then copy the new files
-  into `/opt/signer-runner`.
+- Before the stop, on a parent whose `/opt/signer-runner` still belongs
+  to `ec2-user`: give the folder and its files to root with the in-place
+  steps of the README
+  (["Restarts"](../platform-aws/deploy/README.md#restarts)), and get a
+  clean `check` there. They need no restart.
+- Stop (4.4): `sudo systemctl stop signer-runner`. Then install the new
+  files into `/opt/signer-runner` as root (`sudo install -o root -g root`,
+  mode 755 for the programs and scripts, 644 for the EIF and the setup).
+  `sudo -u ec2-user /opt/signer-runner/parent-service.sh check` must end
+  with `the service user can read and run them` before the start.
 - Start (4.5): `sudo systemctl start signer-runner`, with the same `SETUP`
   and `STATE_DIR` in `/etc/signer-runner/parent.env`. A parent that still
   runs `parent-run.sh` by hand moves to the service in the same downtime

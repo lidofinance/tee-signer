@@ -875,6 +875,11 @@ again. A mutable key can move in place instead (`docs/upgrade.md`).
 6. Stop the old group, import the shares into the new one (see "State
    copy and a new image"), then delete the old group.
 
+The new group runs on a new setup. Renew the client certificates with it
+and carry the revoked hashes over
+([docs/upgrade.md](../../docs/upgrade.md), "Client credentials when a
+signer gets a new setup").
+
 ## Verify
 
 Locally, without Azure:
