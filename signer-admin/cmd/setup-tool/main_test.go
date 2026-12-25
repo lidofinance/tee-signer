@@ -72,7 +72,7 @@ func TestOwnImageListed(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := filepath.Join(dir, "bare.setup")
-			encErr := encode(human, out)
+			encErr := encode(human, out, false)
 			checkErr := check([]string{"-platform", c.p, old})
 			if c.p == "dev" {
 				if encErr != nil || checkErr != nil {
@@ -94,7 +94,7 @@ func TestOwnImageListed(t *testing.T) {
 				t.Fatal(err)
 			}
 			out = filepath.Join(dir, "listed.setup")
-			if err := encode(listed, out); err != nil {
+			if err := encode(listed, out, false); err != nil {
 				t.Fatalf("encode with a %s image: %v", c.p, err)
 			}
 			if err := check([]string{"-platform", c.p, out}); err != nil {
@@ -162,7 +162,7 @@ func TestEncodeRefusesMixedChain(t *testing.T) {
 		"hoodi fork version, mainnet root":        {"genesis_fork_version": "0x10000910"},
 	} {
 		out := filepath.Join(dir, "mixed.setup")
-		err := encode(write("mixed.conf", setLines(t, mainnet, values)), out)
+		err := encode(write("mixed.conf", setLines(t, mainnet, values)), out, false)
 		if err == nil || !strings.Contains(err.Error(), "different chains") || !strings.Contains(err.Error(), "no runner starts") {
 			t.Fatalf("%s: encode: %v, want the refusal naming the two chains", name, err)
 		}
@@ -170,7 +170,7 @@ func TestEncodeRefusesMixedChain(t *testing.T) {
 			t.Fatalf("%s: encode wrote the refused setup (stat: %v)", name, err)
 		}
 	}
-	if err := encode(write("mainnet.conf", mainnet), filepath.Join(dir, "mainnet.setup")); err != nil {
+	if err := encode(write("mainnet.conf", mainnet), filepath.Join(dir, "mainnet.setup"), false); err != nil {
 		t.Fatalf("encode with mainnet's exact values: %v", err)
 	}
 }
@@ -203,7 +203,7 @@ func TestEncodeMainnetGCPSingleNeedsNoLockAccepted(t *testing.T) {
 	}
 	single := write("single.conf", "sealing_key_release.unsafe_single_key_accepted = true\n")
 	out := filepath.Join(dir, "single.setup")
-	err = encode(single, out)
+	err = encode(single, out, false)
 	if err == nil || !strings.Contains(err.Error(), "on a prod chain") || !strings.Contains(err.Error(), "sealing_key_release.no_lock_accepted = true") {
 		t.Fatalf("encode: %v, want the mainnet refusal naming no_lock_accepted", err)
 	}
@@ -213,7 +213,7 @@ func TestEncodeMainnetGCPSingleNeedsNoLockAccepted(t *testing.T) {
 
 	both := write("both.conf", "sealing_key_release.unsafe_single_key_accepted = true\nsealing_key_release.no_lock_accepted = true\n")
 	out = filepath.Join(dir, "both.setup")
-	if err := encode(both, out); err != nil {
+	if err := encode(both, out, false); err != nil {
 		t.Fatalf("encode with both acceptances: %v", err)
 	}
 	s, err := read(out)
@@ -250,14 +250,14 @@ func TestEncodeProdChainChangeDelayFloor(t *testing.T) {
 		return p
 	}
 	out := filepath.Join(dir, "zero.setup")
-	err = encode(write("zero.conf", zero), out)
+	err = encode(write("zero.conf", zero), out, false)
 	if err == nil || !strings.Contains(err.Error(), "change_delay_seconds 0 on a prod chain") || !strings.Contains(err.Error(), fmt.Sprintf("at least %d", setupwire.DefaultTimeLock)) {
 		t.Fatalf("encode: %v, want the refusal naming the floor", err)
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("encode wrote the refused setup (stat: %v)", err)
 	}
-	if err := encode(write("floor.conf", floor), filepath.Join(dir, "floor.setup")); err != nil {
+	if err := encode(write("floor.conf", floor), filepath.Join(dir, "floor.setup"), false); err != nil {
 		t.Fatalf("encode at the floor: %v", err)
 	}
 
@@ -300,7 +300,7 @@ func TestEncodeProdChainMinLockDays(t *testing.T) {
 	}
 	for _, days := range []int{1, 6} {
 		out := filepath.Join(dir, fmt.Sprintf("d%d.setup", days))
-		err := encode(write("short.conf", setLines(t, mainnet, map[string]string{"slashing_log_min_lock_days": fmt.Sprint(days)})), out)
+		err := encode(write("short.conf", setLines(t, mainnet, map[string]string{"slashing_log_min_lock_days": fmt.Sprint(days)})), out, false)
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("slashing_log_min_lock_days %d on a prod chain", days)) || !strings.Contains(err.Error(), "at least 7") {
 			t.Fatalf("encode with %d days: %v, want the refusal naming the floor", days, err)
 		}
@@ -309,11 +309,11 @@ func TestEncodeProdChainMinLockDays(t *testing.T) {
 		}
 	}
 	seven := setLines(t, mainnet, map[string]string{"slashing_log_min_lock_days": "7"})
-	if err := encode(write("seven.conf", seven), filepath.Join(dir, "seven.setup")); err != nil {
+	if err := encode(write("seven.conf", seven), filepath.Join(dir, "seven.setup"), false); err != nil {
 		t.Fatalf("encode with 7 days: %v", err)
 	}
 	nonProd := string(text) + gcpImage + "\n"
-	if err := encode(write("ci.conf", setLines(t, nonProd, map[string]string{"slashing_log_min_lock_days": "1"})), filepath.Join(dir, "ci.setup")); err != nil {
+	if err := encode(write("ci.conf", setLines(t, nonProd, map[string]string{"slashing_log_min_lock_days": "1"})), filepath.Join(dir, "ci.setup"), false); err != nil {
 		t.Fatalf("encode of a non-prod setup with 1 day: %v", err)
 	}
 
@@ -380,7 +380,7 @@ func TestCheckChainLackingFork(t *testing.T) {
 	if err := os.WriteFile(conf, []byte(human.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := encode(conf, bin); err != nil {
+	if err := encode(conf, bin, false); err != nil {
 		t.Fatal(err)
 	}
 

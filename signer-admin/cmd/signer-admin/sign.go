@@ -17,6 +17,7 @@ import (
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
 	"github.com/lidofinance/tee-signer/governance/setuptext"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 )
 
 // nonProdWait is what an offline view adds when a non-prod build waits
@@ -333,11 +334,12 @@ func cmdAssemble(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("assemble", flag.ContinueOnError)
 	activePath := fs.String("active", "", "the active values (default: BODY.active)")
 	outPath := fs.String("out", "", "the signed update (default update.signed)")
+	allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, "for an import order: confirm a 1 of 1 order to an Azure signer; UNSAFE: "+singlekey.AzureWarning)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() < 2 {
-		return errors.New("usage: signer-admin assemble [-active FILE] [-out update.signed] update.bin SIG...")
+		return errors.New("usage: signer-admin assemble [-active FILE] [-out update.signed] [-allow-azure-unsafe-single-key] update.bin SIG...")
 	}
 	raw, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
@@ -347,7 +349,10 @@ func cmdAssemble(args []string, out io.Writer) error {
 		*activePath = fs.Arg(0) + ".active"
 	}
 	if isImportFile(raw) {
-		return assembleKind(out, fs.Arg(0), raw, *activePath, fs.Args()[1:], *outPath)
+		return assembleKind(out, fs.Arg(0), raw, *activePath, fs.Args()[1:], *outPath, *allowAzureSingle)
+	}
+	if *allowAzureSingle {
+		return fmt.Errorf("-%s is for an import order; %s is a config update", singlekey.AzureFlag, fs.Arg(0))
 	}
 	*outPath = cmpOr(*outPath, "update.signed")
 	body, err := setupwire.DecodeUpdateBody(raw)

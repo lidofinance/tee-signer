@@ -31,7 +31,9 @@
 // approvers' list, and the trust anchor must be the setup's
 // (signer-admin/cluster.CheckConn). It also needs -order, an import order
 // for that setup, so a runner of another setup refuses the share. A
-// -updates folder that does not exist is refused. With -tls-cert and -tls-key the
+// -updates folder that does not exist is refused. A -setup of a
+// single-node (1 of 1) Azure signer needs -allow-azure-unsafe-single-key
+// (signer-admin/singlekey). With -tls-cert and -tls-key the
 // tool also connects over mutual TLS and binds the connection to the
 // verified identity; -tls-key-pin adds a pin of the runner's TLS key.
 // A runner with a setup takes a share only under an import order that k
@@ -68,6 +70,7 @@ import (
 	admincluster "github.com/lidofinance/tee-signer/signer-admin/cluster"
 	"github.com/lidofinance/tee-signer/signer-admin/internal/lockdown"
 	remoteadmin "github.com/lidofinance/tee-signer/signer-admin/remote/admin"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 	"github.com/lidofinance/tee-signer/signer-core/core"
 	"github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/remote"
@@ -131,6 +134,7 @@ func run() error {
 	)
 	setupFile := flag.String("setup", "", "the runner's setup file; required for any verifier but dev")
 	updatesDir := flag.String("updates", "", "with -setup: the folder of the cluster's signed updates, whose locked updates extend the approved image list")
+	allowAzureSingle := flag.Bool(singlekey.AzureFlag, false, "confirm an import to a single-node (1 of 1) Azure signer; UNSAFE: "+singlekey.AzureWarning)
 	att := runnerclient.Flags(flag.CommandLine)
 	flag.Parse()
 	if *addr == "" || *pubkeyHex == "" || *shareFile == "" {
@@ -187,6 +191,14 @@ func run() error {
 		s, err := setupwire.DecodeSetup(raw)
 		if err != nil {
 			return fmt.Errorf("-setup: %w", err)
+		}
+		// A whole key goes to an Azure signer only on the operator's
+		// acceptance (signer-admin/singlekey).
+		if err := singlekey.CheckOrder(s, s.SignerName, *allowAzureSingle); err != nil {
+			return err
+		}
+		if singlekey.OnAzure(s) {
+			fmt.Println(singlekey.WarningLine(s.SignerName))
 		}
 		if *updatesDir != "" {
 			if _, err := os.Stat(*updatesDir); err != nil {

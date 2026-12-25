@@ -344,9 +344,10 @@ setup_tool() {
   "$bin" "$@"
 }
 
-# check_setup FILE PLATFORM: FILE is a binary setup that the runner of
+# check_setup FILE PLATFORM [FLAG...]: FILE is a binary setup that the runner of
 # PLATFORM accepts, and its chain is chain $CHAIN (chain_select). Prints
-# setup-tool's lines: setup_sha256, platform, signer.
+# setup-tool's lines: setup_sha256, platform, signer. Each FLAG goes to
+# setup-tool check as it is.
 # SETUP_HAS_FORK_UPDATE=1 says the running signer took the open update
 # with the forks its setup lacks (setup-tool check -has-fork-update).
 check_setup() {
@@ -355,7 +356,7 @@ check_setup() {
   chain_select || return 1
   local has=()
   [ "${SETUP_HAS_FORK_UPDATE:-}" = 1 ] && has=(-has-fork-update)
-  setup_tool check -platform "$platform" -chain "$CHAIN_JSON" ${has[@]+"${has[@]}"} "$file"
+  setup_tool check -platform "$platform" -chain "$CHAIN_JSON" ${has[@]+"${has[@]}"} "${@:3}" "$file"
 }
 
 # ---- release builder --------------------------------------------------------

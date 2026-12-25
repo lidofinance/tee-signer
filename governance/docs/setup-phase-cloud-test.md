@@ -238,6 +238,19 @@ Set these once per shell, from the deploy settings of each cloud.
    `signer-admin import-draft -allow-gcp-unsafe-single-key`, and `show`
    prints the warning to each approver.
 
+   With one Azure signer and nothing else the file is refused too, by
+   the same rule as on GCP: that signer puts the whole validator key
+   under one cloud account. Use a threshold setup whose signers have
+   separate administrators, or accept it: run `signer-admin setup -allow-azure-unsafe-single-key`
+   (for a one-signer Azure file only). The flag writes nothing into the
+   setup, so each later step asks again: `setup-tool check
+   -allow-azure-unsafe-single-key` in step 7,
+   `ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes` for `deploy.sh store-role` and
+   `group-deploy`, and the flag for `signer-admin import-draft`,
+   `assemble` and `import`. This holds on test chains too, as for GCP.
+   The three-signer file of this runbook says `signing_mode = threshold`
+   and needs none of it.
+
 6. `signer-admin setup -out setups setup.conf` writes `setups/signer-N.setup`
    and prints `cluster_id` and each `setup_sha256`. Keep the output.
 7. Each setup against its deploy: `setup-tool check -platform azure -chain $CHAIN_JSON setups/signer-1.setup`,

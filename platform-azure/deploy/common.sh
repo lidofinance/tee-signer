@@ -35,11 +35,22 @@ setup_file() { local v="SETUP_FILE_$1"; echo "${!v:-}"; }
 # and key of signer N (key-create made that key for the policy). With
 # SUBSCRIPTION_ID set, its stores must name that subscription. Prints
 # setup_sha256.
+# A single-mode setup (signing_mode = single: the signer holds whole keys,
+# 1 of 1) is refused unless ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes, which is
+# setup-tool check -allow-azure-unsafe-single-key; the setting is refused
+# with any other setup. A signer that already runs 1 of 1 needs it for a
+# new deploy of its group, with its setup unchanged.
 need_setup() {
-  local n="$1" f out kid part
+  local n="$1" f out kid part mode allow=()
   f="$(setup_file "$n")"
   [ -n "$f" ] || die "set SETUP_FILE_$n to the binary setup of signer $n (signer-admin setup, or signer-admin/cmd/setup-tool encode)"
-  out="$(check_setup "$f" azure)" || die "SETUP_FILE_$n=$f refused"
+  if [ "${ALLOW_AZURE_UNSAFE_SINGLE_KEY:-}" = yes ]; then
+    mode="$(setup_value "$f" signing_mode)"
+    [ "$mode" = single ] ||
+      die "ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes, but SETUP_FILE_$n says signing_mode = ${mode:-unknown}: the acceptance is for a single-mode setup"
+    allow=(-allow-azure-unsafe-single-key)
+  fi
+  out="$(check_setup "$f" azure ${allow[@]+"${allow[@]}"})" || die "SETUP_FILE_$n=$f refused"
   [ "$(setup_value "$f" sealing_key_release.maa_endpoint)" = "$(signer_maa_endpoint "$n")" ] ||
     die "SETUP_FILE_$n names attestation provider $(setup_value "$f" sealing_key_release.maa_endpoint), this deploy $(signer_maa_endpoint "$n")"
   [ "$(setup_value "$f" sealing_key_release.akv_endpoint)" = "$(vault_endpoint)" ] ||

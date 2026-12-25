@@ -25,6 +25,7 @@ import (
 	admincluster "github.com/lidofinance/tee-signer/signer-admin/cluster"
 	"github.com/lidofinance/tee-signer/signer-admin/internal/lockdown"
 	remoteadmin "github.com/lidofinance/tee-signer/signer-admin/remote/admin"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 	"github.com/lidofinance/tee-signer/signer-core/core"
 	"github.com/lidofinance/tee-signer/signer-core/threshold"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
@@ -243,6 +244,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 	notAfter := fs.String("not-after", "12h", "the runner takes no share under the order from then on: RFC 3339 time, or a duration from now; at most 7 days")
 	outPath := fs.String("out", "import.bin", "the order body to sign; the target's setup and locked values in force go to the same name with .active")
 	allowGCPSingle := fs.Bool("allow-gcp-unsafe-single-key", false, "confirm a 1 of 1 order to a GCP signer whose setup accepts it; UNSAFE: "+setupwire.UnsafeSingleKeyWarning)
+	allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, "confirm a 1 of 1 order to an Azure signer; UNSAFE: "+singlekey.AzureWarning)
 	lockPath := fs.String("lock", "", "for a dv_share signer (required): the Charon cluster-lock.json the split file came from")
 	beacon := fs.String("beacon", "", "for a dv_share signer: a beacon node API URL for the chain check; refuse a share key that is a validator, warn on a group key that is not an active one (on a prod chain: refuse)")
 	chainFile := fs.String("chain-file", "", "for a dv_share signer: the chain check offline, from the file of signer-admin chain-export (at most 24h old)")
@@ -251,7 +253,7 @@ func cmdImportDraft(args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 || *target == "" || *splitPath == "" {
-		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]")
+		return errors.New("usage: signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] [-out import.bin]")
 	}
 	split, err := readSplit(*splitPath)
 	if err != nil {
@@ -298,6 +300,15 @@ func cmdImportDraft(args []string, out io.Writer) error {
 			return fmt.Errorf("%s: a 1 of 1 order to a GCP signer: %s; -allow-gcp-unsafe-single-key confirms it", m.name, setupwire.UnsafeSingleKeyWarning)
 		}
 		fprintf(out, "WARNING %s: 1 of 1 on GCP: %s\n", m.name, setupwire.UnsafeSingleKeyWarning)
+	}
+	// The same for an Azure signer, where the rule is the tools' alone
+	// (package singlekey): the setup holds no acceptance and the runner
+	// takes the order either way.
+	if err := singlekey.CheckOrder(m.setup, m.name, *allowAzureSingle); err != nil {
+		return err
+	}
+	if singlekey.OnAzure(m.setup) {
+		fprintf(out, "%s\n", singlekey.WarningLine(m.name))
 	}
 	b := &importorder.Body{ClusterID: m.setup.ClusterID, ChainHash: m.setup.Chain.Hash(), Target: m.setupHash,
 		T: split.T, N: split.N, ShareIndex: idx}
@@ -374,7 +385,7 @@ func showImport(out io.Writer, path string, raw []byte, activePath string) error
 	}
 	single := b.T == 1 && b.N == 1
 	if a == nil && single {
-		fprintf(out, "1 of 1: the target holds the whole key; show with its active values (-active, or %s.active) says whether it is a GCP signer, where that is UNSAFE\n", path)
+		fprintf(out, "1 of 1: the target holds the whole key; show with its active values (-active, or %s.active) says whether it is a GCP or an Azure signer, where that is UNSAFE\n", path)
 	}
 	if a != nil {
 		if h, _ := a.setup.Hash(); h != b.Target || a.setup.ClusterID != b.ClusterID {
@@ -389,6 +400,9 @@ func showImport(out io.Writer, path string, raw []byte, activePath string) error
 			// before sign.
 			if single && a.setup.Platform.Platform == setupwire.PlatformGCP {
 				fprintf(out, "WARNING %s: 1 of 1 on GCP: %s\n", a.setup.SignerName, setupwire.UnsafeSingleKeyWarning)
+			}
+			if single && singlekey.OnAzure(a.setup) {
+				fprintf(out, "%s\n", singlekey.WarningLine(a.setup.SignerName))
 			}
 		}
 	}
@@ -585,6 +599,7 @@ func cmdImport(args []string, out io.Writer) error {
 		"required for any verifier but dev, and the image that cloud.json pins must be on its approved list; "+
 		"with -interchange the runner must report its hash, and the file's genesis_validators_root must be the interchange file's (with -cluster it is the member's setup)")
 	updatesPath := fs.String("updates", "", "with -setup: the folder of the cluster's signed updates, whose locked updates extend the approved image list")
+	allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, "confirm an import to a single-node (1 of 1) Azure signer; UNSAFE: "+singlekey.AzureWarning)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -592,7 +607,7 @@ func cmdImport(args []string, out io.Writer) error {
 	if fs.NArg() != 0 || *sharesPath == "" || byCluster == (*connPath != "") || byCluster && (*cf.path == "" || *target == "") ||
 		(*orderPath == "") != (*commPath == "") || *chainPath != "" && byCluster || *updatesPath != "" && *chainPath == "" {
 		return errors.New("usage: signer-admin import (-cluster cluster.json -signer NAME | -conn cloud.json [-setup FILE [-updates DIR]]) " +
-			"[-order import.signed -commitments FILE] -shares FILE [-interchange FILE] [-skip-loaded]")
+			"[-order import.signed -commitments FILE] -shares FILE [-interchange FILE] [-skip-loaded] [-allow-azure-unsafe-single-key]")
 	}
 	// The shares file is plaintext: no core dumps from here on.
 	if err := lockdown.Secrets(os.Stderr); err != nil {
@@ -620,6 +635,14 @@ func cmdImport(args []string, out io.Writer) error {
 		name, setup, clID = m.name, &m.setupHash, m.setup.ClusterID
 		gvr, gvrOfHash = cloud.Root(m.setup.Chain.GenesisValidatorsRoot), m.setupHash
 		mode = m.setup.SigningMode
+		// A whole key goes to an Azure signer only on the operator's
+		// acceptance (package singlekey), whoever drafted the order.
+		if err := singlekey.CheckOrder(m.setup, m.name, *allowAzureSingle); err != nil {
+			return err
+		}
+		if singlekey.OnAzure(m.setup) {
+			fprintf(out, "%s\n", singlekey.WarningLine(m.name))
+		}
 		dial = func() (*runnerclient.Client, error) { return connectAdmin(m, *cf.timeout) }
 	} else {
 		conn, err := loadConn(*connPath)
@@ -644,6 +667,12 @@ func cmdImport(args []string, out io.Writer) error {
 		// refuses it.
 		switch {
 		case s != nil:
+			if err := singlekey.CheckOrder(s, s.SignerName, *allowAzureSingle); err != nil {
+				return err
+			}
+			if singlekey.OnAzure(s) {
+				fprintf(out, "%s\n", singlekey.WarningLine(s.SignerName))
+			}
 			if *updatesPath != "" {
 				if _, err := os.Stat(*updatesPath); err != nil {
 					return fmt.Errorf("-updates: %w", err)
@@ -899,6 +928,14 @@ func signKind(out io.Writer, path string, raw []byte, key adminapprover.Signer, 
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	// What show printed for a 1 of 1 order to an Azure signer, once more
+	// where the approver signs. Only a warning: assemble and import hold
+	// the rule (package singlekey), and sign works without the active values.
+	if a, err := optionalSetupActive(path, ""); err == nil && a != nil && singlekey.OnAzure(a.setup) {
+		if h, _ := a.setup.Hash(); h == b.Target {
+			fprintf(out, "%s\n", singlekey.WarningLine(a.setup.SignerName))
+		}
+	}
 	ctx, hash := setupwire.CtxImportOrder, importorder.Hash(raw)
 	what := fmt.Sprintf("import order of %d validators for setup %s", len(b.Validators), hex8(b.Target))
 	sig, err := adminapprover.Sign(key, ctx, hashed, raw)
@@ -946,7 +983,7 @@ func collect(sigs []string, hash [32]byte, set *setupwire.ApproverSet, ctx setup
 	return out, nil
 }
 
-func assembleKind(out io.Writer, path string, raw []byte, activePath string, sigs []string, outPath string) error {
+func assembleKind(out io.Writer, path string, raw []byte, activePath string, sigs []string, outPath string, allowAzureSingle bool) error {
 	a, err := loadSetupActive(activePath)
 	if err != nil {
 		return err
@@ -958,6 +995,15 @@ func assembleKind(out io.Writer, path string, raw []byte, activePath string, sig
 	}
 	if h, _ := a.setup.Hash(); h != b.Target {
 		return fmt.Errorf("%s: the active values are not of the order's target", activePath)
+	}
+	// The signed order is what a runner takes, so a 1 of 1 order to an
+	// Azure signer is assembled only on the operator's acceptance, also
+	// when another tool drafted it (package singlekey).
+	if err := singlekey.CheckOrder(a.setup, a.setup.SignerName, allowAzureSingle); err != nil {
+		return err
+	}
+	if singlekey.OnAzure(a.setup) {
+		fprintf(out, "%s\n", singlekey.WarningLine(a.setup.SignerName))
 	}
 	approvals, err := collect(sigs, importorder.Hash(raw), set, setupwire.CtxImportOrder, raw)
 	if err != nil {

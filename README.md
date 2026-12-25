@@ -20,6 +20,15 @@ decrypt the sealing key outside any TEE, which opens the whole key from the
 state bucket. See
 [platform-gcp/deploy/README.md](platform-gcp/deploy/README.md#setup), "Setup".
 
+On Azure the operator tools also refuse a signer that holds a key alone
+(1 of 1) unless the operator accepts the risk, with
+`-allow-azure-unsafe-single-key`, the same rule as on GCP: such a signer
+puts the whole validator key under one cloud account. Use a threshold
+setup whose signers have separate administrators, or accept it with the
+flag. See
+[platform-azure/deploy/README.md](platform-azure/deploy/README.md#single-node-signer),
+"Single-node signer".
+
 ## Modules
 
 Each folder is one module with its own `go.mod` (or C or Rust build), tests

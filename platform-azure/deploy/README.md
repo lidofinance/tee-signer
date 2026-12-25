@@ -52,6 +52,9 @@ setup-tool encode signer-1.conf signer-1.bin
 CHAIN=<chain> CHAIN_JSON=chain.json SETUP_FILE_1=signer-1.bin CONFIRM=yes platform-azure/deploy/deploy.sh group-deploy 1
 ```
 
+A setup with `signing_mode = single` needs the operator's acceptance in
+both commands ("[Single-node signer](#single-node-signer)").
+
 - `group-deploy N` checks `SETUP_FILE_N` with the runner's decoder: an
   Azure setup, of chain `CHAIN`, naming this deploy's attestation provider,
   vault and key. It passes the setup, base64, in the parameter
@@ -78,6 +81,48 @@ CHAIN=<chain> CHAIN_JSON=chain.json SETUP_FILE_1=signer-1.bin CONFIRM=yes platfo
   when unset); the chain config is checked, not put into the image. The
   script refuses `CLIENT_CA` and checks that the image holds no
   `/etc/signer`.
+
+## Single-node signer
+
+> **A signer that holds a key alone (1 of 1, `signing_mode = single`) on
+> Azure needs the operator's explicit acceptance.** It puts the whole
+> validator key under one cloud account. Use a threshold setup whose
+> signers have separate administrators, where one account holds one
+> share, or accept it with the flag below.
+
+The rule is in the operator tools, on every chain, test chains included,
+as the GCP rule is. Each of these refuses a single-mode Azure setup, or an
+import order to its signer, without the acceptance, and prints a WARNING
+line with it:
+
+| Step | Acceptance |
+|---|---|
+| `signer-admin setup`, `setup-tool encode`, `setup-tool check` | `-allow-azure-unsafe-single-key` |
+| `deploy.sh store-role N`, `deploy.sh group-deploy N` | `ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes` |
+| `signer-admin import-draft`, `assemble` (of an import order), `import`, `share-import` | `-allow-azure-unsafe-single-key` |
+
+`signer-admin show` and `sign` print the WARNING line for a 1 of 1 order
+to an Azure signer and need no flag. The flag and the setting are refused
+with a threshold or `dv_share` setup. Those signers hold shares, never a
+whole key, so the rule does not apply to them.
+
+The acceptance is not in the setup. An Azure setup has no key for it, the
+flag changes no byte of a setup or of an order, and the runner applies no
+such rule: it takes whole keys under any single-mode Azure setup. So the
+rule holds only for an operator who uses these tools. A verifier sees
+`signing_mode = single` in the public part of the setup, not the
+acceptance.
+
+A signer that already runs 1 of 1 on Azure keeps running, with its setup
+and its orders as they are. Without any flag it can still be read
+(`show`, `status`, `pin`, `probe`, `setup-tool show`, the proof commands),
+take config updates (`draft`, `sign`, `assemble`, `push`) and sign exits
+(`exit`, `exit-combine`). It needs the
+acceptance for what is new: a new deploy of its group (`store-role`,
+`group-deploy`, with the same setup), and every new import order, so a
+re-import of its keys and a move to a new key or image
+("[State copy and a new image](#state-copy-and-a-new-image)": a new setup,
+a new deploy and the shares imported again).
 
 ## What one signer looks like
 

@@ -13,6 +13,7 @@ import (
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
 	"github.com/lidofinance/tee-signer/governance/setuptext"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 )
 
 // The setup file is the human setup format of setupwire ("key = value",
@@ -125,6 +126,7 @@ func cmdSetup(args []string, out io.Writer) error {
 	build := fs.String("build", string(runnerchain.Mainnet), fmt.Sprintf("the chain of the runners' build: mainnet, hoodi, devnet or ci-test; a runner refuses at start a setup of a chain its build does not run on (a non-prod build runs on its own chain only, the mainnet build on mainnet or, on the dev platform, any non-prod chain) and a non-prod runner (all but mainnet) a time lock above %d s, so this refuses them here",
 		runnerchain.Devnet.Limits().MaxTimeLock))
 	allowGCPSingle := fs.Bool("allow-gcp-unsafe-single-key", false, "accept, in the setup of a one-signer GCP cluster, that the signer holds keys alone (1 of 1); UNSAFE: "+setupwire.UnsafeSingleKeyWarning)
+	allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, singlekey.AzureFlagUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -133,7 +135,7 @@ func cmdSetup(args []string, out io.Writer) error {
 		return fmt.Errorf("-build: %w", err)
 	}
 	if *dir == "" || fs.NArg() != 1 {
-		return errors.New("usage: signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] -out DIR FILE")
+		return errors.New("usage: signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE")
 	}
 	data, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
@@ -178,9 +180,18 @@ func cmdSetup(args []string, out io.Writer) error {
 			return fmt.Errorf("-allow-gcp-unsafe-single-key: the file says signing_mode = %s; the acceptance is for a single-mode setup (signing_mode = single)", s.SigningMode)
 		}
 		if s := setups[0]; s.Platform.Platform != setupwire.PlatformGCP {
-			return fmt.Errorf("-allow-gcp-unsafe-single-key: signer %s is on %s, not on GCP; only a GCP signer needs the acceptance to hold keys alone", s.SignerName, s.Platform.Platform)
+			return fmt.Errorf("-allow-gcp-unsafe-single-key: signer %s is on %s, not on GCP; the flag sets the acceptance in a GCP setup (an Azure signer takes -%s)", s.SignerName, s.Platform.Platform, singlekey.AzureFlag)
 		}
 		setups[0].Platform.SealingKeyRelease.UnsafeSingleKeyAccepted = true
+	}
+	// -allow-azure-unsafe-single-key is the same acceptance for a
+	// single-mode Azure file (singlekey.CheckSetup). It writes nothing into
+	// the setup: an Azure setup has no such key, and the runner has no such
+	// rule, so the acceptance is this command line and the WARNING below.
+	for _, s := range setups {
+		if err := singlekey.CheckSetup(s, *allowAzureSingle); err != nil {
+			return fmt.Errorf("signer %s: %w", s.SignerName, err)
+		}
 	}
 	// Every split of the cluster's keys has at most as many shares as the
 	// file has signers. t = n is the split the threshold rule refuses
@@ -213,6 +224,9 @@ func cmdSetup(args []string, out io.Writer) error {
 		}
 		if k.UnsafeSingleKeyAccepted {
 			fprintf(out, "WARNING signer %s: the setup accepts a key held alone on GCP (sealing_key_release.unsafe_single_key_accepted): %s\n", s.SignerName, setupwire.UnsafeSingleKeyWarning)
+		}
+		if singlekey.OnAzure(s) {
+			fprintf(out, "%s\n", singlekey.WarningLine("signer "+s.SignerName))
 		}
 	}
 	// One set of policy salts for the cluster, one platform salt per signer.
