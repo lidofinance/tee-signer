@@ -237,7 +237,7 @@ func (a *Attestation) verifier(o *optset.Options) (VerifyFunc, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pins.after(v, o.Now), nil
+	return pins.after(v), nil
 }
 
 // verifierFactories holds the verifiers built into this program. Each

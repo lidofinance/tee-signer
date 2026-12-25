@@ -175,6 +175,10 @@
 //	    commitments against share keys) and writes no file that fails
 //	    them, naming the signer and the part. It refuses an expired
 //	    challenge and two split files that disagree on a held key.
+//	    For a dv_share signer an order is kept only when the split files
+//	    tie each validator it names to a share key the signer holds.
+//	    With a signer on AWS it prints a note on PCR3, which leads to
+//	    the account ID.
 //	signer-admin proof-verify -challenge challenge.json -proof proof.json -keys FILE -layout FILE -release TAG... [-measurements FILE] [-allow-unproven] [-chain mainnet] [-fee-recipient ADDR] [-withdrawal-address ADDR] [-json]
 //	    Offline, on the challenger's side: check a proof file against
 //	    your own challenge, the published image measurements (the notes
@@ -195,7 +199,11 @@
 //	    apart): the operator's commitments are all that ties a dv_share
 //	    signer's share key to a validator. Signers are "signer 1",
 //	    "signer 2" by their place in the file. Exits non-zero when a
-//	    check fails.
+//	    check fails, and then prints the result to stderr as well. No
+//	    value of the file adds a line or a control character to the
+//	    report (termsafe.go).
+//	    A file with more entries in a list than a proof can need is
+//	    refused (proof.go, proofListLimits).
 //
 // sign -hashed signs the hash-then-sign form of any body: 32 bytes, the
 // SHA-256 of the kind's hash context and SHA-256 of the direct message
@@ -243,9 +251,7 @@ import (
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
-		if !errors.Is(err, errReported) {
-			fmt.Fprintln(os.Stderr, "signer-admin:", err)
-		}
+		printError(os.Stderr, err)
 		os.Exit(1)
 	}
 }
@@ -293,7 +299,7 @@ var (
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New(usage + dvtUsage)
+		return ownLines(usage + dvtUsage)
 	}
 	cmds := map[string]func([]string, io.Writer) error{
 		"setup": cmdSetup, "pin": cmdPin, "status": cmdStatus, "draft": cmdDraft,
@@ -308,7 +314,7 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
-		return fmt.Errorf("unknown subcommand %q\n%s", args[0], usage+dvtUsage)
+		return ownLines(fmt.Sprintf("unknown subcommand %q\n%s", args[0], usage+dvtUsage))
 	}
 	return cmd(args[1:], out)
 }

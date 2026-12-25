@@ -95,7 +95,7 @@ func cmdShow(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := out.Write(text); err != nil {
+	if _, err := io.WriteString(out, plainText(string(text), true)); err != nil {
 		return err
 	}
 	h, err := body.Hash()

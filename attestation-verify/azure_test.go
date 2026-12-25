@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // Synthetic MAA tokens. The claim layout follows Microsoft's SEV-SNP
@@ -215,6 +216,30 @@ func TestMAA(t *testing.T) {
 		o.RuntimeData = []byte(`{"signer-runner-identity":"44556677"}`)
 		_, err := VerifyMAA(good, o)
 		wantErr(t, err, ErrNonce)
+	})
+	t.Run("claim values are quoted in errors", func(t *testing.T) {
+		const odd = "x\x1b[1m\nnext\r\u009b"
+		refused := 0
+		defer func() {
+			if refused < 4 {
+				t.Errorf("%d refusals checked", refused)
+			}
+		}()
+		for _, claim := range []string{"x-ms-sevsnpvm-vmpl", "x-ms-sevsnpvm-hostdata", "x-ms-sevsnpvm-launchmeasurement"} {
+			for _, v := range []any{odd, []any{odd}, map[string]any{odd: odd}} {
+				_, err := VerifyMAA(sign(set(clone(aci), claim, v)), opts())
+				if err == nil {
+					// These options pin no value for the claim.
+					continue
+				}
+				refused++
+				for _, r := range err.Error() {
+					if !unicode.IsPrint(r) {
+						t.Fatalf("%s: rune %U in the error text %q", claim, r, err.Error())
+					}
+				}
+			}
+		}
 	})
 	t.Run("vmpl 2", func(t *testing.T) {
 		_, err := VerifyMAA(sign(set(clone(aci), "x-ms-sevsnpvm-vmpl", 2)), opts())

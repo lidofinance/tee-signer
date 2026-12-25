@@ -3,6 +3,7 @@ package attest
 import (
 	"testing"
 	"time"
+	"unicode"
 )
 
 // Synthetic Confidential Space tokens. The claim layout follows Google's
@@ -94,6 +95,33 @@ func TestConfidentialSpace(t *testing.T) {
 			bad := signJWT(t, key, "test-kid-1", base, map[string]any{"alg": alg})
 			_, err := VerifyConfidentialSpace(bad, opts())
 			wantErr(t, err, ErrSignature)
+		}
+	})
+	t.Run("header and claim values are quoted in errors", func(t *testing.T) {
+		const odd = "none\x1b[1m\nnext\r\u009b"
+		for _, bad := range []string{
+			signJWT(t, key, "test-kid-1", base, map[string]any{"alg": odd}),
+			signJWT(t, key, "test-kid-1", base, map[string]any{"alg": []any{odd}}),
+			resign("aud", odd),
+			resign("aud", []any{odd, 1}),
+			// Claims of a signed token: the workload or its owner sets them.
+			resign("eat_nonce", []any{odd}),
+			resign("google_service_accounts", []any{odd}),
+			resign("submods.confidential_space.support_attributes", []any{odd}),
+			resign("hwmodel", odd),
+			resign("submods.container.image_digest", odd),
+		} {
+			o := opts()
+			o.ServiceAccount = "signer@p.iam.gserviceaccount.com"
+			_, err := VerifyConfidentialSpace(bad, o)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, r := range err.Error() {
+				if !unicode.IsPrint(r) {
+					t.Fatalf("rune %U in the error text %q", r, err.Error())
+				}
+			}
 		}
 	})
 	t.Run("wrong issuer", func(t *testing.T) {

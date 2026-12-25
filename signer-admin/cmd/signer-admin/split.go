@@ -601,7 +601,7 @@ func checkSwap(path string, allow bool) error {
 		return nil
 	}
 	if allow {
-		fmt.Fprintf(os.Stderr, "signer-admin split: warning: %s\n", why)
+		fprintf(os.Stderr, "signer-admin split: warning: %s\n", why)
 		return nil
 	}
 	return fmt.Errorf("%s; run swapoff -a first, or pass -allow-swap for zram or an encrypted swap device", why)

@@ -18,9 +18,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/lidofinance/tee-signer/attestation-verify/proofdoc"
 	"github.com/lidofinance/tee-signer/attestation-verify/runnerclient"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/wire"
@@ -32,6 +34,22 @@ const (
 	challengeSkew = 5 * time.Minute
 	// maxProofFile bounds a challenge or proof file this tool reads.
 	maxProofFile = 64 << 20
+)
+
+// proofListLimits are the most entries each list of a proof file may
+// have. An entry of a few bytes becomes a larger value in memory, so the
+// file's size alone does not bound what its lists take. The limits are
+// far above what a proof needs: a signer's entry holds two cloud
+// documents, and a commitment list holds a key of 48 bytes.
+var proofListLimits = map[string]int{"signers": 1024, "setups": 1024, "updates": 4096, "orders": 65536, "commitments": 1 << 20}
+
+const (
+	// maxProofPoints bounds the commitments of all keys of a proof file
+	// together. A file of maxProofFile bytes has room for fewer.
+	maxProofPoints = 1 << 20
+	// maxSameLines is how many entries that fail in the same way the
+	// report of proof-verify names one by one; it counts the rest.
+	maxSameLines = 8
 )
 
 // challengeFile is what proof-challenge writes: a nonce and the time
@@ -91,7 +109,9 @@ func (c *challengeFile) nonceBytes() ([]byte, error) {
 	return nonce, nil
 }
 
-// readProofJSON decodes a challenge or proof file strictly.
+// readProofJSON decodes a challenge or proof file strictly. It checks the
+// sizes of the file's lists first (checkListSizes) and decodes nothing of
+// a file that has too many entries.
 func readProofJSON(path string, v any) error {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -100,7 +120,85 @@ func readProofJSON(path string, v any) error {
 	if fi.Size() > maxProofFile {
 		return fmt.Errorf("%s: %d bytes, at most %d", path, fi.Size(), maxProofFile)
 	}
-	return readStrictJSON(path, v)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxProofFile {
+		return fmt.Errorf("%s: %d bytes, at most %d", path, len(b), maxProofFile)
+	}
+	if err := checkListSizes(b); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if dec.More() {
+		return fmt.Errorf("%s: data after the JSON object", path)
+	}
+	return nil
+}
+
+// checkListSizes reads the JSON text of a challenge or proof file token by
+// token, without building its values, and holds its lists to
+// proofListLimits and maxProofPoints. A list of the file's object must
+// have one of the names of proofListLimits, spelled exactly: the decoder
+// also takes other spellings for a field. A text that is not JSON passes;
+// the decoder refuses it before it builds a value.
+func checkListSizes(text []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(text))
+	var (
+		depth  int    // open objects and lists
+		key    string // the name in the file's object that the next value has
+		isKey  bool   // the next token at depth 1 is a name
+		list   string // the list of the file's object that is open
+		n      int    // its entries so far
+		points int    // the entries of all lists inside lists so far
+	)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		d, isDelim := tok.(json.Delim)
+		if isDelim && (d == '}' || d == ']') {
+			if depth--; depth == 1 {
+				list, isKey = "", true
+			}
+			continue
+		}
+		// tok starts a value, or is a name of an object.
+		switch {
+		case depth == 1 && isKey:
+			key, _ = tok.(string)
+			isKey = false
+			continue
+		case depth == 1:
+			isKey = !isDelim
+			if d == '[' {
+				if _, ok := proofListLimits[key]; !ok {
+					return fmt.Errorf("a list named %q, which is no list of a proof file", key)
+				}
+				list, n = key, 0
+			}
+		case depth == 2 && list != "":
+			if n++; n > proofListLimits[list] {
+				return fmt.Errorf("more than %d %s; a proof file has at most that many", proofListLimits[list], list)
+			}
+		case depth >= 3 && list != "":
+			if points++; points > maxProofPoints {
+				return fmt.Errorf("more than %d values in the lists of %s; a proof file has at most that many", maxProofPoints, list)
+			}
+		}
+		if isDelim {
+			depth++
+			if depth == 1 {
+				isKey = true
+			}
+		}
+	}
 }
 
 // writeNew writes v as JSON to a file that does not exist yet.
@@ -212,6 +310,9 @@ func cmdAttestProof(args []string, out io.Writer) error {
 	if failed {
 		return errReported
 	}
+	if note := disclosureNote(p.Signers); note != "" {
+		fprintf(out, "%s\n", note)
+	}
 
 	// The parts that follow from what the signers attest, then the
 	// verifier's own checks on the whole.
@@ -220,7 +321,7 @@ func cmdAttestProof(args []string, out io.Writer) error {
 		return err
 	}
 	p.Updates = bodyRaws
-	p.Orders = usableOrders(out, orders, signers, approverSets(pubs, signers, bodies))
+	p.Orders = usableOrders(out, orders, signers, approverSets(pubs, signers, bodies), splitKeys)
 	if p.Commitments, err = heldCommitments(out, splitKeys, signers); err != nil {
 		return err
 	}
@@ -232,7 +333,7 @@ func cmdAttestProof(args []string, out io.Writer) error {
 		if *ordersDir == "" {
 			wrong = append(wrong, "no -orders folder was given")
 		}
-		return fmt.Errorf("no proof written, proof-verify would fail it:\n%s", strings.Join(wrong, "\n"))
+		return ownLines("no proof written, proof-verify would fail it:\n" + strings.Join(wrong, "\n"))
 	}
 	fprintf(out, "checked: the orders, the locked history and the commitments of %s fit what the signers attest\n", plural(len(signers), "signer"))
 
@@ -241,6 +342,16 @@ func cmdAttestProof(args []string, out io.Writer) error {
 	}
 	fprintf(out, "added %d orders, %d setups, %d updates, commitments of %s\nwrote %s\n", len(p.Orders), len(p.Setups), len(p.Updates), plural(len(p.Commitments), "key"), *outPath)
 	return nil
+}
+
+// disclosureNote names what a proof of these signers shows of the
+// operator's cloud account beyond the README's list of plain fields. Empty
+// when no signer is on AWS.
+func disclosureNote(signers []proofSigner) string {
+	if !slices.ContainsFunc(signers, func(s proofSigner) bool { return s.Platform == proofdoc.Nitro }) {
+		return ""
+	}
+	return "note: the Nitro documents carry PCR3, the hash of the parent role's ARN without a salt. A reader who guesses the role name can find the AWS account ID from it (README, \"What the proof reveals\")"
 }
 
 // proveOne connects to m as every command does (TLS, attestation, image
