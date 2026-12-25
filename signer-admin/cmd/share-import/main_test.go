@@ -229,3 +229,47 @@ func TestDevVerifierOnLoopback(t *testing.T) {
 		t.Fatalf("fake runner holds %d keys, want 1", n)
 	}
 }
+
+// share-import says maybe imported when the runner's answer leaves open
+// whether it stored the share: no answer, a failed store, an answer that
+// does not decode, and the core's refusal of the load, which comes after
+// the store. A refusal from before the write is the plain error.
+func TestUnclearResult(t *testing.T) {
+	const (
+		noAnswer = "share-import: maybe imported: no answer from the runner ("
+		open     = "share-import: maybe imported: the runner's answer leaves open whether it stored the share ("
+	)
+	for _, tc := range []struct {
+		name  string
+		fault fakerunner.ImportFault
+		why   string // "": a plain refusal
+	}{
+		{"no answer", fakerunner.ImportDrop, noAnswer},
+		{"an answer that does not decode", fakerunner.ImportGarbage, noAnswer},
+		{"store error", fakerunner.ImportStoreError, open},
+		{"stored, not loaded", fakerunner.ImportStoredNotLoaded, open},
+		{"refused", fakerunner.ImportRefuse, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fakerunner.Start(t, flagPathState())
+			r.FaultImport(1, tc.fault)
+			cert, key := r.ClientFiles(t, t.TempDir())
+			out, err := tool(t, "-addr", r.Addr(), "-pubkey", testPubkey, "-share-file", shareFile(t),
+				"-tls-cert", cert, "-tls-key", key, "-verifier", "dev")
+			if err == nil {
+				t.Fatalf("share-import passed:\n%s", out)
+			}
+			if tc.why == "" {
+				if strings.Contains(out, "maybe") || !strings.Contains(out, "validator already loaded") {
+					t.Fatalf("a plain refusal:\n%s", out)
+				}
+				return
+			}
+			for _, w := range []string{tc.why, "Keep the share", "load this share in no other signer", "The other signers of a threshold cluster still take their own shares"} {
+				if !strings.Contains(out, w) {
+					t.Fatalf("output lacks %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}

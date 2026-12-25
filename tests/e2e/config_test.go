@@ -276,6 +276,18 @@ func TestE2EConfigUpdate(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	// The runner logs the record after it wrote it. The log check below
+	// wants that line, so the runner stops only once it is there.
+	for {
+		log, _ := os.ReadFile(filepath.Join(dir, "first.log"))
+		if strings.Contains(string(log), "config: record shows the config in force") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the runner wrote the record and did not log it")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	cl.Close()
 	first.Process.Signal(syscall.SIGTERM)
 	first.Wait()

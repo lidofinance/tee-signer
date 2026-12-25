@@ -31,7 +31,9 @@
 // approvers' list, and the trust anchor must be the setup's
 // (signer-admin/cluster.CheckConn). It also needs -order, an import order
 // for that setup, so a runner of another setup refuses the share. A
-// -updates folder that does not exist is refused. With -tls-cert and -tls-key the
+// -updates folder that does not exist is refused. A -setup of a
+// single-node (1 of 1) Azure signer needs -allow-azure-unsafe-single-key
+// (signer-admin/singlekey). With -tls-cert and -tls-key the
 // tool also connects over mutual TLS and binds the connection to the
 // verified identity; -tls-key-pin adds a pin of the runner's TLS key.
 // A runner with a setup takes a share only under an import order that k
@@ -68,6 +70,7 @@ import (
 	admincluster "github.com/lidofinance/tee-signer/signer-admin/cluster"
 	"github.com/lidofinance/tee-signer/signer-admin/internal/lockdown"
 	remoteadmin "github.com/lidofinance/tee-signer/signer-admin/remote/admin"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 	"github.com/lidofinance/tee-signer/signer-core/core"
 	"github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/remote"
@@ -131,6 +134,7 @@ func run() error {
 	)
 	setupFile := flag.String("setup", "", "the runner's setup file; required for any verifier but dev")
 	updatesDir := flag.String("updates", "", "with -setup: the folder of the cluster's signed updates, whose locked updates extend the approved image list")
+	allowAzureSingle := flag.Bool(singlekey.AzureFlag, false, "confirm an import to a single-node (1 of 1) Azure signer; UNSAFE: "+singlekey.AzureWarning)
 	att := runnerclient.Flags(flag.CommandLine)
 	flag.Parse()
 	if *addr == "" || *pubkeyHex == "" || *shareFile == "" {
@@ -187,6 +191,14 @@ func run() error {
 		s, err := setupwire.DecodeSetup(raw)
 		if err != nil {
 			return fmt.Errorf("-setup: %w", err)
+		}
+		// A whole key goes to an Azure signer only on the operator's
+		// acceptance (signer-admin/singlekey).
+		if err := singlekey.CheckOrder(s, s.SignerName, *allowAzureSingle); err != nil {
+			return err
+		}
+		if singlekey.OnAzure(s) {
+			fmt.Println(singlekey.WarningLine(s.SignerName))
 		}
 		if *updatesDir != "" {
 			if _, err := os.Stat(*updatesDir); err != nil {
@@ -269,6 +281,14 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
+	if remoteadmin.OutcomeUnknown(err) {
+		// The runner may have stored the share and load it at a later start.
+		return fmt.Errorf("maybe imported: %s; the runner may hold the key. Keep the share. "+
+			"Until this runner shows that the key loaded, load this share in no other signer and start no signer that held it. "+
+			"The other signers of a threshold cluster still take their own shares of the key. "+
+			"Restart the runner and send the share again: the question is closed when the runner takes it or answers that the validator is already loaded. "+
+			"A key that the runner's list lacks after one restart can still have a stored record that loads at a later start", remoteadmin.UnknownWhy(err, "share"))
+	}
 	if err != nil {
 		return err
 	}

@@ -8,7 +8,7 @@
 // (docs/protocol.md, "Client roles"), so each connection file names an
 // admin certificate.
 //
-//	signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] -out DIR FILE
+//	signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-client-ca-days N] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
 //	    Read a human setup file with one [signer NAME] section per signer,
 //	    draw one random cluster_id, write DIR/NAME.setup for each signer and
 //	    print each setup_sha256. -build hoodi, devnet or ci-test: the
@@ -29,6 +29,24 @@
 //	    WARNING line; on mainnet one with unsafe_single_key_accepted also
 //	    needs sealing_key_release.no_lock_accepted, or its runner does not
 //	    start, so it is refused without it.
+//	    -allow-azure-unsafe-single-key: the operator tools ask for the
+//	    same acceptance for the single-mode setup of a one-signer Azure
+//	    cluster and refuse it without the flag (singlekey.AzureWarning);
+//	    on Azure the runner does not enforce it. It writes nothing into
+//	    the setup: an Azure setup has no key for it and the runner no
+//	    such rule, so import-draft, assemble and import ask for the flag
+//	    again. It is
+//	    refused for a threshold or dv_share file and for a signer that is
+//	    not on Azure. The commands that only read, config updates and
+//	    exits of a signer that already runs 1 of 1 on Azure need no flag.
+//	    It prints a reminder that no tool sees who holds an approver
+//	    key; so does the draft of a rotation.
+//	    It prints each allowed_client_ca root with its dates. A runner
+//	    takes a root only between them, and no update changes the roots
+//	    of a setup, so a signer whose roots do not cover the next
+//	    -client-ca-days (730; 0 turns it off) without a gap, by this
+//	    machine's clock, gets a WARNING line. status warns on stderr
+//	    when they cover less than 180 days.
 //	signer-admin pin -cluster cluster.json
 //	    Read each signer's IDENTITY, check that it shows the setup built for
 //	    it, and write setup_sha256 into its cloud.json.
@@ -55,9 +73,11 @@
 //	    Print an approver's public key as the setup's approvers line,
 //	    from the key, gpg-agent's copy of a card key's public key or an
 //	    exported OpenPGP public key. Needs no card.
-//	signer-admin assemble [-active FILE] [-out update.signed] update.bin SIG...
+//	signer-admin assemble [-active FILE] [-out update.signed] [-allow-azure-unsafe-single-key] update.bin SIG...
 //	    Check the signatures against the active approvers (and, for a
-//	    rotation, every new key) and write the signed update.
+//	    rotation, every new key) and write the signed update. A 1 of 1
+//	    import order to an Azure signer is assembled only with
+//	    -allow-azure-unsafe-single-key.
 //	signer-admin push -cluster cluster.json [-raise-min] [-drop-running-image NAME,...] update.signed
 //	    Send the signed update to every signer and print what each one says.
 //	    A locked update is checked first against the image each signer runs,
@@ -68,7 +88,7 @@
 //	    type no runner serves tells a role-checking image from an older
 //	    one, an empty CONFIG_UPDATE tells the admin role from the others.
 //	    Changes nothing. Run it before every order or import.
-//	signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
+//	signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] [-out import.bin]
 //	    Draft an import order for one target signer: its setup_sha256, t, n,
 //	    its share index and, per validator, the hash of the t commitments.
 //	    The split file gives each signer its own share index, 1 to n
@@ -80,7 +100,9 @@
 //	    drafted only with -allow-gcp-unsafe-single-key, and prints a
 //	    WARNING line (setupwire.UnsafeSingleKeyWarning); show prints the
 //	    same line to each approver. show, sign and assemble take it as
-//	    they take an order.
+//	    they take an order. A 1 of 1 order to an Azure signer is drafted
+//	    only with -allow-azure-unsafe-single-key, and show and sign print
+//	    its WARNING line (singlekey.AzureWarning).
 //	    For a dv_share signer -lock is required, and the chain check
 //	    (chaincheck.go) looks up each group key and share key: -beacon
 //	    asks a beacon node, -chain-file reads the file of chain-export. A
@@ -88,12 +110,13 @@
 //	    is required and every group key must be a validator, not slashed
 //	    or exited; on a non-prod chain it is optional and the admin
 //	    confirms the keys without it (or -yes).
-//	signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE
+//	signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE [-allow-azure-unsafe-single-key]
 //	    Probe the role, check the runner's attestation, seal each share of
 //	    FILE (mode 0600) to the attested import key and send them under
 //	    the order: in IMPORT_SHARES_SEALED batches, each stored all or
 //	    none, or, to a runner that does not know that message, one
-//	    IMPORT_SHARE_SEALED per share.
+//	    IMPORT_SHARE_SEALED per share. A single-mode Azure signer takes
+//	    shares only with -allow-azure-unsafe-single-key.
 //	signer-admin exit -cluster cluster.json [-signers NAME,...] [-split FILE] -pubkey 0x... -index N -epoch E -out exit.json|-partial-out FILE
 //	    Sign a voluntary exit: send SIGN of the exit to the signers in turn
 //	    until t partial signatures verify under their share keys (t and the
@@ -261,18 +284,18 @@ var now = time.Now
 var toolRand io.Reader = rand.Reader
 
 const usage = `usage:
-  signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] -out DIR FILE
+  signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-client-ca-days N] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
   signer-admin pin -cluster cluster.json [-signers NAME,...]
   signer-admin status -cluster cluster.json [-signers NAME,...]
   signer-admin draft -cluster cluster.json -group locked|open [-margin 10m] [-drop-running-image NAME,...] [-out update.bin] FILE
   signer-admin show [-active FILE] FILE
   signer-admin sign -key FILE|openpgp:KEYGRIP [-hashed] -expect-sha256 HEX [-out FILE] update.bin|import.bin
   signer-admin approver-key -key FILE|openpgp:KEYGRIP | -openpgp FILE [-fingerprint SUBKEY_FPR]
-  signer-admin assemble [-active FILE] [-out update.signed] update.bin SIG...
+  signer-admin assemble [-active FILE] [-out update.signed] [-allow-azure-unsafe-single-key] update.bin SIG...
   signer-admin push -cluster cluster.json [-raise-min] [-signers NAME,...] [-drop-running-image NAME,...] update.signed
   signer-admin probe -cluster cluster.json [-signers NAME,...]
-  signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-out import.bin]
-  signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE
+  signer-admin import-draft -cluster cluster.json -signer NAME -split FILE [-lock cluster-lock.json [-beacon URL | -chain-file chain.json] [-yes]] [-not-after 12h] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] [-out import.bin]
+  signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares FILE -commitments FILE [-allow-azure-unsafe-single-key]
   signer-admin exit -cluster cluster.json [-signers NAME,...] [-split FILE] -pubkey 0x... -index N -epoch E -out exit.json|-partial-out FILE
   signer-admin exit-combine -split FILE [-pubkey 0x...] [-index N] [-epoch E] -out exit.json PARTIALS...
   signer-admin split -keystores DIR -password-file FILE -t T -n N -signers NAME,... [-chain mainnet|hoodi|devnet|ci-test] [-expect FILE] [-allow-swap] -out DIR
