@@ -1,0 +1,27 @@
+# setup-tool chain-lines docs/hegota-devnet-0/chain.json (feat/heze-fork)
+# chain: fixed for the life of the signer
+genesis_validators_root = 0x6f6eb007bdee560cf5b6e71cc10e6f82a5609de5d86f00289eb095878a8807c1
+genesis_fork_version = 0x10389525
+genesis_time = 1797247200
+seconds_per_slot = 12
+slots_per_epoch = 32
+preset = mainnet
+voluntary_exit_fork_version = 0x40389525
+
+# safety: fixed; the floor margin is max_sign_epochs_ahead_of_clock + 1
+max_sign_epochs_ahead_of_clock = 2
+slashing_mark_prewrite.block_slots = 32
+slashing_mark_prewrite.source_epochs = 2
+slashing_mark_prewrite.target_epochs = 2
+
+# locked: the values chain.json holds; add the others
+allowed_fee_recipients = 0xa85bab4c036bfecc4b8807d6b9e40559431e2d64
+builder_gas_limit_min = 30000000
+builder_gas_limit_max = 200000000
+builder_registration_max_future_seconds = 3600
+allow_unverified_nonslashable_signing = false
+
+# open: the fork schedule, one fork per epoch
+fork_schedule = 0 0x80389525
+fork_schedule = 20 0x90389525
+gloas_fork_epoch = 0

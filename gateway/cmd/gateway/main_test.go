@@ -276,3 +276,39 @@ func TestRetireOnClientCAChange(t *testing.T) {
 		})
 	}
 }
+
+// newChain carries both fork epochs of the config into the signing chain.
+func TestNewChainForkEpochs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gateway.yml")
+	cfg := `chain:
+  genesis_validators_root: "0x` + strings.Repeat("00", 32) + `"
+  forks:
+    - {epoch: 0, version: "0x07000000"}
+    - {epoch: 0, version: "0x08000000"}
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 0
+  slots_per_epoch: 8
+signers:
+  client_cert: c.crt
+  client_key: c.key
+  nodes:
+    - {address: "tcp:127.0.0.1:1", attestation: {verifier: dev}}
+    - {address: "tcp:127.0.0.1:2", attestation: {verifier: dev}}
+    - {address: "tcp:127.0.0.1:3", attestation: {verifier: dev}}
+`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := newChain(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chain.GloasForkEpoch == nil || *chain.GloasForkEpoch != 0 || chain.HezeForkEpoch == nil || *chain.HezeForkEpoch != 0 ||
+		chain.SlotsPerEpoch != 8 || chain.Pin == nil || len(chain.Pin.Forks) != 3 {
+		t.Fatalf("chain %+v", chain)
+	}
+}

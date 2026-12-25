@@ -88,6 +88,10 @@ type Chain struct {
 	// scheduled and every Gloas-only type is refused. From this epoch on,
 	// aggregates hash as Gloas aggregates.
 	GloasForkEpoch *phase0.Epoch
+	// HezeForkEpoch is the chain's HEZE_FORK_EPOCH, for a schedule where
+	// Heze shares the Gloas epoch. Nil: Heze is the first fork of the pin
+	// after the Gloas fork epoch with another version (hezeForkEpoch).
+	HezeForkEpoch *phase0.Epoch
 }
 
 // gloasAt reports whether epoch is at or past the configured Gloas fork.
@@ -478,7 +482,7 @@ func buildBlockV2(req *requestJSON, chain Chain) (*Job, error) {
 			Slot: block.Slot, ProposerIndex: block.ProposerIndex,
 			ParentRoot: block.ParentRoot, StateRoot: block.StateRoot, BodyRoot: bodyRoot,
 		}
-	case "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS":
+	case "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS", "HEZE":
 		if err := unmarshalField("beacon_block.block_header", br.BlockHeader, header); err != nil {
 			return nil, err
 		}
@@ -591,7 +595,7 @@ func buildAggregateAndProof(req *requestJSON, chain Chain) (*Job, error) {
 		slot = ap.Aggregate.Data.Slot
 		objectRoot, err = chain.Hasher.Root(ap)
 		typed = ap
-	case "ELECTRA", "FULU", "GLOAS":
+	case "ELECTRA", "FULU", "GLOAS", "HEZE":
 		ap := &electra.AggregateAndProof{}
 		if err := unmarshalField("aggregate_and_proof", raw, ap); err != nil {
 			return nil, err
@@ -601,14 +605,15 @@ func buildAggregateAndProof(req *requestJSON, chain Chain) (*Job, error) {
 		}
 		slot = ap.Aggregate.Data.Slot
 		// Gloas hashes the same bytes as a progressive Attestation
-		// (consensus-specs specs/gloas/beacon-chain.md "Attestation"). The
-		// aggregate's epoch decides; a version that disagrees is an error.
+		// (consensus-specs specs/gloas/beacon-chain.md "Attestation"), and
+		// Heze keeps it. The aggregate's epoch decides; a version that
+		// disagrees is an error.
 		isGloas := chain.gloasAt(eth2.EpochAtSlot(slot, chain.SlotsPerEpoch))
 		switch {
-		case version == "GLOAS" && !isGloas:
-			return nil, badRequest("aggregate_and_proof version GLOAS for slot %d, before the configured Gloas fork", slot)
+		case gloasForm(version) && !isGloas:
+			return nil, badRequest("aggregate_and_proof version %s for slot %d, before the configured Gloas fork", version, slot)
 		case isGloas && v.Version != "":
-			if version != "GLOAS" {
+			if !gloasForm(version) {
 				return nil, badRequest("aggregate_and_proof version %s for slot %d, after the Gloas fork", version, slot)
 			}
 		}

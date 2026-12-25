@@ -1,0 +1,55 @@
+{
+  "genesis_validators_root": "0x6f6eb007bdee560cf5b6e71cc10e6f82a5609de5d86f00289eb095878a8807c1",
+  "genesis_fork_version": "0x10389525",
+  "forks": [
+    {
+      "epoch": 0,
+      "version": "0x20389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x30389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x40389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x50389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x60389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x70389525"
+    },
+    {
+      "epoch": 0,
+      "version": "0x80389525"
+    },
+    {
+      "epoch": 20,
+      "version": "0x90389525"
+    }
+  ],
+  "gloas_fork_epoch": 0,
+  "voluntary_exit_fork_version": "0x40389525",
+  "genesis_time": 1797247200,
+  "seconds_per_slot": 12,
+  "slots_per_epoch": 32,
+  "max_epochs_ahead": 2,
+  "fee_recipients": [
+    "0xa85bab4c036bfecc4b8807d6b9e40559431e2d64"
+  ],
+  "gas_limit_min": 30000000,
+  "gas_limit_max": 200000000,
+  "registration_max_future_seconds": 3600,
+  "commit_ahead": {
+    "block_slots": 32,
+    "source_epochs": 2,
+    "target_epochs": 2
+  }
+}

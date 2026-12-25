@@ -1,0 +1,54 @@
+# Gateway for dev runners on hegota-devnet-0 (Hegota: Gloas at genesis,
+# Heze from epoch 20).
+#
+# Chain values: ethpandaops/hegota-devnets@7a37676b
+# network-configs/devnet-0/metadata/config.yaml, the same file as
+# https://config.hegota-devnet-0.ethpandaops.io/cl/config.yaml, and
+# https://beacon.hegota-devnet-0.ethpandaops.io/eth/v1/beacon/genesis
+# (checked 2026-12-21). Runner chain config: chain.json next to this file.
+#
+# The chain table (governance/setupwire/chains.go) has no row for genesis
+# fork version 0x10389525, so the chain counts as prod: access must stay
+# mtls, and the signers are the mainnet build's runner-dev on the dev
+# platform (allow_chain_build stays empty).
+#
+# hegota-devnet-1 (consensus-specs v1.7.0) has no published config yet.
+# ethpandaops/hegota-devnets branch qu0b/hegota-devnet-1 (7f8f9fc2) plans
+# GLOAS_FORK_EPOCH 0 and HEZE_FORK_EPOCH 20 again; the fork versions, chain
+# id, genesis time and genesis_validators_root come with its genesis. The
+# same file works there with those values swapped, here and in chain.json.
+#
+# Paths and addresses below are placeholders.
+listen: 127.0.0.1:19000
+tls:
+  cert: tls/gateway.pem
+  key: tls/gateway.key
+  client_ca: tls/vc-ca.pem
+  # min_version: "1.2"   # for Teku
+chain:
+  preset: mainnet
+  slots_per_epoch: 32
+  seconds_per_slot: 12
+  genesis_fork_version: "0x10389525"
+  genesis_validators_root: "0x6f6eb007bdee560cf5b6e71cc10e6f82a5609de5d86f00289eb095878a8807c1"
+  forks:
+    - {epoch: 0, version: "0x20389525"}   # Altair
+    - {epoch: 0, version: "0x30389525"}   # Bellatrix
+    - {epoch: 0, version: "0x40389525"}   # Capella
+    - {epoch: 0, version: "0x50389525"}   # Deneb
+    - {epoch: 0, version: "0x60389525"}   # Electra
+    - {epoch: 0, version: "0x70389525"}   # Fulu
+    - {epoch: 0, version: "0x80389525"}   # Gloas
+    - {epoch: 20, version: "0x90389525"}  # Heze
+  gloas_fork_epoch: 0
+signers:
+  client_cert: tls/signing.pem
+  client_key: tls/signing.key
+  timeout: 5s
+  nodes:
+    - {name: runner-1, address: "tcp:127.0.0.1:19101", attestation: {verifier: dev}}
+    - {name: runner-2, address: "tcp:127.0.0.1:19102", attestation: {verifier: dev}}
+    - {name: runner-3, address: "tcp:127.0.0.1:19103", attestation: {verifier: dev}}
+policy:
+  # Ivan's devnet test address (no key material here).
+  fee_recipient_allowlist: ["0xa85bab4c036bfecc4b8807d6b9e40559431e2d64"]
