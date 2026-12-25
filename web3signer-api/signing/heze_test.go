@@ -350,3 +350,140 @@ func TestHezeEnvelopeFork(t *testing.T) {
 		t.Fatalf("bare envelope for a Gloas slot: root %#x, want the Gloas root %#x", got.ObjectRoot, root)
 	}
 }
+
+// hezeForkEpoch over the schedule shapes chain.forks allows: entries
+// that share an epoch, a repeated version (a BPO fork listed by mistake),
+// a Heze at the Gloas epoch, a fork after Heze. HezeForkEpoch, when set,
+// decides (CheckHezeForkEpoch keeps it in line with the schedule).
+func TestHezeForkEpoch(t *testing.T) {
+	v := func(b byte) phase0.Version { return phase0.Version{b, 0, 0, 0} }
+	ep := func(e phase0.Epoch) *phase0.Epoch { return &e }
+	for name, c := range map[string]struct {
+		forks       []ForkEpoch
+		gloas, heze *phase0.Epoch
+		want        phase0.Epoch
+		ok          bool
+	}{
+		"Gloas then Heze": {[]ForkEpoch{{0, v(0)}, {10, v(7)}, {20, v(8)}}, ep(10), nil, 20, true},
+		"devnet-0, several forks at the Gloas epoch": {[]ForkEpoch{{0, v(0)}, {0, v(5)}, {0, v(6)}, {0, v(7)}, {20, v(8)}},
+			ep(0), nil, 20, true},
+		"a repeated Gloas version is not Heze":  {[]ForkEpoch{{0, v(0)}, {10, v(7)}, {15, v(7)}, {20, v(8)}}, ep(10), nil, 20, true},
+		"a fork after Heze":                     {[]ForkEpoch{{0, v(0)}, {10, v(7)}, {20, v(8)}, {30, v(9)}}, ep(10), nil, 20, true},
+		"no fork after Gloas":                   {[]ForkEpoch{{0, v(0)}, {10, v(7)}}, ep(10), nil, 0, false},
+		"no Gloas":                              {[]ForkEpoch{{0, v(0)}, {10, v(7)}}, nil, nil, 0, false},
+		"Heze at the Gloas epoch, rule":         {[]ForkEpoch{{0, v(0)}, {0, v(7)}, {0, v(8)}}, ep(0), nil, 0, false},
+		"Heze at the Gloas epoch, field":        {[]ForkEpoch{{0, v(0)}, {0, v(7)}, {0, v(8)}}, ep(0), ep(0), 0, true},
+		"Heze at the Gloas epoch, later, rule":  {[]ForkEpoch{{0, v(0)}, {0, v(7)}, {0, v(8)}, {50, v(9)}}, ep(0), nil, 50, true},
+		"Heze at the Gloas epoch, later, field": {[]ForkEpoch{{0, v(0)}, {0, v(7)}, {0, v(8)}, {50, v(9)}}, ep(0), ep(0), 0, true},
+	} {
+		chain := Chain{Pin: &Pin{Forks: c.forks}, GloasForkEpoch: c.gloas, HezeForkEpoch: c.heze}
+		if got, ok := chain.hezeForkEpoch(); got != c.want || ok != c.ok {
+			t.Errorf("%s: %d %v, want %d %v", name, got, ok, c.want, c.ok)
+		}
+	}
+	if _, ok := (Chain{GloasForkEpoch: ep(0), HezeForkEpoch: ep(0)}).hezeForkEpoch(); ok {
+		t.Error("no pin: Heze known")
+	}
+}
+
+// Envelope edges: the first Heze slot, a lower-case tag, a chain that
+// starts at Heze (Gloas and Heze both at epoch 0), and a fork after Heze,
+// which keeps the Heze container until the code knows that fork.
+func TestHezeEnvelopeEdges(t *testing.T) {
+	envelope := func(forkInfo, data string) string {
+		return fmt.Sprintf(`{"type":"EXECUTION_PAYLOAD_ENVELOPE","fork_info":%s,"execution_payload_envelope":%s}`, forkInfo, data)
+	}
+	bare := func(env *gloas.ExecutionPayloadEnvelope) string {
+		b, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+	hezeRoot := func(env *gloas.ExecutionPayloadEnvelope) phase0.Root {
+		r := env.ExecutionRequests
+		root, err := mustChain("mainnet").Hasher.Root(&hezeEnvelope{Payload: env.Payload, BuilderIndex: env.BuilderIndex,
+			BeaconBlockRoot: env.BeaconBlockRoot, ParentBeaconBlockRoot: env.ParentBeaconBlockRoot,
+			ExecutionRequests: &hezeExecutionRequests{Deposits: r.Deposits, Withdrawals: r.Withdrawals, Consolidations: r.Consolidations,
+				BuilderDeposits: r.BuilderDeposits, BuilderExits: r.BuilderExits}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return root
+	}
+
+	chain := hezeChain(t)
+	first := testEnvelope(hezeEpoch * 32)
+	for _, tag := range []string{"HEZE", "heze", "Heze"} {
+		job, err := Parse([]byte(envelope(hezeForkInfo, versioned(tag, first))), chain)
+		if err != nil || job.ObjectRoot != hezeRoot(first) {
+			t.Fatalf("%s envelope for the first Heze slot: %+v %v", tag, job, err)
+		}
+	}
+	for _, tag := range []string{"GLOAS", "gloas"} {
+		if _, err := Parse([]byte(envelope(hezeForkInfo, versioned(tag, first))), chain); !IsBadRequest(err) {
+			t.Fatalf("%s envelope for the first Heze slot: %v", tag, err)
+		}
+	}
+
+	// A chain that starts at Heze. Without chain.heze_fork_epoch the
+	// schedule cannot tell Heze from Gloas, and HEZE gets 400; with it,
+	// every envelope takes the Heze container.
+	genesis := mustChain("mainnet")
+	genesis.Pin = mainnetPin(t)
+	genesis.Pin.Forks = []ForkEpoch{{0, phase0.Version{}}, {0, phase0.Version{7}}, {0, phase0.Version{8}}}
+	zero := phase0.Epoch(0)
+	genesis.GloasForkEpoch = &zero
+	fi := pinForkInfo("0x07000000", "0x08000000", 0, mainnetGVR)
+	env := testEnvelope(100)
+	if _, err := Parse([]byte(envelope(fi, versioned("HEZE", env))), genesis); !IsBadRequest(err) {
+		t.Fatalf("HEZE envelope at Heze from genesis, no heze_fork_epoch: %v", err)
+	}
+	genesis.HezeForkEpoch = &zero
+	for name, data := range map[string]string{"HEZE": versioned("HEZE", env), "bare": bare(env)} {
+		job, err := Parse([]byte(envelope(fi, data)), genesis)
+		if err != nil || job.ObjectRoot != hezeRoot(env) || job.Domain != gloasDomain(t, genesis, eth2.DomainBeaconBuilder, 8) {
+			t.Fatalf("%s envelope at Heze from genesis: %+v %v", name, job, err)
+		}
+	}
+	if _, err := Parse([]byte(envelope(fi, versioned("GLOAS", env))), genesis); !IsBadRequest(err) {
+		t.Fatalf("GLOAS envelope at Heze from genesis: %v", err)
+	}
+
+	// A fork after Heze: the Heze container still (see envelopeHeze).
+	next := hezeChain(t)
+	next.Pin.Forks = append(next.Pin.Forks, ForkEpoch{Epoch: hezeEpoch + 100, Version: phase0.Version{9}})
+	later := testEnvelope((hezeEpoch + 100) * 32)
+	nextFI := pinForkInfo("0x08000000", "0x09000000", hezeEpoch+100, mainnetGVR)
+	if job, err := Parse([]byte(envelope(nextFI, bare(later))), next); err != nil || job.ObjectRoot != hezeRoot(later) {
+		t.Fatalf("bare envelope after Heze: %+v %v", job, err)
+	}
+}
+
+// CheckHezeForkEpoch takes a heze_fork_epoch only where the schedule can
+// have Heze: the epoch the default rule finds, or the Gloas epoch when two
+// versions sit there.
+func TestCheckHezeForkEpoch(t *testing.T) {
+	v := func(b byte) phase0.Version { return phase0.Version{b, 0, 0, 0} }
+	for name, c := range map[string]struct {
+		forks       []ForkEpoch
+		gloas, heze phase0.Epoch
+		ok          bool
+	}{
+		"the rule's Heze":                               {[]ForkEpoch{{10, v(7)}, {20, v(8)}}, 10, 20, true},
+		"Heze at the Gloas epoch":                       {[]ForkEpoch{{0, v(7)}, {0, v(8)}}, 0, 0, true},
+		"Heze at the Gloas epoch, a later fork":         {[]ForkEpoch{{0, v(7)}, {0, v(8)}, {50, v(9)}}, 0, 0, true},
+		"one version at the Gloas epoch":                {[]ForkEpoch{{10, v(7)}, {20, v(8)}}, 10, 10, false},
+		"a repeated Gloas version":                      {[]ForkEpoch{{10, v(7)}, {15, v(7)}, {20, v(8)}}, 10, 15, false},
+		"the fork after Heze":                           {[]ForkEpoch{{10, v(7)}, {20, v(8)}, {30, v(9)}}, 10, 30, false},
+		"not a fork epoch":                              {[]ForkEpoch{{10, v(7)}, {20, v(8)}}, 10, 25, false},
+		"before Gloas":                                  {[]ForkEpoch{{0, v(6)}, {10, v(7)}, {20, v(8)}}, 10, 0, false},
+		"Heze at the Gloas epoch, a later fork's epoch": {[]ForkEpoch{{0, v(7)}, {0, v(8)}, {50, v(9)}}, 0, 50, true},
+	} {
+		if err := CheckHezeForkEpoch(c.forks, c.gloas, c.heze); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

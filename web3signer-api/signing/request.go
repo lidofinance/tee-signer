@@ -88,6 +88,10 @@ type Chain struct {
 	// scheduled and every Gloas-only type is refused. From this epoch on,
 	// aggregates hash as Gloas aggregates.
 	GloasForkEpoch *phase0.Epoch
+	// HezeForkEpoch is the chain's HEZE_FORK_EPOCH, for a schedule where
+	// Heze shares the Gloas epoch. Nil: Heze is the first fork of the pin
+	// after the Gloas fork epoch with another version (hezeForkEpoch).
+	HezeForkEpoch *phase0.Epoch
 }
 
 // gloasAt reports whether epoch is at or past the configured Gloas fork.

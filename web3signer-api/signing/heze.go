@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,24 +61,68 @@ type hezeEnvelope struct {
 	ParentBeaconBlockRoot phase0.Root             `ssz-index:"4" ssz-size:"32"`
 }
 
-// hezeForkEpoch is the epoch of Heze, the fork after Gloas: the first
-// entry of the pinned schedule after the Gloas fork epoch whose version is
-// not Gloas's. ok is false without a pin, without Gloas, or without a fork
-// after it. A Heze that shares the Gloas epoch cannot be told apart from
-// Gloas this way: the chain then counts as having no Heze slot.
+// hezeForkEpoch is the epoch of Heze, the fork after Gloas: HezeForkEpoch
+// when set (the gateway config checks it with CheckHezeForkEpoch), else
+// what scheduleHeze finds in the pinned schedule. ok is false without a
+// pin, without Gloas, or without a fork after it.
 func (c Chain) hezeForkEpoch() (phase0.Epoch, bool) {
 	if c.Pin == nil || c.GloasForkEpoch == nil {
 		return 0, false
 	}
-	g := *c.GloasForkEpoch
-	gloasVersion := c.Pin.versionAt(g)
-	for _, f := range c.Pin.Forks {
-		if f.Epoch > g && f.Version != gloasVersion {
+	if c.HezeForkEpoch != nil {
+		return *c.HezeForkEpoch, true
+	}
+
+	return scheduleHeze(c.Pin.Forks, *c.GloasForkEpoch)
+}
+
+// scheduleHeze is the default rule for the Heze epoch: the first entry of
+// forks after the Gloas epoch whose version is not Gloas's (the version in
+// force at the Gloas epoch). The rule cannot tell a Heze at the Gloas
+// epoch from Gloas: it then finds no Heze, or takes a later fork for Heze.
+// Such a chain needs HezeForkEpoch.
+func scheduleHeze(forks []ForkEpoch, gloas phase0.Epoch) (phase0.Epoch, bool) {
+	var gloasVersion phase0.Version
+	for _, f := range forks {
+		if f.Epoch <= gloas {
+			gloasVersion = f.Version
+		}
+	}
+	for _, f := range forks {
+		if f.Epoch > gloas && f.Version != gloasVersion {
 			return f.Epoch, true
 		}
 	}
 
 	return 0, false
+}
+
+// CheckHezeForkEpoch reports whether heze is a Heze epoch the schedule
+// forks (the forks after genesis) allows with Gloas at gloas: the epoch
+// scheduleHeze finds, or the Gloas epoch itself when entries with two
+// versions sit there. Any other epoch would make an envelope hash with the
+// wrong container.
+func CheckHezeForkEpoch(forks []ForkEpoch, gloas, heze phase0.Epoch) error {
+	switch {
+	case heze < gloas:
+		return fmt.Errorf("epoch %d is before the Gloas fork epoch %d", heze, gloas)
+	case heze == gloas:
+		var versions []phase0.Version
+		for _, f := range forks {
+			if f.Epoch == gloas && !slices.Contains(versions, f.Version) {
+				versions = append(versions, f.Version)
+			}
+		}
+		if len(versions) < 2 {
+			return fmt.Errorf("epoch %d is the Gloas fork epoch, but the schedule has no second fork version there", heze)
+		}
+	default:
+		if e, ok := scheduleHeze(forks, gloas); !ok || e != heze {
+			return fmt.Errorf("epoch %d is not the first fork after Gloas with another version in the schedule", heze)
+		}
+	}
+
+	return nil
 }
 
 // envelopeHeze reports whether the envelope of slot takes the Heze
@@ -86,6 +131,10 @@ func (c Chain) hezeForkEpoch() (phase0.Epoch, bool) {
 // would not verify on the chain), and an untagged envelope (Grandine)
 // takes the container of its slot. Without a pin there is no schedule and
 // the tag decides.
+//
+// Heze has no end here: a slot of a fork after Heze still takes the Heze
+// container. That is right only while the later fork keeps the envelope;
+// when one changes it, bound Heze by that fork's epoch.
 func envelopeHeze(chain Chain, version string, slot phase0.Slot) (bool, error) {
 	if chain.Pin == nil {
 		return version == "HEZE", nil
@@ -94,7 +143,7 @@ func envelopeHeze(chain Chain, version string, slot phase0.Slot) (bool, error) {
 	heze := ok && eth2.EpochAtSlot(slot, chain.SlotsPerEpoch) >= e
 	switch {
 	case version == "HEZE" && !ok:
-		return false, badRequest("execution_payload_envelope version HEZE for slot %d, but the pinned fork schedule has no Heze fork after Gloas", slot)
+		return false, badRequest("execution_payload_envelope version HEZE for slot %d, but the pinned fork schedule has no Heze fork after Gloas (a Heze at the Gloas epoch needs chain.heze_fork_epoch)", slot)
 	case version == "HEZE" && !heze:
 		return false, badRequest("execution_payload_envelope version HEZE for slot %d, before the Heze fork (epoch %d)", slot, e)
 	case version == "GLOAS" && heze:
