@@ -47,8 +47,12 @@ binary setup from a human `key = value` file
 (`governance/setuptext/testdata/setup-azure.conf` is an example), and
 `setup-tool chain-lines CHAIN_JSON` prints the chain lines of a chain.
 The example file comes from the tests. Do not copy its values as they are.
-Leave out the `time_policy` keys to use the defaults.
-Its `time_policy` (plain NTP, 150 ms) is a test value.
+Its `approvers` are test keys whose private keys are public. A signer that
+keeps them takes config updates and import orders signed by anyone, so set
+your own approver keys.
+Leave out the `time_policy` keys to use the defaults: `protocol` `nts`,
+`max_bound_ms` 100, and `max_sample_bound_ms` equal to `max_bound_ms`.
+The example's `time_policy` (plain NTP, 150 ms) is a test value.
 
 ```sh
 setup-tool encode signer-1.conf signer-1.bin

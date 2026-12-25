@@ -18,7 +18,11 @@ makes the binary setup from a human `key = value` file
 (`governance/setuptext/testdata/setup-gcp.conf` is an example of a signer
 in a threshold cluster, `setup-gcp-single.conf` of a single-node signer).
 The example files come from the tests. Do not copy their values as they are.
-Leave out the `time_policy` keys to use the defaults.
+Their `approvers` are test keys whose private keys are public. A signer that
+keeps them takes config updates and import orders signed by anyone, so set
+your own approver keys.
+Leave out the `time_policy` keys to use the defaults: `protocol` `nts`,
+`max_bound_ms` 100, and `max_sample_bound_ms` equal to `max_bound_ms`.
 
 > **A single-node (1 of 1) signer on GCP is unsafe, and the runner refuses
 > it unless the setup accepts the risk.** Cloud KMS has no lock on the rule

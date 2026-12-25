@@ -13,8 +13,9 @@
 #                          key admin encrypt the record credentials with
 #                          purpose=record-creds and nothing else. No
 #                          prev_pcrs: the source's PCRs are never in it.
-#   aws_instance.target    a second c6g.large parent with Nitro Enclaves, the
-#                          same role, subnet and security group. One parent
+#   aws_instance.target    a second parent (instance_type, c6g.large by
+#                          default) with Nitro Enclaves, the same role and
+#                          security group, in subnet_id. One parent
 #                          cannot hold two enclaves here: each enclave takes
 #                          one of the two vCPUs, and the vsock port map and
 #                          the host agent serve one setup. Made only with
