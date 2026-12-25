@@ -24,10 +24,11 @@ import (
 //     file and every other field is zero) is accepted by the dev verifier
 //     only. Such a runner has no approvers and a client CA its host chose,
 //     so a cloud verifier needs setup_sha256 to reach one.
-//   - With min_locked_version or min_open_version, a runner whose effective
-//     version of that group is lower is refused. That keeps shares away
-//     from a runner whose host brought back an older config state (section
-//     5 of the design, S6).
+//   - With min_locked_version or min_open_version, a runner that attests a
+//     lower version of that group as in force is refused. A pending update
+//     does not count before the runner reports it as in force. That keeps
+//     shares away from a runner whose host brought back an older config
+//     state (section 5 of the design, S6).
 //   - With key_release_sha256, a runner whose key_release_hash differs is
 //     refused (T-125): its sealing key is released under another rule than
 //     the one the operator reviewed, or it read none. With mainnet set, an
@@ -110,16 +111,22 @@ func (a *Attestation) setupPins() (*setupPins, error) {
 
 // after returns a verifier that runs v and then checks the setup state of
 // the identity v accepted.
-func (p *setupPins) after(v VerifyFunc, now func() time.Time) VerifyFunc {
+func (p *setupPins) after(v VerifyFunc) VerifyFunc {
 	return func(ctx context.Context, nonce []byte, id *backend.Identity) error {
 		if err := v(ctx, nonce, id); err != nil {
 			return err
 		}
-		return p.check(&id.State, now())
+		return p.check(&id.State)
 	}
 }
 
-func (p *setupPins) check(s *backend.SetupState, now time.Time) error {
+// check holds the attested state s to the pins. The minimum versions are
+// compared with the versions s gives as in force, never with a pending
+// one: the runner decides by its own trusted clock when an update applies,
+// and from then on its state names that update as the active version. A
+// clock of this machine that is ahead of the runner's must not let a
+// runner pass that still applies the version before.
+func (p *setupPins) check(s *backend.SetupState) error {
 	switch {
 	case p.pinned && s.SetupHash != p.pin:
 		return fmt.Errorf("runnerclient: the runner's setup_hash %s is not the pinned setup_sha256 %s", rootHex(s.SetupHash), rootHex(p.pin))
@@ -130,13 +137,22 @@ func (p *setupPins) check(s *backend.SetupState, now time.Time) error {
 	case p.keyRelease != (backend.Root{}) && s.KeyReleaseHash != p.keyRelease:
 		return fmt.Errorf("runnerclient: the runner's key_release_hash %s is not the pinned key_release_sha256 %s", rootHex(s.KeyReleaseHash), rootHex(p.keyRelease))
 	}
-	if v := EffectiveVersion(s.Locked, now); v < p.minLocked {
-		return fmt.Errorf("runnerclient: the runner's locked config is at version %d, below min_locked_version %d", v, p.minLocked)
+	if g := s.Locked; g.Version < p.minLocked {
+		return fmt.Errorf("runnerclient: the runner's locked config is at version %d, below min_locked_version %d%s", g.Version, p.minLocked, pendingHint(g, p.minLocked))
 	}
-	if v := EffectiveVersion(s.Open, now); v < p.minOpen {
-		return fmt.Errorf("runnerclient: the runner's open config is at version %d, below min_open_version %d", v, p.minOpen)
+	if g := s.Open; g.Version < p.minOpen {
+		return fmt.Errorf("runnerclient: the runner's open config is at version %d, below min_open_version %d%s", g.Version, p.minOpen, pendingHint(g, p.minOpen))
 	}
 	return nil
+}
+
+// pendingHint says, for a group below the minimum least, that the update
+// which would reach it waits on the runner. Empty when none does.
+func pendingHint(g backend.ConfigGroup, least uint64) string {
+	if p := g.Pending; p.Version >= least {
+		return fmt.Sprintf("; version %d is pending there, effective at %s on the runner's clock", p.Version, UnixTime(p.EffectiveAt))
+	}
+	return ""
 }
 
 // FlagPath reports whether s is the state of a runner without a setup: its
@@ -155,10 +171,14 @@ func Waiting(g backend.ConfigGroup, now time.Time) bool {
 	return g.Pending.Version != 0 && g.Pending.EffectiveAt > unixNow(now)
 }
 
-// EffectiveVersion is the version of g in force at now. IDENTITY reports
-// the newest mark record, and that still shows an update as pending after
-// its effective activation time, while the runner applies it from that time
-// on. So a pending update counts once its time has passed.
+// EffectiveVersion is the version of g that the clock of this machine
+// expects to be in force at now: a pending update counts once its
+// effective activation time has passed. It is for logs and reports. The
+// runner applies an update by its own trusted clock and names it as the
+// active version from then on (IDENTITY, ATTEST and HEALTH carry the state
+// as of that clock), so this differs from g.Version only while this
+// machine's clock is ahead of the runner's, or the runner cannot read its
+// clock. The minimum version pins use g.Version (setupPins.check).
 func EffectiveVersion(g backend.ConfigGroup, now time.Time) uint64 {
 	if g.Pending.Version != 0 && !Waiting(g, now) {
 		return g.Pending.Version

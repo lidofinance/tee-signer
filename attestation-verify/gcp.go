@@ -160,7 +160,7 @@ func VerifyConfidentialSpace(token string, o ConfidentialSpaceOptions) (*Confide
 	}
 	for _, a := range want {
 		if !contains(t.SupportAttributes, a) {
-			return nil, fmt.Errorf("%w: support_attributes %v lack %q", ErrClaim, t.SupportAttributes, a)
+			return nil, fmt.Errorf("%w: support_attributes %q lack %q", ErrClaim, t.SupportAttributes, a)
 		}
 	}
 	hw := o.HWModels
@@ -168,20 +168,20 @@ func VerifyConfidentialSpace(token string, o ConfidentialSpaceOptions) (*Confide
 		hw = csConfidentialHWModels
 	}
 	if !contains(hw, t.HWModel) {
-		return nil, fmt.Errorf("%w: hwmodel %q not in %v", ErrClaim, t.HWModel, hw)
+		return nil, fmt.Errorf("%w: hwmodel %q not in %q", ErrClaim, t.HWModel, hw)
 	}
 	if !o.AcceptAnyImage && !contains(o.ImageDigests, t.ImageDigest) {
-		return nil, fmt.Errorf("%w: image_digest %q not in %v", ErrMeasurement, t.ImageDigest, o.ImageDigests)
+		return nil, fmt.Errorf("%w: image_digest %q not in %q", ErrMeasurement, t.ImageDigest, o.ImageDigests)
 	}
 	if o.ServiceAccount != "" && !contains(t.ServiceAccounts, o.ServiceAccount) {
-		return nil, fmt.Errorf("%w: google_service_accounts %v lack %q", ErrClaim, t.ServiceAccounts, o.ServiceAccount)
+		return nil, fmt.Errorf("%w: google_service_accounts %q lack %q", ErrClaim, t.ServiceAccounts, o.ServiceAccount)
 	}
 	if o.ProjectID != "" && t.ProjectID != o.ProjectID {
 		return nil, fmt.Errorf("%w: submods.gce.project_id %q, want %q", ErrClaim, t.ProjectID, o.ProjectID)
 	}
 	for _, n := range o.Nonces {
 		if !contains(t.Nonces, n) {
-			return nil, fmt.Errorf("%w: eat_nonce %v lacks %q", ErrNonce, t.Nonces, n)
+			return nil, fmt.Errorf("%w: eat_nonce %q lacks %q", ErrNonce, t.Nonces, n)
 		}
 	}
 	return t, nil

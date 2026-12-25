@@ -200,7 +200,7 @@ func httpGet(ctx context.Context, client *http.Client, url string) ([]byte, erro
 		return nil, fmt.Errorf("attest: %s: response over %d bytes", url, maxFetch)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("attest: %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("attest: %s: %q", url, resp.Status)
 	}
 	return b, nil
 }

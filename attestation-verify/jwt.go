@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -54,7 +55,8 @@ func verifyJWT(token string, ks *KeySet) (Claims, error) {
 		return nil, fmt.Errorf("%w: JWT header: %v", ErrFormat, err)
 	}
 	if alg, _ := hdr["alg"].(string); alg != "RS256" {
-		return nil, fmt.Errorf("%w: JWT alg %v, only RS256 is accepted", ErrSignature, hdr["alg"])
+		// The header is not signed yet: its value is quoted.
+		return nil, fmt.Errorf("%w: JWT alg %s, only RS256 is accepted", ErrSignature, quoted(hdr["alg"]))
 	}
 	if _, ok := hdr["crit"]; ok {
 		return nil, fmt.Errorf("%w: JWT header has crit, not supported", ErrFormat)
@@ -246,7 +248,7 @@ func checkStandard(c Claims, issuer, audience string, now time.Time, skew, maxAg
 			found = found || a == audience
 		}
 		if !ok || !found {
-			return tt, fmt.Errorf("%w: aud %v, want %q", ErrAudience, c["aud"], audience)
+			return tt, fmt.Errorf("%w: aud %s, want %q", ErrAudience, quoted(c["aud"]), audience)
 		}
 	}
 	exp, ok, err := c.numericDate("exp")
@@ -290,4 +292,16 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// quoted is a value of a token, a policy or a header as it goes into an
+// error text: its plain form in quotes, with every character that is not
+// printable escaped. A number or a bool stays as it is. Error texts reach
+// logs and terminals, and such a value is not this program's own.
+func quoted(v any) string {
+	switch v.(type) {
+	case float64, int, int64, uint64, bool, json.Number:
+		return fmt.Sprint(v)
+	}
+	return strconv.Quote(fmt.Sprint(v))
 }

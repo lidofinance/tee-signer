@@ -134,7 +134,7 @@ func readState(ctx context.Context, m *member, conn *runnerclient.Connection, ti
 	// an old list. The runner's word can only make this stricter, so it
 	// is a warning.
 	if v := st.State.Locked.Version; m.setup.Platform.Platform != setupwire.PlatformDev && v > m.walked {
-		fmt.Fprintf(os.Stderr, "warning: %s has locked version %d in force, the updates folder %s reaches version %d only: the image check used an older list; copy the missing signed updates there\n",
+		fprintf(os.Stderr, "warning: %s has locked version %d in force, the updates folder %s reaches version %d only: the image check used an older list; copy the missing signed updates there\n",
 			m.name, v, m.updates, m.walked)
 	}
 	return &signerState{state: st.State, health: st.Health, chain: st.Chain}, cl, nil
@@ -229,7 +229,27 @@ func pendingRef(g cloud.ConfigGroup) ref { return ref{g.Pending.Version, g.Pendi
 
 var groups = []setupwire.Group{setupwire.GroupLocked, setupwire.GroupOpen}
 
-func fprintf(w io.Writer, format string, args ...any) { fmt.Fprintf(w, format, args...) }
+// fprintf prints what a command says. A string or an error among args can
+// be a value of a file or a signer's answer: it is printed on one line,
+// with line feeds and other control characters escaped (plainText). The
+// line feeds and tabs of the format stay, and those of an ownLines value.
+// Whatever else the text holds gets its control characters escaped too.
+func fprintf(w io.Writer, format string, args ...any) {
+	safe := make([]any, len(args))
+	for i, a := range args {
+		switch v := a.(type) {
+		case ownLines:
+			safe[i] = string(v)
+		case string:
+			safe[i] = plainText(v, false)
+		case error:
+			safe[i] = plainText(v.Error(), false)
+		default:
+			safe[i] = a
+		}
+	}
+	io.WriteString(w, plainText(fmt.Sprintf(format, safe...), true))
+}
 
 // sameCluster checks that b belongs to a's cluster (admin/cluster.SameCluster).
 func sameCluster(a, b *member) error {

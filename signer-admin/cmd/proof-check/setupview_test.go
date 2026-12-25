@@ -73,14 +73,16 @@ func TestProofFileSetupShape(t *testing.T) {
 		t.Fatalf("log line %q", l)
 	}
 
-	// Once the effective time has passed, the update counts as in force,
-	// while the runner still reports it as pending.
+	// The effective time has passed on this machine's clock, and the
+	// runner still reports the update as pending: the line names the
+	// version the runner attests, which the pins use, and says that the
+	// pending one is due here.
 	v := viewOf(&fullState, fullAtt, time.Unix(1_800_000_000, 0))
 	if v.Locked.Version != 2 || v.Locked.EffectiveVersion != 3 || v.Locked.Pending == nil {
 		t.Fatalf("in force: %+v", v.Locked)
 	}
 	r.Setup = v
-	if l := setupLine(r); strings.Contains(l, "pending=") || !strings.Contains(l, "locked=v3") {
+	if l := setupLine(r); l != "locked=v2 open=v1 approvers=04000000 pending=locked:v3@2027-01-15T08:00:00Z,due-on-this-clock keys=imported:3" {
 		t.Fatalf("log line in force %q", l)
 	}
 

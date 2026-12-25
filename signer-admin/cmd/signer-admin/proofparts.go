@@ -136,15 +136,25 @@ func memberOrders(out io.Writer, c *cluster, dir string) ([]orderFile, error) {
 }
 
 // usableOrders leaves out, with a note, the orders that would fail the
-// proof though the signer needs none of them: an order that names a key
-// its signer does not hold (stale, or never pushed), and an order whose
-// approver signatures do not verify while a copy of the same body does (a
-// half-signed copy next to the complete one). sets gives the approver sets
-// of each signer's locked history, by setup hash. A dv_share signer lists
-// share keys, so its orders are not held to its key list here.
-func usableOrders(out io.Writer, orders []orderFile, signers []provedSigner, sets map[[32]byte][]*setupwire.ApproverSet) [][]byte {
+// proof though the signer needs none of them, and the orders that are not
+// about its keys: an order that names a key its signer does not hold
+// (stale, or never pushed), and an order whose approver signatures do not
+// verify while a copy of the same body does (a half-signed copy next to
+// the complete one). sets gives the approver sets of each signer's locked
+// history, by setup hash.
+//
+// A dv_share signer lists share keys, not the validator keys an order
+// names. There an order is held to the split files (splits): each of its
+// validators needs commitments with the hash the order names, whose value
+// at the order's share index is a share key the signer holds
+// (unheldShares).
+func usableOrders(out io.Writer, orders []orderFile, signers []provedSigner, sets map[[32]byte][]*setupwire.ApproverSet, splits []splitKey) [][]byte {
 	verifies := func(o *importorder.Order) bool {
 		return slices.ContainsFunc(sets[o.Body.Target], func(set *setupwire.ApproverSet) bool { return o.Verify(set) == nil })
+	}
+	bySplitKey := map[cloud.Pubkey][]splitKey{}
+	for _, k := range splits {
+		bySplitKey[k.commitments[0]] = append(bySplitKey[k.commitments[0]], k)
 	}
 	var keep [][]byte
 	for _, f := range orders {
@@ -153,7 +163,12 @@ func usableOrders(out io.Writer, orders []orderFile, signers []provedSigner, set
 			continue
 		}
 		s := signers[i]
-		if s.m.setup.SigningMode != setupwire.SigningModeDVShare {
+		if s.m.setup.SigningMode == setupwire.SigningModeDVShare {
+			if extra := unheldShares(&f.order.Body, &s, bySplitKey); extra > 0 {
+				fprintf(out, "%s: names %s whose share signer %s does not hold by the commitments of -split, left out\n", f.name, plural(extra, "validator"), s.m.name)
+				continue
+			}
+		} else {
 			extra := 0
 			for _, v := range f.order.Body.Validators {
 				if !slices.ContainsFunc(s.keys, func(k cloud.ValidatorKey) bool { return k.Pubkey == v.Pubkey }) {
@@ -179,6 +194,27 @@ func usableOrders(out io.Writer, orders []orderFile, signers []provedSigner, set
 		keep = append(keep, f.raw)
 	}
 	return keep
+}
+
+// unheldShares counts the validators of an order for the dv_share signer s
+// that no split file ties to a share key of s: no commitments of the
+// validator have the hash the order names, or their value at the order's
+// share index is no key the signer lists.
+func unheldShares(b *importorder.Body, s *provedSigner, splits map[cloud.Pubkey][]splitKey) (n int) {
+	for _, v := range b.Validators {
+		held := false
+		for _, k := range splits[v.Pubkey] {
+			if importorder.CommitmentsHash(k.commitments) != v.CommitmentsHash {
+				continue
+			}
+			share, err := threshold.FeldmanEval(k.commitments, uint64(b.ShareIndex))
+			held = held || err == nil && slices.ContainsFunc(s.keys, func(x cloud.ValidatorKey) bool { return x.SharePubkey == share })
+		}
+		if !held {
+			n++
+		}
+	}
+	return n
 }
 
 // splitKey is the commitments of one key of a split file, with the file,
