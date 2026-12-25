@@ -341,8 +341,21 @@ func TestEncodeProdChainMinLockDays(t *testing.T) {
 // deadline epoch; the deploy scripts read stdout for setup_sha256. From
 // that epoch on it is refused, and passes with -has-fork-update.
 func TestCheckChainLackingFork(t *testing.T) {
-	const hoodiJSON = "../../../governance/chains/hoodi.json"
-	raw, err := os.ReadFile(hoodiJSON)
+	checkChainLackingFork(t, "../../../governance/chains/hoodi.json", 143616, "0x80000910")
+}
+
+// The same for a mainnet setup made before mainnet.json got the Gloas fork
+// (deadline epoch 505600 - 2 - 1 = 505597).
+func TestCheckChainLackingForkMainnet(t *testing.T) {
+	checkChainLackingFork(t, "../../../governance/chains/mainnet.json", 505600, "0x07000000")
+}
+
+// checkChainLackingFork checks a setup built from chainJSON without its
+// last fork, Gloas at epoch fork with this version, against chainJSON at
+// the epochs around the deadline fork - 3.
+func checkChainLackingFork(t *testing.T, chainJSON string, fork uint64, version string) {
+	t.Helper()
+	raw, err := os.ReadFile(chainJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,13 +363,18 @@ func TestCheckChainLackingFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if n := len(c.Forks); n != 7 || c.Forks[6].Epoch != fork || c.GloasForkEpoch == nil || *c.GloasForkEpoch != fork {
+		t.Fatalf("%s: %d forks, gloas_fork_epoch %v, want Gloas as the seventh fork at epoch %d", chainJSON, n, c.GloasForkEpoch, fork)
+	}
+	deadline := fork - 3
+	lacks := fmt.Sprintf("lacks fork %d %s and gloas_fork_epoch %d", fork, version, fork)
 	c.Forks, c.GloasForkEpoch = c.Forks[:6], nil
 	lines, err := setup.ChainLines(c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The human setup: the Nitro sample with the chain lines of the older
-	// hoodi.json in place of its own.
+	// chain file in place of its own.
 	keys := map[string]bool{"gloas_fork_epoch": true}
 	for _, l := range strings.Split(lines, "\n") {
 		if k, _, ok := strings.Cut(l, " = "); ok {
@@ -397,7 +415,7 @@ func TestCheckChainLackingFork(t *testing.T) {
 		stderr := os.Stderr
 		os.Stderr = f
 		defer func() { os.Stderr, now = stderr, time.Now }()
-		err = check(append(args, "-platform", "nitro", "-chain", hoodiJSON, bin))
+		err = check(append(args, "-platform", "nitro", "-chain", chainJSON, bin))
 		f.Close()
 		out, rerr := os.ReadFile(f.Name())
 		if rerr != nil {
@@ -406,22 +424,22 @@ func TestCheckChainLackingFork(t *testing.T) {
 		return string(out), err
 	}
 
-	stderr, err := checkAt(143613, -time.Second)
+	stderr, err := checkAt(deadline, -time.Second)
 	if err != nil {
 		t.Fatalf("before the deadline epoch: %v", err)
 	}
-	if !strings.Contains(stderr, "WARNING") || !strings.Contains(stderr, "lacks fork 143616 0x80000910 and gloas_fork_epoch 143616") ||
-		!strings.Contains(stderr, "before epoch 143613 (now epoch 143612)") {
+	if !strings.Contains(stderr, "WARNING") || !strings.Contains(stderr, lacks) ||
+		!strings.Contains(stderr, fmt.Sprintf("before epoch %d (now epoch %d)", deadline, deadline-1)) {
 		t.Fatalf("before the deadline epoch: stderr %q", stderr)
 	}
-	for name, epoch := range map[string]uint64{"at the deadline epoch": 143613, "after the fork": 150000} {
+	for name, epoch := range map[string]uint64{"at the deadline epoch": deadline, "after the fork": fork + 6384} {
 		_, err := checkAt(epoch, 0)
-		if err == nil || !strings.Contains(err.Error(), "lacks fork 143616 0x80000910 and gloas_fork_epoch 143616") ||
+		if err == nil || !strings.Contains(err.Error(), lacks) ||
 			!strings.Contains(err.Error(), "needs a new setup") || !strings.Contains(err.Error(), "-has-fork-update") {
 			t.Fatalf("%s: %v, want the refusal", name, err)
 		}
 		stderr, err := checkAt(epoch, 0, "-has-fork-update")
-		if err != nil || !strings.Contains(stderr, "WARNING") || !strings.Contains(stderr, "gloas_fork_epoch 143616") {
+		if err != nil || !strings.Contains(stderr, "WARNING") || !strings.Contains(stderr, fmt.Sprintf("gloas_fork_epoch %d", fork)) {
 			t.Fatalf("%s with -has-fork-update: %v, stderr %q", name, err, stderr)
 		}
 	}

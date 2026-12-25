@@ -25,8 +25,13 @@
     {
       "epoch": 411392,
       "version": "0x06000000"
+    },
+    {
+      "epoch": 505600,
+      "version": "0x07000000"
     }
   ],
+  "gloas_fork_epoch": 505600,
   "voluntary_exit_fork_version": "0x03000000",
   "genesis_time": 1606824023,
   "seconds_per_slot": 12,

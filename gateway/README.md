@@ -419,7 +419,27 @@ policy:
   fee_recipient_allowlist: ["0x1111111111111111111111111111111111111111"]
 ```
 
-For mainnet signers, leave out `allow_chain_build`, set `mainnet: true` in each `attestation` block and use the mainnet chain values. A local dev runner takes `attestation: {verifier: dev}`; a dev runner of a non-prod build also needs `allow_chain_build` with its chain.
+For mainnet signers, leave out `allow_chain_build`, set `mainnet: true` in each `attestation` block and use the mainnet chain values:
+
+```yaml
+chain:
+  preset: mainnet
+  genesis_fork_version: "0x00000000"
+  genesis_validators_root: "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"
+  forks:
+    - {epoch: 74240, version: "0x01000000"}   # Altair
+    - {epoch: 144896, version: "0x02000000"}  # Bellatrix
+    - {epoch: 194048, version: "0x03000000"}  # Capella
+    - {epoch: 269568, version: "0x04000000"}  # Deneb
+    - {epoch: 364032, version: "0x05000000"}  # Electra
+    - {epoch: 411392, version: "0x06000000"}  # Fulu
+    - {epoch: 505600, version: "0x07000000"}  # Gloas, 2027-01-26 14:40:23 UTC
+  gloas_fork_epoch: 505600                    # the epoch of the Gloas line
+```
+
+A gateway reads `gateway.yml` at its start only, so add the Gloas line and `gloas_fork_epoch` and start it again before epoch 505600. Both can go in at any time before the fork: until that epoch they change no domain. Without them the gateway answers 400 to every request whose `fork_info` names the Gloas version, which is every duty for a slot from the fork epoch on; the reason is in its log, not in the answer. Both lines are needed. The gateway does not start with `gloas_fork_epoch` alone. It does start with the fork line alone: blocks and attestations then sign after the fork, but envelopes, PTC votes and proposer preferences get 412 ("Gloas is not in the configured chain (chain.gloas_fork_epoch)"), and aggregates hash in the old form, which the signers refuse. The steps for signers and gateway are in [docs/upgrade.md](../docs/upgrade.md#a-chain-schedules-a-fork), "A chain schedules a fork".
+
+A local dev runner takes `attestation: {verifier: dev}`; a dev runner of a non-prod build also needs `allow_chain_build` with its chain.
 
 ## Client certificate renewal
 

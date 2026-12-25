@@ -142,6 +142,391 @@ required for Nitro on a prod chain.
    ([signer-admin/README.md](../signer-admin/README.md#splitting-existing-keys),
    "Splitting existing keys", steps 1 to 4).
 
+## A chain schedules a fork
+
+A setup holds the fork schedule it was made with. When the chain
+schedules a fork later, every running signer gets it by an open update
+and every gateway by its config. No new image, key or share import is
+needed.
+
+Mainnet: Gloas starts at epoch 505600 (2027-01-26 14:40:23 UTC) with fork
+version `0x07000000`. Hoodi got Gloas the same way at epoch 143616. The
+steps below are for mainnet Gloas and work with the tools of v0.1.0.
+
+### Dates
+
+| What | Latest time (UTC) | How it is computed |
+| --- | --- | --- |
+| Step 1, locked update drafted, `change_delay_seconds` 2592000 (30 days, the most) | 2026-12-27 13:50 | in force by 2027-01-26 14:00, less the delay, less 10 min |
+| Step 1, the same with 604800 (7 days) | 2027-01-19 13:50 | as above |
+| Step 1, the same with 172800 (48 hours, the default and the least on mainnet) | 2027-01-24 13:50 | as above |
+| Step 2, open update drafted, `max_sign_epochs_ahead_of_clock` 2 | 2027-01-26 14:11:11 | fork - 3 epochs - 10 min |
+| Step 3, gateway started again | 2027-01-26 14:00 | 40 min before the fork; requests for its first epoch come early |
+
+The 10 minutes are the default `draft -margin`. An epoch is 6 minutes 24
+seconds. Step 1 is only a check for most operators, so do it now. Nothing
+changes before the fork epoch, so do steps 2 and 3 days ahead.
+
+For another `max_sign_epochs_ahead_of_clock` (1 to 16) the open update
+must be drafted before fork - (value + 1) epochs - 10 minutes: 14:17:35
+for 1, 12:41:35 for 16.
+
+### What you need
+
+- `signer-admin` and `setup-tool`.
+- `cluster.json` with every signer of the cluster, each `cloud.json` with
+  an admin client certificate. A threshold cluster has one `cluster.json`
+  for all its signers and gets one update. A single signer has its own
+  and gets its own update. The commands are the same.
+- `approvals_needed` approver keys, as key files or `openpgp:KEYGRIP`.
+- The `updates` folder next to `cluster.json`, with the signed file of
+  every update in force.
+
+See where the signers are. All must be up:
+
+```sh
+signer-admin probe -cluster cluster.json
+signer-admin status -cluster cluster.json
+```
+
+`probe` prints `admin: the role check passed (BAD_REQUEST)` for each
+signer. Each `status` line shows `locked=vN/HASH open=vN/HASH`, the same
+on every signer.
+
+In the commands below SETUP is the binary setup file of one signer, the
+`setup` entry of that signer in `cluster.json`. Every signer of a cluster
+has the same locked and open values, so any one of them serves. In
+`updates/locked-vN-HASH.signed` and `updates/open-vN-HASH.signed`, N and
+HASH are the ones `status` prints for that group.
+
+### 1. Check what the signer starts to check at Gloas
+
+Before the fork a proposed block reaches the signer as its header, so the
+signer never sees the fee recipient of a block your node builds. From the
+fork on it signs the payload envelope of a self-built block and the
+proposer preferences, and refuses both when their fee recipient is not in
+the setup's `allowed_fee_recipients` (`SC_ERR_POLICY_FEE_RECIPIENT`). The
+block is signed, the payload is never revealed, and the proposal loses its
+payload. Preferences with a gas limit outside `builder_gas_limit_min` to
+`builder_gas_limit_max` are refused too (`SC_ERR_POLICY_GAS_LIMIT`).
+Builder registrations already pass both checks today, so a fee recipient
+and gas limit your validator clients register with through the signer are
+fine.
+
+The values in force on the signer, with locked version 0 in `status`:
+
+```sh
+setup-tool show SETUP | grep -E '^(allowed_fee_recipients|builder_gas_limit_min|builder_gas_limit_max|allowed_builder_request_auth_data_roots|change_delay_seconds|approvals_needed|max_sign_epochs_ahead_of_clock) = '
+```
+
+With a locked version above 0, the first six come from the update in
+force:
+
+```sh
+signer-admin show updates/locked-vN-HASH.signed | grep -E '^(allowed_fee_recipients|builder_gas_limit_min|builder_gas_limit_max|allowed_builder_request_auth_data_roots|change_delay_seconds|approvals_needed) = '
+```
+
+No `change_delay_seconds` line means 172800.
+
+What your validator clients use, per validator key, from the keymanager
+API of each validator client:
+
+```sh
+curl -s -H "Authorization: Bearer TOKEN" http://VC_HOST:PORT/eth/v1/validator/PUBKEY/feerecipient
+curl -s -H "Authorization: Bearer TOKEN" http://VC_HOST:PORT/eth/v1/validator/PUBKEY/gas_limit
+```
+
+They print `"ethaddress":"0x..."` and `"gas_limit":"..."`. Also read the
+default fee recipient in the start options of each validator client and
+each beacon node: a node uses its own default for a proposer no client
+prepared.
+
+Every address found this way must be an `allowed_fee_recipients` line
+(the case of the hex digits does not matter), and every gas limit must lie
+in the range. If one does not:
+
+- Set the validator client or beacon node to a listed address. This needs
+  no signer change and no wait.
+- Or add the address by a locked update. `approvals_needed` approvers of
+  the set in force sign it. It waits `change_delay_seconds`, and no number
+  of signatures shortens that. It must be in force before 2027-01-26
+  14:00 UTC, because clients sign the preferences of the first Gloas
+  epochs before the fork. The Dates table gives the latest draft time.
+
+The locked update. Write `locked.conf` with every line of the locked group
+in force (from `setup-tool show SETUP` with locked version 0, else from
+`signer-admin show updates/locked-vN-HASH.signed`):
+
+```sh
+setup-tool show SETUP | sed -n '/^# locked:/,/^# \(open\|salts\):/p' | grep ' = ' > locked.conf
+echo 'allowed_fee_recipients = ADDRESS' >> locked.conf
+signer-admin draft -cluster cluster.json -group locked -out locked.bin locked.conf
+signer-admin show -active locked.bin.active locked.bin
+```
+
+The diff `draft` prints must be only the line
+`+ allowed_fee_recipients = ADDRESS`, in lower case. Stop at any line
+with a `-`: it takes a value in force away. `draft`, the approvers' tools
+and the signers accept an update that drops an allowed address or an
+allowed image no signer runs, and it takes effect after the delay.
+`draft` also prints the wait and `activate_at`. Each approver checks the
+`show` output and notes the sha256 on its line
+`signing message, direct form:`.
+
+`push` refuses a locked update more than 15 minutes after its draft (the
+10 minute margin plus 5). When the approvers sign in different places
+and need longer, draft with a longer margin, for example
+`draft -margin 6h`. `activate_at` moves by as much, so count the margin
+into the dates above in place of the 10 minutes.
+
+Then each approver signs, and you assemble and push:
+
+```sh
+signer-admin sign -key KEY -expect-sha256 HEX locked.bin
+signer-admin assemble -active locked.bin.active -out locked.signed locked.bin locked.bin.*.sig
+signer-admin push -cluster cluster.json locked.signed
+signer-admin status -cluster cluster.json
+```
+
+`status` shows `pending=locked:vN/HASH@TIME` until TIME, then
+`locked=vN/HASH`. Read the values back:
+
+```sh
+signer-admin show updates/locked-vN-HASH.signed | grep -E '^(allowed_fee_recipients|body_sha256) '
+```
+
+It prints every allowed address and `body_sha256`, which begins with the
+HASH that `status` prints for every signer.
+
+A wrong locked update that is still pending is replaced by a new one:
+correct `locked.conf` and run the same commands again from `draft`.
+`draft` gives it the next version and prints
+`supersedes the pending locked version N`. Once every signer accepted it,
+the earlier one never comes into force, and the wait starts again from
+the new push.
+
+An external builder that asks for signed request authentication
+(`BUILDER_REQUEST_AUTH`) is refused unless
+`allowed_builder_request_auth_data_roots` lists the data root, also by a
+locked update. The other checks that start at Gloas need no setting: the
+signer signs an envelope only for its own self-built block of that slot,
+one envelope and one PTC vote per slot.
+
+### 2. The open update on the signers
+
+The runner takes a fork only while it cannot yet have signed for the
+fork's first epoch. With T the later of the update's `activate_at` (draft
+time plus `draft -margin`) and the runner's clock when the update
+arrives, it needs
+
+    epoch(T) + max_sign_epochs_ahead_of_clock + 1 < fork epoch
+
+With the value 2, T must be before 2027-01-26 14:21:11 UTC. Later,
+`draft` stops with "the fork rule refuses this update" (its hint to use a
+smaller `-margin` does not help then), and a runner answers a file
+drafted earlier with `SC_ERR_SCHEDULE`. This is for good: a wrong or
+missing update can be replaced by another open update only before that
+time.
+
+1. Write `open-gloas.conf`: the open group in force and the two new
+   lines. With `open=v0` in `status`:
+
+   ```sh
+   setup-tool show SETUP | sed -n '/^# open:/,/^# salts:/p' | grep ' = ' > open-gloas.conf
+   echo 'fork_schedule = 505600 0x07000000' >> open-gloas.conf
+   echo 'gloas_fork_epoch = 505600' >> open-gloas.conf
+   ```
+
+   With an open version above 0, take the lines from the update in force
+   instead:
+
+   ```sh
+   signer-admin show updates/open-vN-HASH.signed | sed -n '/^# open:/,/^# salts:/p' | grep ' = ' > open-gloas.conf
+   echo 'fork_schedule = 505600 0x07000000' >> open-gloas.conf
+   echo 'gloas_fork_epoch = 505600' >> open-gloas.conf
+   ```
+
+   For a setup with no revoked certificates and no added time servers
+   the file is:
+
+   ```
+   fork_schedule = 74240 0x01000000
+   fork_schedule = 144896 0x02000000
+   fork_schedule = 194048 0x03000000
+   fork_schedule = 269568 0x04000000
+   fork_schedule = 364032 0x05000000
+   fork_schedule = 411392 0x06000000
+   fork_schedule = 505600 0x07000000
+   gloas_fork_epoch = 505600
+   ```
+
+   Keep every `revoked_client_certs` and `time_servers` line. A missing
+   `time_servers` line is dropped by the update. A missing
+   `revoked_client_certs` line makes every signer refuse the push unless
+   every approver signed.
+
+2. Draft and show:
+
+   ```sh
+   signer-admin draft -cluster cluster.json -group open -out update.bin open-gloas.conf
+   signer-admin show -active update.bin.active update.bin
+   ```
+
+   The diff must be exactly these two lines, and nothing with a `-`:
+
+   ```
+   + fork_schedule = 505600 0x07000000
+   + gloas_fork_epoch = 505600
+   ```
+
+   `draft` and the runner also take a wrong version, a wrong later epoch
+   and a file without `gloas_fork_epoch`. A signer with the fork line and
+   no `gloas_fork_epoch` signs blocks and attestations after the fork and
+   refuses envelopes, PTC votes, preferences and aggregates. So each
+   approver checks both lines here and notes the sha256 on the line
+   `signing message, direct form:`.
+
+3. Each approver signs, `approvals_needed` of them:
+
+   ```sh
+   signer-admin sign -key KEY -expect-sha256 HEX update.bin
+   ```
+
+4. Assemble and push:
+
+   ```sh
+   signer-admin assemble -active update.bin.active -out update.signed update.bin update.bin.*.sig
+   signer-admin push -cluster cluster.json update.signed
+   ```
+
+   Each signer answers `accepted: open vN/HASH pending, effective TIME`.
+   TIME is the draft time plus the margin. The signers keep signing.
+
+5. After TIME, check what every signer holds:
+
+   ```sh
+   signer-admin status -cluster cluster.json
+   signer-admin show updates/open-vN-HASH.signed | grep -E '^(fork_schedule|gloas_fork_epoch|body_sha256) '
+   ```
+
+   Every `status` line shows the same `open=vN/HASH` and no
+   `pending=open:`.
+   For that N and HASH the second command prints exactly:
+
+   ```
+   fork_schedule = 74240 0x01000000
+   fork_schedule = 144896 0x02000000
+   fork_schedule = 194048 0x03000000
+   fork_schedule = 269568 0x04000000
+   fork_schedule = 364032 0x05000000
+   fork_schedule = 411392 0x06000000
+   fork_schedule = 505600 0x07000000
+   gloas_fork_epoch = 505600
+   body_sha256 HASH...
+   ```
+
+   `body_sha256` begins with the HASH of `status`. The hash covers the
+   values, and `status` reads it attested from each signer, so each
+   signer holds these lines. If a line differs or is missing, draft a
+   corrected update at once: it works only before the time above.
+
+A signer that was down gets the same `update.signed` by another `push`,
+before that time only. Signers that have it answer `known`.
+
+### 3. The gateway
+
+In `gateway.yml`, under `chain`, add the fork as the last line of `forks`
+and set `gloas_fork_epoch`. Both are needed:
+
+```yaml
+chain:
+  forks:
+    # the lines you have, up to Fulu
+    - {epoch: 411392, version: "0x06000000"}  # Fulu
+    - {epoch: 505600, version: "0x07000000"}  # Gloas
+  gloas_fork_epoch: 505600
+```
+
+Start the gateway again: it reads the file at its start only. Check the
+file it started with:
+
+```sh
+grep -n 505600 gateway.yml
+```
+
+It prints two lines, the fork line and `gloas_fork_epoch: 505600`. The
+gateway does not start with `gloas_fork_epoch` and no fork line at that
+epoch. It does start with the fork line alone. It then signs blocks and
+attestations after the fork, answers 412 with "Gloas is not in the
+configured chain (chain.gloas_fork_epoch)" to envelopes, PTC votes and
+preferences, and hashes aggregates in the old form, which the signers
+refuse.
+
+### 4. If something was missed
+
+A signer takes requests up to `max_sign_epochs_ahead_of_clock` epochs
+ahead, and clients ask early for selection proofs and RANDAO reveals, so
+the refusals below can start that many epochs before the fork.
+
+- A gateway without the two lines answers 400 `Bad Request` to requests
+  that name the new fork version. The reason, "not in the configured fork
+  schedule", is in its log (`msg="bad request"`, level INFO). Add the
+  lines and start it again. This works at any time, also after the fork.
+- A signer without the update refuses those requests with
+  `DOMAIN_MISMATCH`, and the Gloas kinds with `SC_ERR_POLICY_FORK`. It
+  signs none of them, so its duties are missed and nothing slashable
+  follows. A threshold cluster keeps signing while t signers have the
+  update.
+- Past the time of step 2 such a signer cannot take the update. It moves
+  as a new signer: a new setup with the fork, a new mark log and the
+  shares imported again ("When this works" above).
+- A fee recipient that is not allowed: set the validator client to an
+  allowed one, which works at once.
+
+Validator registrations, deposits and voluntary exits sign under fixed
+fork versions (genesis, and `voluntary_exit_fork_version`), so a signer
+without the update still signs them.
+
+### 5. New setups and redeploys
+
+Whether a checkout has the fork:
+
+```sh
+jq .gloas_fork_epoch governance/chains/mainnet.json
+```
+
+prints `505600`, or `null` for a checkout without it. v0.1.0 and
+v0.1.1-rc.1 print `null`. The chain file is not an input of the runner
+images, and the change that added the fork touched no file that is, so a
+checkout with the fork builds the runner images of v0.1.0, with the same
+measurements, until a later change to the runner. A release's notes list
+its measurements.
+
+- A new signer from a checkout without the fork: make the setup and
+  deploy as before, then send the open update of step 2. This path ends
+  at the time of step 2. `setup-tool check` of such a checkout gives no
+  warning after it, the deploy and the import pass, and the signer can
+  never take the fork. Such a checkout also refuses a setup that has the
+  fork ("the setup is not of this chain"), in `setup-tool check -chain`
+  and so in the GCP and Azure `deploy.sh`. The AWS `parent-run.sh` does
+  not check the setup; run `setup-tool check -platform nitro -chain
+  governance/chains/mainnet.json SETUP` by hand.
+- A new signer from a checkout with the fork: `setup-tool chain-lines
+  governance/chains/mainnet.json` prints the schedule with the fork, and
+  the setup needs no update. After the time of step 2 this is the only
+  way.
+- An older setup checked by a checkout with the fork: `setup-tool check
+  -chain` passes it with a warning that names the setup's deadline epoch,
+  fork - `max_sign_epochs_ahead_of_clock` - 1 (505597 for the value 2).
+  From that epoch on it refuses the setup, because a signer made from it
+  could not take the fork.
+- Redeploying a GCP or Azure signer that holds the update, from that
+  epoch on, with a checkout that has the fork: its setup file still shows
+  no fork, so set `SETUP_HAS_FORK_UPDATE=1` for `deploy.sh`, or pass
+  `-has-fork-update` to `setup-tool check`. Say it only for a signer
+  whose step 2 check passed. With a checkout without the fork a redeploy
+  works as before.
+
 ## A new image withdraws a time server
 
 A new image's NTS catalog may withdraw an entry, or drop an alt host's
