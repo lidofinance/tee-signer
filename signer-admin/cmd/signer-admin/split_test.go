@@ -233,9 +233,29 @@ func TestSplitKeystores(t *testing.T) {
 // as an attached disk image file. SIGNER_ADMIN_SPLIT_REFUSED_DIR names the
 // folder; without it the test is skipped. Nothing is written there.
 func TestSplitRefusesRealFolder(t *testing.T) {
-	base := os.Getenv("SIGNER_ADMIN_SPLIT_REFUSED_DIR")
+	want := []string{"split writes the shares only to"}
+	if runtime.GOOS == "darwin" {
+		// Not the startup disk's refusal: the image lookup must say it.
+		want = append(want, "is not a ram:// image")
+	}
+	splitRefusesRealFolder(t, "SIGNER_ADMIN_SPLIT_REFUSED_DIR", "a folder not on tmpfs, on macOS not on a RAM disk", want...)
+}
+
+// On macOS split refuses a RAM disk attached with a shadow file (hdiutil
+// attach -shadow), and says why. SIGNER_ADMIN_SPLIT_SHADOW_DIR names a
+// folder on such a volume; without it the test is skipped.
+func TestSplitRefusesShadowedRAMDisk(t *testing.T) {
+	splitRefusesRealFolder(t, "SIGNER_ADMIN_SPLIT_SHADOW_DIR", "on macOS a folder on a ram:// image with a shadow file",
+		"split writes the shares only to", "is a ram:// image with a shadow file")
+}
+
+// splitRefusesRealFolder runs split with the output folder check on, on a
+// new folder under the one that env names. split must fail with every text
+// of want and leave no output folder.
+func splitRefusesRealFolder(t *testing.T, env, what string, want ...string) {
+	base := os.Getenv(env)
 	if base == "" {
-		t.Skip("SIGNER_ADMIN_SPLIT_REFUSED_DIR is not set (a folder not on tmpfs, on macOS not on a RAM disk)")
+		t.Skipf("%s is not set (%s)", env, what)
 	}
 	e := newSplitEnv(t, "scrypt")
 	// newSplitEnv restores splitOutFS.
@@ -246,11 +266,6 @@ func TestSplitRefusesRealFolder(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	e.out = filepath.Join(dir, "out")
-	want := []string{"split writes the shares only to"}
-	if runtime.GOOS == "darwin" {
-		// Not the startup disk's refusal: the image lookup must say it.
-		want = append(want, "is not a ram:// image")
-	}
 	wantIn(t, failTool(t, e.args("-chain", "devnet", "-t", "2", "-n", "3", "-signers", "a,b,c")...), want...)
 	if _, err := os.Lstat(e.out); !os.IsNotExist(err) {
 		t.Fatalf("%s exists after the refusal", e.out)

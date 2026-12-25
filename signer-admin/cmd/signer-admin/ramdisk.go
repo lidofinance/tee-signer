@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -13,38 +14,127 @@ import (
 // hdiutil info and diskutil info with these. They have no build tag, so the
 // tests run on every OS.
 
-// ramDisks returns the whole disks (disk4) of the attached images whose
-// image-path is ram://, from hdiutil info -plist.
-func ramDisks(hdiutilInfo []byte) (map[string]bool, error) {
+// ramImageRefusal says why disk (disk4) is not a RAM disk, from hdiutil info
+// -plist. It returns "" when disk belongs to an attached image whose
+// image-path is ram:// and which has no shadow file. hdiutil attach -shadow
+// sends every write to the shadow file, which can be on the startup disk.
+//
+// hdiutil lists no shadow key for an image without one, so a key with
+// "shadow" in its name, at any depth of the image's entry, refuses the image
+// whatever its value.
+//
+// An image entry that does not name its disks is counted and passed over.
+// It cannot make a disk pass: only an entry that names disk does, so with
+// the image of disk unreadable the answer is a refusal. An unreadable entry
+// of some other image does not stop split.
+func ramImageRefusal(hdiutilInfo []byte, disk string) (string, error) {
+	if disk == "" || wholeDisk(disk) != disk {
+		return "", fmt.Errorf("hdiutil info: %q is not a whole disk", disk)
+	}
 	v, err := parsePlist(hdiutilInfo)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	top, ok := v.(map[string]any)
 	if !ok {
-		return nil, errors.New("hdiutil info: not a dictionary")
+		return "", errors.New("hdiutil info: not a dictionary")
 	}
 	images, ok := top["images"].([]any)
 	if !ok && top["images"] != nil {
-		return nil, errors.New("hdiutil info: images is not an array")
+		return "", errors.New("hdiutil info: images is not an array")
 	}
-	ram := map[string]bool{}
+	var image map[string]any
+	unread := 0
 	for _, im := range images {
 		d, _ := im.(map[string]any)
-		path, _ := d["image-path"].(string)
-		if !strings.HasPrefix(path, "ram://") {
+		holds, readable := imageHolds(d, disk)
+		if !holds {
+			if !readable {
+				unread++
+			}
 			continue
 		}
-		entities, _ := d["system-entities"].([]any)
-		for _, e := range entities {
-			ed, _ := e.(map[string]any)
-			dev, _ := ed["dev-entry"].(string)
-			if w := wholeDisk(dev); w != "" {
-				ram[w] = true
+		if image != nil {
+			return "", fmt.Errorf("hdiutil info: two images hold %s", disk)
+		}
+		image = d
+	}
+	if image == nil {
+		why := disk + " is not a ram:// image"
+		switch unread {
+		case 0:
+		case 1:
+			why += " (1 image entry of hdiutil info could not be read)"
+		default:
+			why += fmt.Sprintf(" (%d image entries of hdiutil info could not be read)", unread)
+		}
+		return why, nil
+	}
+	path, ok := image["image-path"].(string)
+	if !ok {
+		return "", fmt.Errorf("hdiutil info: the image of %s has no image-path string", disk)
+	}
+	if !strings.HasPrefix(path, "ram://") {
+		return disk + " is not a ram:// image", nil
+	}
+	if k, v, found := shadowKey(image); found {
+		return fmt.Sprintf("%s is a ram:// image with a shadow file (%s %v), which takes the writes", disk, k, v), nil
+	}
+	return "", nil
+}
+
+// imageHolds reports whether one of the image's system entities is disk or
+// a part of it. The device name must match as a whole: disk40 and rdisk4
+// are not disk4. readable is false when the entry is not a dictionary, has
+// no system-entities array, or an entity has no dev-entry string.
+func imageHolds(image map[string]any, disk string) (holds, readable bool) {
+	entities, ok := image["system-entities"].([]any)
+	if !ok {
+		return false, false
+	}
+	readable = true
+	for _, e := range entities {
+		ed, _ := e.(map[string]any)
+		dev, ok := ed["dev-entry"].(string)
+		if !ok {
+			readable = false
+			continue
+		}
+		if wholeDisk(dev) == disk {
+			holds = true
+		}
+	}
+	return holds, readable
+}
+
+// shadowKey finds a dictionary key with "shadow" in its name in v or in any
+// dictionary or array inside it. Keys are tried in sorted order.
+func shadowKey(v any) (key string, value any, found bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if strings.Contains(strings.ToLower(k), "shadow") {
+				return k, t[k], true
+			}
+		}
+		for _, k := range keys {
+			if key, value, found = shadowKey(t[k]); found {
+				return key, value, true
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if key, value, found = shadowKey(e); found {
+				return key, value, true
 			}
 		}
 	}
-	return ram, nil
+	return "", nil, false
 }
 
 // apfsPhysicalStore returns the one physical store (disk4) of an APFS

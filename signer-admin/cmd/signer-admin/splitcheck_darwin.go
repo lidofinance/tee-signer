@@ -23,8 +23,9 @@ var osSwapEncrypted = lockdown.SwapEncrypted
 
 // checkOutFS refuses a folder that is not on a RAM disk, so the shares never
 // reach a disk. The volume's device, or for APFS its one physical store
-// (diskutil info), must be an attached image whose path is ram:// (hdiutil
-// info). The startup disk is refused first, by its mount point.
+// (diskutil info), must be an attached image whose path is ram:// and which
+// has no shadow file (hdiutil info). The startup disk is refused first, by
+// its mount point.
 func checkOutFS(dir string) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
@@ -59,12 +60,12 @@ func checkOutFS(dir string) error {
 	if err != nil {
 		return fmt.Errorf("hdiutil info: %w", withStderr(err))
 	}
-	ram, err := ramDisks(out)
+	why, err := ramImageRefusal(out, disk)
 	if err != nil {
 		return err
 	}
-	if !ram[disk] {
-		return notRAM(disk + " is not a ram:// image")
+	if why != "" {
+		return notRAM(why)
 	}
 	return nil
 }

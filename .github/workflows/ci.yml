@@ -256,8 +256,10 @@ jobs:
   # without a dev runner, and the split round trip onto a RAM disk with
   # the output folder check on (SIGNER_ADMIN_SPLIT_DIR). The same check
   # must refuse a volume on a disk image file
-  # (SIGNER_ADMIN_SPLIT_REFUSED_DIR). macos-15 is arm64, macos-15-intel
-  # x86_64. The RAM disk step prints which command attached the disk.
+  # (SIGNER_ADMIN_SPLIT_REFUSED_DIR) and a RAM disk attached with a shadow
+  # file (SIGNER_ADMIN_SPLIT_SHADOW_DIR). macos-15 is arm64, macos-15-intel
+  # x86_64. The RAM disk step prints which command attached the disk. The
+  # last step detaches the images, also after a failure.
   macos:
     needs: macos-scope
     strategy:
@@ -283,7 +285,9 @@ jobs:
         run: make admin
       - name: RAM disk
         if: needs.macos-scope.outputs.run == '1'
-        # 524288 sectors of 512 bytes: 256 MiB.
+        shell: bash
+        # The recipe of signer-admin/README.md. 524288 sectors of 512
+        # bytes: 256 MiB.
         run: |
           # diskutil image where this macOS has it, else hdiutil.
           if diskutil image attach --help >/dev/null 2>&1; then
@@ -293,24 +297,66 @@ jobs:
             echo "RAM disk with hdiutil attach"
             dev="$(hdiutil attach -nomount ram://524288 | awk '{ print $1 }')"
           fi
+          [ -n "$dev" ]
+          echo "SPLIT_CI_RAM_DEV=$dev" >>"$GITHUB_ENV"
           diskutil erasevolume APFS split-ci "$dev"
           echo "SIGNER_ADMIN_SPLIT_DIR=/Volumes/split-ci" >>"$GITHUB_ENV"
       - name: disk image volume
         if: needs.macos-scope.outputs.run == '1'
+        shell: bash
         # An APFS volume on a disk image file: a disk, not a RAM disk.
         run: |
           hdiutil create -size 64m -fs APFS -volname split-ci-image "$RUNNER_TEMP/split-ci-image.dmg"
-          hdiutil attach "$RUNNER_TEMP/split-ci-image.dmg"
+          dev="$(hdiutil attach "$RUNNER_TEMP/split-ci-image.dmg" | awk 'NR == 1 { print $1 }')"
+          [ -n "$dev" ]
+          echo "SPLIT_CI_IMAGE_DEV=$dev" >>"$GITHUB_ENV"
           echo "SIGNER_ADMIN_SPLIT_REFUSED_DIR=/Volumes/split-ci-image" >>"$GITHUB_ENV"
+      - name: RAM disk with a shadow file
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # hdiutil attach -shadow sends the writes to the shadow file, so
+        # this volume is on the runner's disk and split must refuse it.
+        run: |
+          dev="$(hdiutil attach -nomount -shadow "$RUNNER_TEMP/split-ci-ram.shadow" ram://524288 | awk 'NR == 1 { print $1 }')"
+          [ -n "$dev" ]
+          echo "SPLIT_CI_SHADOW_DEV=$dev" >>"$GITHUB_ENV"
+          diskutil erasevolume APFS split-ci-sh "$dev"
+          echo "SIGNER_ADMIN_SPLIT_SHADOW_DIR=/Volumes/split-ci-sh" >>"$GITHUB_ENV"
+      - name: attached images
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # What the output folder check reads: the image entries of the two
+        # RAM disks and the disk image. They hold device names and paths of
+        # this runner, no secrets. The entry of the RAM disk with the shadow
+        # file ($SPLIT_CI_SHADOW_DEV) shows how hdiutil names that file.
+        run: |
+          echo "RAM disk $SPLIT_CI_RAM_DEV, with a shadow file $SPLIT_CI_SHADOW_DEV, disk image $SPLIT_CI_IMAGE_DEV"
+          hdiutil info -plist >"$RUNNER_TEMP/split-ci-hdiutil.plist"
+          plutil -extract images xml1 -o - "$RUNNER_TEMP/split-ci-hdiutil.plist" || cat "$RUNNER_TEMP/split-ci-hdiutil.plist"
+          echo "lines with shadow in hdiutil info:"
+          hdiutil info | grep -i shadow || echo "none"
       - if: needs.macos-scope.outputs.run == '1'
         working-directory: signer-admin
         run: go vet ./... && go test -race -count=1 ./...
-      # The round trip must have run on the RAM disk and the refusal on
-      # the disk image volume, not skipped.
+      # The round trip must have run on the README's RAM disk, which split
+      # accepts, and the refusals on the disk image volume and on the RAM
+      # disk with a shadow file, not skipped. If hdiutil info has no shadow
+      # key for that RAM disk, split accepts it and the third test fails;
+      # the step "attached images" then shows what hdiutil printed.
       - if: needs.macos-scope.outputs.run == '1'
         working-directory: signer-admin
         shell: bash
         run: |
-          go test -count=1 -v -run '^TestSplit(RoundTrip|Refuses)RealFolder$' ./cmd/signer-admin | tee /tmp/realfolder.log
+          go test -count=1 -v -run '^TestSplit(RoundTripRealFolder|RefusesRealFolder|RefusesShadowedRAMDisk)$' ./cmd/signer-admin | tee /tmp/realfolder.log
           grep -q -- '--- PASS: TestSplitRoundTripRealFolder' /tmp/realfolder.log
           grep -q -- '--- PASS: TestSplitRefusesRealFolder' /tmp/realfolder.log
+          grep -q -- '--- PASS: TestSplitRefusesShadowedRAMDisk' /tmp/realfolder.log
+      - name: detach the images
+        if: always() && needs.macos-scope.outputs.run == '1'
+        shell: bash
+        run: |
+          for dev in "$SPLIT_CI_RAM_DEV" "$SPLIT_CI_SHADOW_DEV" "$SPLIT_CI_IMAGE_DEV"; do
+            [ -n "$dev" ] || continue
+            diskutil eject "$dev" || hdiutil detach -force "$dev" || echo "$dev is still attached"
+          done
+          rm -f "$RUNNER_TEMP/split-ci-image.dmg" "$RUNNER_TEMP/split-ci-ram.shadow" "$RUNNER_TEMP/split-ci-hdiutil.plist"
