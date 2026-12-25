@@ -210,8 +210,15 @@ block is signed, the payload is never revealed, and the proposal loses its
 payload. Preferences with a gas limit outside `builder_gas_limit_min` to
 `builder_gas_limit_max` are refused too (`SC_ERR_POLICY_GAS_LIMIT`).
 Builder registrations already pass both checks today, so a fee recipient
-and gas limit your validator clients register with through the signer are
-fine.
+your validator clients register with through the signer is fine.
+
+`builder_gas_limit_max` must be at least 200000000, the gas limit the
+chain schedules from epoch 505600 (`GAS_LIMIT_SCHEDULE`). A setup made
+from `setup-tool chain-lines governance/chains/mainnet.json` has that
+value. The sample setups have 60000000. A setup made from them passes
+every check today and refuses preferences with a higher target after the
+fork. Blocks, envelopes and attestations still sign. Raising the value
+is a locked update with the same wait as a new fee recipient.
 
 The values in force on the signer, with locked version 0 in `status`:
 
@@ -254,19 +261,31 @@ in the range. If one does not:
   epochs before the fork. The Dates table gives the latest draft time.
 
 The locked update. Write `locked.conf` with every line of the locked group
-in force (from `setup-tool show SETUP` with locked version 0, else from
-`signer-admin show updates/locked-vN-HASH.signed`):
+in force. With locked version 0:
 
 ```sh
-setup-tool show SETUP | sed -n '/^# locked:/,/^# \(open\|salts\):/p' | grep ' = ' > locked.conf
+setup-tool show SETUP | sed -n '/^# locked:/,/^# open:/p' | grep ' = ' > locked.conf
+```
+
+With a locked version above 0:
+
+```sh
+signer-admin show updates/locked-vN-HASH.signed | sed -n '/^# locked:/,/^# salts:/p' | grep ' = ' > locked.conf
+```
+
+Then add the address, draft and show. For a gas limit, change the
+`builder_gas_limit_max` line of `locked.conf` in place of the `echo`:
+
+```sh
 echo 'allowed_fee_recipients = ADDRESS' >> locked.conf
 signer-admin draft -cluster cluster.json -group locked -out locked.bin locked.conf
 signer-admin show -active locked.bin.active locked.bin
 ```
 
 The diff `draft` prints must be only the line
-`+ allowed_fee_recipients = ADDRESS`, in lower case. Stop at any line
-with a `-`: it takes a value in force away. `draft`, the approvers' tools
+`+ allowed_fee_recipients = ADDRESS`, in lower case. For a gas limit it
+is the old `builder_gas_limit_max` line with a `-` and the new one with a
+`+`. Stop at any other line with a `-`: it takes a value in force away. `draft`, the approvers' tools
 and the signers accept an update that drops an allowed address or an
 allowed image no signer runs, and it takes effect after the delay.
 `draft` also prints the wait and `activate_at`. Each approver checks the
@@ -479,7 +498,8 @@ the refusals below can start that many epochs before the fork.
   update.
 - Past the time of step 2 such a signer cannot take the update. It moves
   as a new signer: a new setup with the fork, a new mark log and the
-  shares imported again ("When this works" above).
+  shares imported again ("When this works" above, and "A signer that
+  moves after the fork update" below).
 - A fee recipient that is not allowed: set the validator client to an
   allowed one, which works at once.
 
@@ -488,6 +508,49 @@ fork versions (genesis, and `voluntary_exit_fork_version`), so a signer
 without the update still signs them.
 
 ### 5. New setups and redeploys
+
+#### A signer that moves after the fork update
+
+This is for every member of a threshold cluster that moves as a new
+signer once the others hold the fork by update: a signer that missed
+step 2, and any later move to a new image on AWS with a locked key or on
+Azure. The new setup has the fork in its own open group, so it does not
+start from the values the old members started from, and `cluster.json`
+refuses it next to them ("start from different open groups", or
+"different cluster_id" for setups of a new `signer-admin setup` run). No
+tool option changes that, and one signed update cannot serve both: an
+update names the cluster and the update before it.
+
+The path that works, run with the tools of v0.1.0 and of this checkout:
+
+1. Add the two fork lines to the cluster's setup file and run
+   `signer-admin setup -out DIR FILE` over the whole file. It writes a
+   setup for every member under a new `cluster_id`. Use the moved
+   signer's; the others wait until their signers move.
+2. Give the new setups their own folder with their own `cluster.json`
+   and `updates`. List the members that have moved, or list all and name
+   the moved ones with `-signers`.
+3. `pin`, `status`, `import-draft`, `sign`, `assemble` and `import` work
+   on that file as on any other. The same approvers sign the import
+   order, and the split file is the old one. The moved signer keeps its
+   name and share index.
+4. In the old `cluster.json`, remove the moved signer or pass `-signers`
+   with the ones still in it. `draft` stops when a listed signer does
+   not answer.
+5. The gateway takes the moved signer's new `setup_sha256` and image
+   values in its `signers.nodes` entry. It does not compare the setups
+   of its nodes, and shares of old and new members sign together.
+6. From then on every config update is drafted, signed and pushed once
+   per `cluster.json`, with the same lines. A signer refuses the other
+   file's update ("for another cluster_id").
+
+When every member has moved, the old `cluster.json` is empty and the new
+one is the cluster. A move before the time of step 2 can still use a
+setup without the fork and take the open update afterwards. It ends in
+its own `cluster.json` all the same when its setup comes from a new
+`signer-admin setup` run or lists another image.
+
+#### Checkouts
 
 Whether a checkout has the fork:
 
