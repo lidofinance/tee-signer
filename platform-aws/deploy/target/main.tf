@@ -192,12 +192,15 @@ resource "aws_instance" "target" {
   enclave_options { enabled = true }
   metadata_options {
     http_tokens = "required" # IMDSv2, used by the host agent
+    # As in ../main.tf: one hop, read at launch only.
+    http_put_response_hop_limit = 1
   }
   tags = { Name = var.name }
   # As in ../main.tf: a new key_name would replace the instance, and EC2
   # reads the key pair only at launch.
+  # The hop limit too is read at launch only, as in ../main.tf.
   lifecycle {
-    ignore_changes = [key_name]
+    ignore_changes = [key_name, metadata_options[0].http_put_response_hop_limit]
   }
 }
 

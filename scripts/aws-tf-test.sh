@@ -21,6 +21,11 @@
 #              creation date reaches the kms_key_creation_date output
 #   locked_pcr_change
 #              a new pcr0 leaves the locked key's policy as it was
+#   imds       the parent is made with IMDSv2 required and a PUT response hop
+#              limit of 1
+#   lock_floor with key_policy_locked, mark_min_lock_days under 7 is refused
+#              unless mark_short_lock_days accepts it; 7 passes, and so does
+#              a lower value without key_policy_locked
 #   mark_bucket the bucket policy refuses puts under fewer days of retention
 #              than mark_min_lock_days + 1, or none, and writes under marks/
 #              and config/ by anyone but the writer user, and lifecycle
@@ -262,6 +267,63 @@ run "min_days_zero" {
     mark_min_lock_days = 0
   }
   expect_failures = [var.mark_min_lock_days]
+}
+
+run "imds" {
+  command = plan
+  assert {
+    condition     = aws_instance.node.metadata_options[0].http_tokens == "required" && aws_instance.node.metadata_options[0].http_put_response_hop_limit == 1
+    error_message = "the parent is not made with IMDSv2 required and a hop limit of 1"
+  }
+}
+
+run "lock_floor_locked" {
+  command = plan
+  variables {
+    key_policy_locked  = true
+    mark_bucket        = "signer-marks"
+    mark_min_lock_days = 6
+  }
+  expect_failures = [var.mark_min_lock_days]
+}
+
+run "lock_floor_locked_7" {
+  command = plan
+  variables {
+    key_policy_locked  = true
+    mark_bucket        = "signer-marks"
+    mark_min_lock_days = 7
+  }
+  assert {
+    condition     = one([for st in jsondecode(aws_s3_bucket_policy.marks[0].policy).Statement : st.Condition.NumericLessThan["s3:object-lock-remaining-retention-days"] if st.Sid == "ShortRetention"]) == 8
+    error_message = "7 lock days with a locked key do not reach the bucket policy"
+  }
+}
+
+run "lock_floor_accepted" {
+  command = plan
+  variables {
+    key_policy_locked    = true
+    mark_bucket          = "signer-marks"
+    mark_min_lock_days   = 3
+    mark_short_lock_days = true
+  }
+  assert {
+    condition     = one([for st in jsondecode(aws_s3_bucket_policy.marks[0].policy).Statement : st.Condition.NumericLessThan["s3:object-lock-remaining-retention-days"] if st.Sid == "ShortRetention"]) == 4
+    error_message = "mark_short_lock_days does not keep 3 lock days with a locked key"
+  }
+}
+
+run "lock_floor_unlocked" {
+  command = plan
+  variables {
+    mark_bucket        = "signer-marks"
+    mark_min_lock_days = 1
+  }
+  assert {
+    condition     = one([for st in jsondecode(aws_s3_bucket_policy.marks[0].policy).Statement : st.Condition.NumericLessThan["s3:object-lock-remaining-retention-days"] if st.Sid == "ShortRetention"]) == 2
+    error_message = "1 lock day without key_policy_locked is not taken"
+  }
 }
 
 run "min_days_missing" {

@@ -341,7 +341,14 @@ change); older runners use a 1 h margin and S3 may refuse their writes.
 For the same reason, a rollback through `prev_pcrs` to an image from
 before this change needs `mark_min_lock_days` lowered by 1 first, or the
 bucket policy reapplied from the older `main.tf` when it is 1. Otherwise
-S3 may refuse that image's record writes and it stops signing. A runner
+S3 may refuse that image's record writes and it stops signing.
+With `key_policy_locked` (mainnet) the plan refuses a `mark_min_lock_days`
+under 7, the least `slashing_log_min_lock_days` of a new setup on a prod
+chain. Two cases keep a lower value with `mark_short_lock_days = true`
+next to it: a bucket whose setups were made with fewer lock days, because
+a higher value makes S3 refuse those runners' writes, and the rollback
+above, which lowers a value of 7 to 6. The setting changes no resource,
+so the plan shows no change for it. A runner
 without a setup (the debug flag path) names no retention and cannot write
 to a bucket with this policy; test it against a bucket without
 `mark_bucket` set. A bucket policy written by an older `main.tf` lacks
@@ -563,6 +570,69 @@ over TCP, unless `extra_egress` opens more. If TLS handshakes stall on such a pa
 example 1280 on the parent and 1200 on the client. `prev_pcrs` lets the KMS
 key accept a second image's PCRs next to `pcr0..2`, so a rollback needs no
 key policy change.
+
+## Containers on the parent
+
+The parent's instance role is for the host agent, which reads the role's
+credentials from the instance metadata service (`169.254.169.254`) and
+hands them to the enclave. Nothing else on the parent needs them. A
+container on the parent, for example a validator client or a gateway,
+must not reach that address.
+
+- `main.tf` and `target/main.tf` launch a parent with IMDSv2 required and
+  a PUT response hop limit of 1. The answer with the session token then
+  lives for one hop. The host agent runs on the parent itself and gets it.
+  A container on a bridge network is one hop further and gets no token,
+  and the service refuses a request without one.
+- Run every container on a bridge network (Docker's default, or a network
+  of its own). Do not use the host's network (`--network host`,
+  `network_mode: host`): such a container is at the same hop as the host
+  agent, and the hop limit does not stop it. A container on a bridge
+  network reaches the forwarder at the bridge's gateway address, port 7100
+  (`ENTRY_PORT`).
+- The metrics endpoints of the forwarder and the host agent listen on
+  loopback ([platform-aws/README.md](../README.md#metrics)), which a
+  container on a bridge network does not reach. Run the collector as a
+  program on the parent, not as a container. If it must be a container,
+  bind the endpoints to the bridge's gateway address with
+  `-metrics-allow-remote` and scrape that address; do not give the
+  collector the host's network.
+- Add a reject rule for forwarded packets, so the block does not rest on
+  the hop limit alone. Docker keeps the rules of its `DOCKER-USER` chain,
+  which only packets from and to containers pass:
+
+  ```sh
+  sudo iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT
+  ```
+
+  The rule is gone after a reboot. Add it again from a unit that starts
+  after `docker.service`. Packets of the parent's own programs do not
+  pass this chain, so the host agent is not affected.
+- Check it after each change of the containers. No container may be on
+  the host's network, and a token request from inside each container must
+  fail:
+
+  ```sh
+  docker ps --filter network=host --format '{{.Names}}'    # prints nothing
+  docker exec <container> curl -s -m 3 -X PUT http://169.254.169.254/latest/api/token \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60'           # no token, exit 28 or 7
+  ```
+
+A parent launched before `main.tf` set the hop limit keeps the limit it
+was launched with, which its AMI or the account's defaults gave it and
+which may be higher than 1. `main.tf` sets the limit at launch only, so
+its plan shows no change for that parent. Read the limit and set it once
+from the admin machine. The call changes the running instance in place,
+with no stop and no restart of the enclave:
+
+```sh
+aws ec2 describe-instances --instance-ids <id> --query 'Reservations[].Instances[].MetadataOptions'
+aws ec2 modify-instance-metadata-options --instance-id <id> --http-tokens required --http-put-response-hop-limit 1
+```
+
+Move containers off the host's network before that, and run the checks
+above after it. `signer-runner.service` needs no change: the host agent
+stays at hop 1.
 
 ## PCRs of the image
 
@@ -1086,6 +1156,9 @@ The reason for each exit is in `last-exit.txt`. Nothing else leaves the
 enclave this way: one line of printable ASCII, at most 2048 bytes, the same
 text a console would show. An enclave that is not in debug mode has no
 console.
+The file holds the newest line only, and the operator of the parent owns
+it and the parent's metrics
+([platform-aws/README.md](../README.md#who-owns-the-parents-metrics-and-exit-file)).
 
 ## Restarts
 
@@ -1138,23 +1211,85 @@ names and sizes, no secret, and reach `parent-run.sh` in its environment.
 The logs of the tools stay in `/tmp`, those of the service in the journal
 (`journalctl -u signer-runner`).
 
-Install, on the parent, as `ec2-user` (the user of the unit, `User=`).
+Install, on the parent. The unit runs as `ec2-user` (`User=`).
 A parent that uses another account sets `User=` in a drop-in
 (`systemctl edit signer-runner`); that account must own `STATE_DIR` and be
 in the group `ne`.
 
+root owns `/opt/signer-runner` and every file in it: the EIF, the parent
+tools, the scripts and the setup. The service user reads and starts them.
+A plain write as that user no longer changes them: each change of a file
+there is a `sudo` command, which the system logs. The service user still
+has `sudo`, because `parent-run.sh` needs it, so this is a record of
+changes and a guard against slips, not a wall against that account.
+`STATE_DIR` stays with the service user: the host agent writes the store
+there. Keep it outside `/opt/signer-runner`.
+
 ```sh
 sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel
 sudo usermod -aG ne ec2-user
-sudo install -d -o ec2-user -g ec2-user /opt/signer-runner
-cp runner-$(uname -m).eif hostagent forwarder udprelay parent-run.sh parent-service.sh   allocator.yaml signer.setup /opt/signer-runner/
+sudo install -d -o root -g root -m 755 /opt/signer-runner
+sudo install -o root -g root -m 755 hostagent forwarder udprelay parent-run.sh parent-service.sh /opt/signer-runner/
+sudo install -o root -g root -m 644 runner-$(uname -m).eif allocator.yaml signer.setup /opt/signer-runner/
 sudo install -d /etc/signer-runner
 sudo install -m 644 parent.env.example /etc/signer-runner/parent.env   # then edit SETUP, STATE_DIR
 sudo install -m 644 signer-runner.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now signer-runner
 systemctl status signer-runner
+sudo -u ec2-user /opt/signer-runner/parent-service.sh check
 ```
+
+`parent-service.sh check` looks at the folder, the two scripts, the three
+tools, `allocator.yaml`, the EIF and the setup. `SETUP` and `EIF` come
+from its environment or, without them, from
+`/etc/signer-runner/parent.env`. It lists each file that root does not
+own, that its group or others can write, that the service user cannot
+read, and each program, script or folder that user cannot run or enter.
+It prints the files it looked at and exits 1 if it found one, or found
+no setup to look at. The service logs the same list as a warning at each
+start and starts anyway.
+
+A parent installed with the files owned by `ec2-user` changes the owner
+and the modes in place. The running enclave and tools are not touched and
+no restart is needed, but the next start reads these files as the service
+user, so set the modes too and run both checks before anything restarts.
+`check` came after v0.1.0: install the new `parent-service.sh` first. The
+running service keeps the copy it started from.
+
+```sh
+sudo install -o root -g root -m 755 parent-service.sh /opt/signer-runner/
+cd /opt/signer-runner
+sudo chown root:root . hostagent forwarder udprelay parent-run.sh parent-service.sh runner-$(uname -m).eif allocator.yaml signer.setup
+sudo chmod 755 . hostagent forwarder udprelay parent-run.sh parent-service.sh
+sudo chmod 644 runner-$(uname -m).eif allocator.yaml signer.setup
+sudo -u ec2-user /opt/signer-runner/parent-service.sh check
+sudo -u ec2-user /opt/signer-runner/hostagent -setup /opt/signer-runner/signer.setup -proxy-routes
+```
+
+The first check must end with `the service user can read and run them`.
+The second is the first step of `parent-run.sh`: the service user starts
+the host agent, which reads the setup and prints its routes. If either
+fails, fix the owner or the mode it names now. A file left at mode 600 or
+700 would stop the next start. The commands name each file, so a
+`STATE_DIR` below that folder and other files that an operator keeps
+there stay as they are. A setup or an EIF that `parent.env` names
+somewhere else gets the same owner and mode 644, and so does the folder
+that holds it; for a link, `check` looks at the file it points to and at
+that file's folder, and names what is wrong.
+
+If `STATE_DIR` is `/opt/signer-runner` itself, leave `.` out of the
+`chown` and `chmod` lines above. The host agent writes the store there
+as the service user, so the folder must stay that user's, and `check`
+reports the layout and exits 1 until the store has a folder of its own.
+Move it at the next planned stop: stop the service, move everything in
+the folder that is not one of the installed files to a new folder owned
+by the service user, set `STATE_DIR` in `parent.env` to it, then run the
+`chown` and `chmod` lines with `.` and start.
+
+An upgrade then installs the new files the same way, with `sudo install
+-o root -g root` and the modes above ([docs/upgrade.md](../../docs/upgrade.md),
+"AWS").
 
 A parent that runs `parent-run.sh` by hand moves to the service in one
 short downtime: `nitro-cli terminate-enclave --all`, stop the four tools

@@ -737,6 +737,65 @@ values of ...` names the values the clock started on. If no quorum forms
 on those either, the start fails as before: without trusted time the
 runner could not check a config update anyway.
 
+An approver rotation and this fallback. The fallback checks an open update
+against one approver set only, the last of the locked chain. After a
+locked update that changes the approvers, it takes a `time_servers`
+update that the earlier set signed only if its signatures also verify
+against the new set, and no open update that follows a refused one in
+the chain. A running signer is not affected: it took
+the update when it arrived, and a start that finds a quorum on the
+setup's values reads the config log as always and switches to the values
+in force. Only a start with no quorum on the setup's values is: it can
+then reach the newest signed `time_policy`, but not those `time_servers`,
+and fails if what it reaches gives no quorum either. A new `time_servers` update signed by
+the new set does not change that, because the chain the fallback walks
+still stops at the update the earlier set signed. So, around an approver
+rotation:
+
+- before it, compare the time values of the setup with those in force.
+  `setup-tool show FILE` prints the setup's `time_policy` and
+  `time_servers`; the updates the approvers signed since hold the rest.
+  If no update changed them, a start needs nothing from the config log,
+  and the rotation changes nothing here;
+- if an open update added `time_servers`, the question is whether a start
+  still finds a quorum without them: on the image's default set plus the
+  setup's own `time_servers`, under the setup's `time_policy`. A running
+  signer does not show that: its health answers and
+  `tee_signer_nts_members` describe the values in force;
+- the network check. From a host on the path the signer's traffic takes
+  (on AWS the parent; on GCP and Azure a VM in the signer's subnet, behind
+  the same firewall rules and NAT), open a TLS connection to each of
+  those servers on NTS-KE, TCP 4460, and read the egress rules for UDP
+  123 and 4123 to them. At least 4 servers must answer. This check
+  proves that the servers are up and that the path is open; it does not
+  prove a quorum within the setup's bounds, because it measures no
+  delay and sends no NTP query through the signer's own route. Fewer
+  than 4 answers is a sure no. 4 or more is not a yes. It needs no
+  restart, so repeat it freely;
+- the only full proof is a start on these values. Where the runner's log
+  is readable (GCP with `log_redirect=always`, Azure with
+  `STDIO=enable`), the line `nts: clock started on the time values of
+  ...` of the last start names the setup, or the config log. Read the
+  line of the last start that happened anyway. A restart made only to
+  read it costs the restart floor (`docs/upgrade.md`, "Downtime per
+  signer": about 20 to 25 minutes on mainnet): restart one signer of a
+  threshold cluster for it, never the only signer of a single-node
+  setup. A Nitro enclave outside debug mode shows no such line, and a
+  clean start there proves nothing either way;
+- with no such proof, treat the start path as not checked. Then do not
+  rotate on this setup if the rotation can wait: open the egress to the
+  setup's servers, or move the signer to a new setup that names the
+  values in force (`docs/upgrade.md`, "A new setup format"), and rotate
+  after that. A rotation that cannot wait, for example after an
+  approver key was lost, goes ahead; plan the new setup right after it,
+  and avoid restarts until then;
+- after the rotation, repeat the network check after each change of the
+  egress rules or of the catalog's servers. Do not restart a signer as a
+  check then: that restart is the start that can fail.
+
+A signer that fails to start for this reason signs nothing and loses no
+state. It starts again once the setup's servers give a quorum.
+
 The window before the switch. Time read before StartConfig switches comes
 from the starting values. The coarse check bounds it (at most about 31 s
 ahead of real time) on NTS. A host can force the fallback, by blocking

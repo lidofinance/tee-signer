@@ -7,6 +7,12 @@
 #   parent-service.sh run       ExecStart: parent-run.sh, then the watch
 #   parent-service.sh cleanup   ExecStopPost: terminates the enclave this
 #                               service started, if one is left
+#   parent-service.sh check     lists each installed file that root does not
+#                               own, that its group or others can write, or
+#                               that the service user cannot read or run,
+#                               and exits 1 if there is one (README.md,
+#                               "Restarts"). run logs the same list as a
+#                               warning and goes on
 #
 # Exit status of run, which Restart=on-failure and RestartPreventExitStatus=3
 # of the unit act on:
@@ -38,6 +44,7 @@
 # restarts, not across a stop or a reboot).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR_GIVEN="${STATE_DIR:-}"
 STATE_DIR="${STATE_DIR:-/var/lib/signer-runner}"
 WATCH_INTERVAL="${WATCH_INTERVAL:-10}"
 BACKOFF_BASE="${BACKOFF_BASE:-10}"
@@ -67,6 +74,103 @@ terminate_owned() {
     say "terminating the enclave"
     nitro-cli terminate-enclave --all >/dev/null || say "nitro-cli terminate-enclave failed"
   fi
+}
+
+# The installed files: this folder, the scripts, the parent tools, the EIF
+# and the setup. root owns them and the service user reads and starts them,
+# so a program without sudo cannot change them with a plain write.
+# install_files prints them one per line as "KIND PATH": d for the folder,
+# x for a program or script, r for a file that is only read. SETUP and EIF
+# come from the environment, as the unit gives them, or else from the
+# unit's settings file (PARENT_ENV, default /etc/signer-runner/parent.env).
+PARENT_ENV="${PARENT_ENV:-/etc/signer-runner/parent.env}"
+setting() {
+  local v="${!1:-}"
+  if [ -z "$v" ] && [ -r "$PARENT_ENV" ]; then
+    v="$(sed -n "s/^$1=//p" "$PARENT_ENV" | tail -n 1)"
+    # One pair of quotes around the value, which systemd takes off.
+    case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  fi
+  echo "$v"
+}
+# store_here: the store (STATE_DIR) is the install folder itself. The host
+# agent writes there as the service user, so that user must own the folder
+# and can then rename or replace the files in it.
+store_here() {
+  local st
+  st="$(STATE_DIR="$STATE_DIR_GIVEN" setting STATE_DIR)"
+  [ "$(readlink -f -- "${st:-/var/lib/signer-runner}")" = "$(readlink -f -- "$HERE")" ]
+}
+install_files() {
+  local f eif setup
+  eif="$(setting EIF)"
+  setup="$(setting SETUP)"
+  echo "d $HERE"
+  for f in parent-run.sh parent-service.sh hostagent forwarder udprelay; do echo "x $HERE/$f"; done
+  echo "r $HERE/allocator.yaml"
+  echo "r ${eif:-$HERE/runner-$(uname -m).eif}"
+  [ -z "$setup" ] || echo "r $setup"
+}
+# install_issues prints one line for each of those files that exists and
+# that root does not own, that its group or others can write, or that the
+# service user, as one of the others, cannot read (r), read and run (x) or
+# enter (d).
+install_issues() {
+  local kind f t name dir seen=" "
+  while read -r kind f; do
+    [ -e "$f" ] || continue
+    # A link is judged by its target and by the folder that holds the target.
+    t="$(readlink -f -- "$f")"
+    name="$f"
+    [ "$t" = "$f" ] || name="$f -> $t"
+    if [ "$kind" = d ] && store_here; then
+      echo "$f: STATE_DIR is $f, so the service user owns this folder and can replace the files in it; move the store to a folder of its own (README.md, \"Restarts\")"
+      continue
+    fi
+    file_issue "$kind" "$t" "$name"
+    dir="$(dirname "$t")"
+    if [ "$kind" != d ] && [ "$dir" != "$(readlink -f -- "$HERE")" ]; then
+      case "$seen" in *" $dir "*) ;; *) seen="$seen$dir "; file_issue d "$dir" "$dir" ;; esac
+    fi
+  done <<<"$(install_files)"
+}
+# file_issue KIND PATH NAME: the line for PATH, if it has an issue.
+file_issue() {
+  local kind="$1" f="$2" name="$3" mode
+  mode="$(stat -c %a "$f")"
+  if [ "$(stat -c %u "$f")" != 0 ]; then
+    echo "$name: owner $(stat -c %U "$f"), not root"
+  elif [ -n "$(find "$f" -maxdepth 0 -perm /022)" ]; then
+    echo "$name: writable by its group or by others"
+  elif [ "$kind" = d ] && [ -z "$(find "$f" -maxdepth 0 -perm -005)" ]; then
+    echo "$name: mode $mode, the service user cannot enter it"
+  elif [ -z "$(find "$f" -maxdepth 0 -perm -004)" ]; then
+    echo "$name: mode $mode, the service user cannot read it"
+  elif [ "$kind" = x ] && [ -z "$(find "$f" -maxdepth 0 -perm -001)" ]; then
+    echo "$name: mode $mode, the service user cannot run it"
+  fi
+}
+
+cmd_check() {
+  local issues rc=0 kind f seen=()
+  issues="$(install_issues)"
+  while read -r kind f; do
+    if [ -e "$f" ]; then seen+=("$(readlink -f -- "$f")"); else echo "$f: no such file"; rc=1; fi
+  done <<<"$(install_files)"
+  if [ -z "$(setting SETUP)" ]; then
+    echo "no SETUP in the environment or in $PARENT_ENV: the setup file was not checked"
+    rc=1
+  fi
+  if [ -n "$issues" ]; then
+    echo "$issues"
+    rc=1
+  fi
+  say "checked: ${seen[*]}"
+  if [ "$rc" != 0 ]; then
+    say "install these files as root, mode 755 for the folder, the programs and the scripts, 644 for the others (README.md, \"Restarts\")"
+    exit 1
+  fi
+  say "the checked files are owned by root, only root can write them, and the service user can read and run them"
 }
 
 PIDS=()
@@ -151,7 +255,11 @@ failed() {
 cmd_run() {
   mkdir -p "$RUN_DIR"
   trap on_term TERM INT
-  local n=0 delay out misses=0 t
+  local n=0 delay out misses=0 t issue
+  # A warning only: a parent installed before this check starts as before.
+  while IFS= read -r issue; do
+    [ -z "$issue" ] || say "warning: $issue (README.md, \"Restarts\": install as root)"
+  done <<<"$(install_issues)"
   [ ! -f "$RUN_DIR/failures" ] || n="$(cat "$RUN_DIR/failures")"
   if [ "$n" -gt 0 ]; then
     delay="$BACKOFF_BASE"
@@ -216,5 +324,6 @@ cmd_run() {
 case "${1:-}" in
   run) cmd_run ;;
   cleanup) mkdir -p "$RUN_DIR" && terminate_owned && rm -f "$RUN_DIR/owned" ;;
-  *) echo "usage: parent-service.sh run|cleanup" >&2; exit 2 ;;
+  check) cmd_check ;;
+  *) echo "usage: parent-service.sh run|cleanup|check" >&2; exit 2 ;;
 esac
