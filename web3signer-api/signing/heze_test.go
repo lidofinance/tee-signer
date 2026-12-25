@@ -16,7 +16,7 @@ import (
 )
 
 // Heze is the consensus fork of the Hegota upgrade, after Gloas
-// (consensus-specs v1.7.0 specs/heze). Validators sign the same messages
+// (consensus-specs v1.7.3 specs/heze). Validators sign the same messages
 // under the same domain types; the fork version changes, and validator
 // clients tag their versioned objects HEZE.
 const hezeEpoch = 440000
@@ -114,7 +114,8 @@ func TestHezeAggregate(t *testing.T) {
 }
 
 // The Gloas types at Heze: the same containers, tagged HEZE (or still
-// GLOAS), under the Heze fork version.
+// GLOAS), under the Heze fork version. The envelope is the exception: its
+// container changed, so a GLOAS envelope at Heze is a 400.
 func TestHezeGloasTypes(t *testing.T) {
 	chain := hezeChain(t)
 	ptc := &gloas.PayloadAttestationData{BeaconBlockRoot: phase0.Root{1}, Slot: hezeEpoch*32 + 5, PayloadPresent: true}
@@ -132,6 +133,13 @@ func TestHezeGloasTypes(t *testing.T) {
 		for _, version := range []string{"HEZE", "GLOAS"} {
 			body := fmt.Sprintf(`{"type":"%s","fork_info":%s,"%s":%s}`, c.typ, hezeForkInfo, c.key, versioned(version, c.data))
 			job, err := Parse([]byte(body), chain)
+			if c.typ == TypeExecutionPayloadEnvelope && version == "GLOAS" {
+				if !IsBadRequest(err) {
+					t.Fatalf("GLOAS envelope at Heze: %+v %v", job, err)
+				}
+
+				continue
+			}
 			if err != nil {
 				t.Fatalf("%s %s: %v", c.typ, version, err)
 			}
@@ -157,6 +165,14 @@ func TestHezeGloasTypes(t *testing.T) {
 // nil, as Prysm sends it).
 func hezeEnvelopeBody(t *testing.T, env *gloas.ExecutionPayloadEnvelope, pq []map[string]any) string {
 	t.Helper()
+
+	return fmt.Sprintf(`{"type":"EXECUTION_PAYLOAD_ENVELOPE","fork_info":%s,"execution_payload_envelope":%s}`, hezeForkInfo,
+		versioned("HEZE", hezeEnvelopeData(t, env, pq)))
+}
+
+// hezeEnvelopeData is the JSON object of env with pq as in hezeEnvelopeBody.
+func hezeEnvelopeData(t *testing.T, env *gloas.ExecutionPayloadEnvelope, pq []map[string]any) map[string]any {
+	t.Helper()
 	b, err := json.Marshal(env)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +187,7 @@ func hezeEnvelopeBody(t *testing.T, env *gloas.ExecutionPayloadEnvelope, pq []ma
 		r["builder_pq_registrations"] = []any{}
 	}
 
-	return fmt.Sprintf(`{"type":"EXECUTION_PAYLOAD_ENVELOPE","fork_info":%s,"execution_payload_envelope":%s}`, hezeForkInfo, versioned("HEZE", m))
+	return m
 }
 
 // The envelope of a self-built payload at Heze: its ExecutionRequests
@@ -261,5 +277,76 @@ func TestHezeEnvelope(t *testing.T) {
 	pq[0]["pq_data"] = "0x01"
 	if _, err := Parse([]byte(hezeEnvelopeBody(t, env, pq)), chain); !IsBadRequest(err) {
 		t.Fatalf("40-byte pq_data in a validator request: %v", err)
+	}
+}
+
+// The fork of the envelope's slot decides its container. A version tag
+// that names the other fork is a 400: hashed as the tag says, the
+// signature would not verify on the chain. A bare envelope (Grandine)
+// takes the container of its slot's fork.
+func TestHezeEnvelopeFork(t *testing.T) {
+	chain := hezeChain(t)
+	envelope := func(forkInfo, data string) string {
+		return fmt.Sprintf(`{"type":"EXECUTION_PAYLOAD_ENVELOPE","fork_info":%s,"execution_payload_envelope":%s}`, forkInfo, data)
+	}
+	mustJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+
+	// GLOAS for a Heze slot, HEZE for a Gloas slot.
+	heze := testEnvelope(hezeEpoch*32 + 3)
+	_, err := Parse([]byte(envelope(hezeForkInfo, versioned("GLOAS", heze))), chain)
+	if !IsBadRequest(err) || !strings.Contains(err.Error(), "Heze fork") {
+		t.Fatalf("GLOAS envelope for a Heze slot: %v", err)
+	}
+	gloasEnv := testEnvelope(gloasEpoch*32 + 3)
+	_, err = Parse([]byte(envelope(gloasForkInfo, versioned("HEZE", gloasEnv))), chain)
+	if !IsBadRequest(err) || !strings.Contains(err.Error(), "Heze fork") {
+		t.Fatalf("HEZE envelope for a Gloas slot: %v", err)
+	}
+	// The last Gloas slot is still Gloas.
+	last := testEnvelope(hezeEpoch*32 - 1)
+	if _, err := Parse([]byte(envelope(gloasForkInfo, versioned("HEZE", last))), chain); !IsBadRequest(err) {
+		t.Fatalf("HEZE envelope for the last Gloas slot: %v", err)
+	}
+	if job, err := Parse([]byte(envelope(gloasForkInfo, versioned("GLOAS", last))), chain); err != nil || job.Method != MethodTyped {
+		t.Fatalf("GLOAS envelope for the last Gloas slot: %+v %v", job, err)
+	}
+	// A chain whose schedule has no fork after Gloas has no Heze slot.
+	if _, err := Parse([]byte(envelope(hezeForkInfo, versioned("HEZE", heze))), gloasChain(t)); !IsBadRequest(err) {
+		t.Fatalf("HEZE envelope on a chain without Heze: %v", err)
+	}
+
+	// Bare: the container of the slot's fork, PQ lists read from the
+	// object itself.
+	var addr [20]byte
+	var pk [48]byte
+	var pqData [80]byte
+	pq := []map[string]any{{"source_address": fmt.Sprintf("%#x", addr), "validator_pubkey": fmt.Sprintf("%#x", pk),
+		"pq_data": fmt.Sprintf("%#x", pqData), "sweep_threshold": "3"}}
+	for name, c := range map[string][]map[string]any{"PQ lists left out": nil, "one PQ registration": pq} {
+		want, err := Parse([]byte(hezeEnvelopeBody(t, heze, c)), chain)
+		if err != nil {
+			t.Fatalf("%s HEZE: %v", name, err)
+		}
+		got, err := Parse([]byte(envelope(hezeForkInfo, mustJSON(hezeEnvelopeData(t, heze, c)))), chain)
+		if err != nil {
+			t.Fatalf("%s bare: %v", name, err)
+		}
+		if got.ObjectRoot != want.ObjectRoot || got.Domain != want.Domain {
+			t.Fatalf("%s bare: root %#x, want the HEZE root %#x", name, got.ObjectRoot, want.ObjectRoot)
+		}
+	}
+	got, err := Parse([]byte(envelope(gloasForkInfo, mustJSON(gloasEnv))), chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, _ := gloasEnv.HashTreeRoot(); got.ObjectRoot != root {
+		t.Fatalf("bare envelope for a Gloas slot: root %#x, want the Gloas root %#x", got.ObjectRoot, root)
 	}
 }

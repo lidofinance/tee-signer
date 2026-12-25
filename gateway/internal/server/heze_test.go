@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/attestantio/go-eth2-client/spec/bellatrix"
+	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
+	"github.com/holiman/uint256"
 
 	"github.com/lidofinance/tee-signer/gateway/internal/backend"
 	"github.com/lidofinance/tee-signer/gateway/internal/policy"
@@ -94,7 +98,10 @@ func hegotaDomain(t *testing.T, dt phase0.DomainType, version string) phase0.Dom
 //   - Teku (Consensys/teku hegota-devnet-1 3a5c0f1b, ExternalSigner.java):
 //     BLOCK_V2 HEZE, AGGREGATE_AND_PROOF unwrapped, Gloas types HEZE.
 //
-// Each signs under the Heze fork version, aggregates in the Gloas form.
+// Each tags EXECUTION_PAYLOAD_ENVELOPE with the fork of the envelope's
+// slot (Teku: of fork_info), so HEZE at Heze; Lighthouse, Lodestar and
+// Teku send the PQ registration lists, Prysm leaves them out. Each signs
+// under the Heze fork version, aggregates in the Gloas form.
 func TestHezeClientRequests(t *testing.T) {
 	const epoch = 30
 	slot := epoch*32 + 3
@@ -111,12 +118,33 @@ func TestHezeClientRequests(t *testing.T) {
 	pref := fmt.Sprintf(`{"dependent_root":"0x%064x","proposal_slot":"%d","validator_index":"9","fee_recipient":"%s","target_gas_limit":"60000000"}`,
 		0xd1, slot+32, allowedFeeRecipient)
 
+	// The envelope of a self-built payload, with the Heze PQ registration
+	// lists or without them (Prysm).
+	envelope := func(pq bool) string {
+		env := &gloas.ExecutionPayloadEnvelope{Payload: &gloas.ExecutionPayload{FeeRecipient: bellatrix.ExecutionAddress{2},
+			GasLimit: 45_000_000, BaseFeePerGas: uint256.NewInt(7), BlockHash: phase0.Hash32{3}, SlotNumber: uint64(slot)},
+			ExecutionRequests: &gloas.ExecutionRequests{}, BuilderIndex: gloas.BuilderIndexSelfBuild, BeaconBlockRoot: phase0.Root{8}}
+		b, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pq {
+			b = []byte(strings.Replace(string(b), `"execution_requests":{`, `"execution_requests":{"validator_pq_registrations":[],"builder_pq_registrations":[],`, 1))
+		}
+
+		return string(b)
+	}
+	envBody := func(forkEpoch int, data string) string {
+		return `{"type":"EXECUTION_PAYLOAD_ENVELOPE",` + fi(forkEpoch) + `,"execution_payload_envelope":` + data + `}`
+	}
+
 	type req struct {
 		name, body, call string
 		dt               phase0.DomainType
 	}
 	clients := map[string][]req{
 		"Lighthouse": {
+			{"envelope", envBody(20, `{"version":"HEZE","data":`+envelope(true)+`}`), "payload_envelope", eth2.DomainBeaconBuilder},
 			{"attestation", `{"type":"ATTESTATION",` + fi(20) + `,"attestation":` + att + `}`, "attestation", eth2.DomainBeaconAttester},
 			{"block", `{"type":"BLOCK_V2",` + fi(20) + `,"beacon_block":{"version":"HEZE","block_header":` + header + `}}`, "block", eth2.DomainBeaconProposer},
 			{"aggregate", `{"type":"AGGREGATE_AND_PROOF",` + fi(20) + `,"aggregate_and_proof":` + aggregate + `}`, "aggregate_and_proof", eth2.DomainAggregateAndProof},
@@ -124,6 +152,7 @@ func TestHezeClientRequests(t *testing.T) {
 			{"preferences", `{"type":"PROPOSER_PREFERENCES",` + fi(20) + `,"proposer_preferences":{"version":"GLOAS","data":` + pref + `}}`, "proposer_preferences", eth2.DomainProposerPreferences},
 		},
 		"Lodestar": {
+			{"envelope", envBody(epoch, `{"version":"HEZE","data":`+envelope(true)+`}`), "payload_envelope", eth2.DomainBeaconBuilder},
 			{"attestation", `{"type":"ATTESTATION",` + fi(epoch) + `,"attestation":` + att + `}`, "attestation", eth2.DomainBeaconAttester},
 			{"block", `{"type":"BLOCK_V2",` + fi(epoch) + `,"beacon_block":{"version":"HEZE","block_header":` + header + `}}`, "block", eth2.DomainBeaconProposer},
 			{"aggregate", `{"type":"AGGREGATE_AND_PROOF_V2",` + fi(epoch) + `,"aggregate_and_proof":{"version":"HEZE","data":` + aggregate + `}}`, "aggregate_and_proof", eth2.DomainAggregateAndProof},
@@ -132,11 +161,13 @@ func TestHezeClientRequests(t *testing.T) {
 			{"RANDAO", `{"type":"RANDAO_REVEAL",` + fi(epoch) + `,"randao_reveal":{"epoch":"30"}}`, "root", eth2.DomainRandao},
 		},
 		"Prysm": {
+			{"envelope", envBody(20, `{"version":"HEZE","data":`+envelope(false)+`}`), "payload_envelope", eth2.DomainBeaconBuilder},
 			{"block", `{"type":"BLOCK_V2",` + fi(20) + `,"beacon_block":{"version":"HEZE","block_header":` + header + `}}`, "block", eth2.DomainBeaconProposer},
 			{"aggregate", `{"type":"AGGREGATE_AND_PROOF_V2",` + fi(20) + `,"aggregate_and_proof":{"version":"HEZE","data":` + aggregate + `}}`, "aggregate_and_proof", eth2.DomainAggregateAndProof},
 			{"PTC", `{"type":"PAYLOAD_ATTESTATION_MESSAGE",` + fi(20) + `,"payload_attestation_message":{"version":"HEZE","data":` + ptc + `}}`, "payload_attestation", eth2.DomainPTCAttester},
 		},
 		"Teku": {
+			{"envelope", envBody(20, `{"version":"HEZE","data":`+envelope(true)+`}`), "payload_envelope", eth2.DomainBeaconBuilder},
 			{"block", `{"type":"BLOCK_V2",` + fi(20) + `,"beacon_block":{"version":"HEZE","block_header":` + header + `}}`, "block", eth2.DomainBeaconProposer},
 			{"aggregate", `{"type":"AGGREGATE_AND_PROOF",` + fi(20) + `,"aggregate_and_proof":` + aggregate + `}`, "aggregate_and_proof", eth2.DomainAggregateAndProof},
 			{"PTC", `{"type":"PAYLOAD_ATTESTATION_MESSAGE",` + fi(20) + `,"payload_attestation_message":{"version":"HEZE","data":` + ptc + `}}`, "payload_attestation", eth2.DomainPTCAttester},
@@ -164,8 +195,22 @@ func TestHezeClientRequests(t *testing.T) {
 		}
 	}
 
-	// The Gloas fork_info for an epoch of Heze names the wrong version: 400.
+	// An envelope tagged GLOAS for a Heze slot would hash as the Gloas
+	// container: 400. Untagged (Grandine), it takes the Heze container.
 	srv, f := newHegotaServer(t)
+	if code, _, out := post(t, srv, pubHex, "application/json", envBody(20, `{"version":"GLOAS","data":`+envelope(true)+`}`)); code != http.StatusBadRequest || len(f.calls) != 0 {
+		t.Fatalf("GLOAS envelope at Heze: %d %s", code, out)
+	}
+	if code, _, out := post(t, srv, pubHex, "application/json", envBody(20, `{"version":"HEZE","data":`+envelope(false)+`}`)); code != http.StatusOK {
+		t.Fatalf("HEZE envelope: %d %s", code, out)
+	}
+	tagged := f.job.ObjectRoot
+	if code, _, out := post(t, srv, pubHex, "application/json", envBody(20, envelope(false))); code != http.StatusOK || f.job.ObjectRoot != tagged {
+		t.Fatalf("untagged envelope at Heze: %d %s, root %#x want %#x", code, out, f.job.ObjectRoot, tagged)
+	}
+
+	// The Gloas fork_info for an epoch of Heze names the wrong version: 400.
+	srv, f = newHegotaServer(t)
 	gloasFI := fmt.Sprintf(`"fork_info":{"fork":{"previous_version":"%s","current_version":"%s","epoch":"0"},"genesis_validators_root":"%s"}`,
 		hegotaGloas, hegotaGloas, hegotaGVR)
 	if code, _, out := post(t, srv, pubHex, "application/json", `{"type":"ATTESTATION",`+gloasFI+`,"attestation":`+att+`}`); code != http.StatusBadRequest || len(f.calls) != 0 {

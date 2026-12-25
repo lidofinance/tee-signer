@@ -108,7 +108,7 @@ func gloasRefusal(chain Chain, epoch phase0.Epoch) string {
 
 // gloasForm reports whether version (upper case) names a fork whose
 // attestations, PTC votes and proposer preferences are the Gloas
-// containers: Gloas, and Heze (consensus-specs v1.7.0 specs/heze changes
+// containers: Gloas, and Heze (consensus-specs v1.7.3 specs/heze changes
 // none of them).
 func gloasForm(version string) bool {
 	return version == "GLOAS" || version == "HEZE"
@@ -257,11 +257,16 @@ func buildPayloadEnvelope(req *requestJSON, chain Chain) (*Job, error) {
 	if env.BuilderIndex != gloas.BuilderIndexSelfBuild {
 		return refused(req, "envelope of a builder: validator keys sign only self-built envelopes"), nil
 	}
-	// A HEZE envelope hashes its execution requests as the Heze container.
+	version, data := versionedParts(req.ExecutionPayloadEnvelope)
+	heze, err := envelopeHeze(chain, version, phase0.Slot(env.Payload.SlotNumber))
+	if err != nil {
+		return nil, err
+	}
+	// At Heze the execution requests hash as the Heze container.
 	var requests any = env.ExecutionRequests
 	var whole any = env
-	if isHeze(req.ExecutionPayloadEnvelope) {
-		r, err := hezeRequests(req.ExecutionPayloadEnvelope, env)
+	if heze {
+		r, err := hezeRequests(data, env)
 		if err != nil {
 			return nil, err
 		}

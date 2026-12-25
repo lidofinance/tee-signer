@@ -1,6 +1,6 @@
 package signing
 
-// Heze, the consensus fork of the Hegota upgrade (consensus-specs v1.7.0
+// Heze, the consensus fork of the Hegota upgrade (consensus-specs v1.7.3
 // specs/heze). Validators sign the Gloas messages under the same domain
 // types; clients tag versioned objects HEZE. Heze changes one container a
 // validator signs: ExecutionRequests, in the envelope of a self-built
@@ -19,6 +19,8 @@ import (
 	"github.com/attestantio/go-eth2-client/spec/electra"
 	"github.com/attestantio/go-eth2-client/spec/gloas"
 	"github.com/attestantio/go-eth2-client/spec/phase0"
+
+	"github.com/lidofinance/tee-signer/web3signer-api/eth2"
 )
 
 // ValidatorPQRegistrationRequest is the Heze container of that name.
@@ -58,13 +60,62 @@ type hezeEnvelope struct {
 	ParentBeaconBlockRoot phase0.Root             `ssz-index:"4" ssz-size:"32"`
 }
 
-// isHeze reports whether raw is a {"version":"HEZE",...} object.
-func isHeze(raw json.RawMessage) bool {
-	var w struct {
-		Version string `json:"version"`
+// hezeForkEpoch is the epoch of Heze, the fork after Gloas: the first
+// entry of the pinned schedule after the Gloas fork epoch whose version is
+// not Gloas's. ok is false without a pin, without Gloas, or without a fork
+// after it. A Heze that shares the Gloas epoch cannot be told apart from
+// Gloas this way: the chain then counts as having no Heze slot.
+func (c Chain) hezeForkEpoch() (phase0.Epoch, bool) {
+	if c.Pin == nil || c.GloasForkEpoch == nil {
+		return 0, false
+	}
+	g := *c.GloasForkEpoch
+	gloasVersion := c.Pin.versionAt(g)
+	for _, f := range c.Pin.Forks {
+		if f.Epoch > g && f.Version != gloasVersion {
+			return f.Epoch, true
+		}
 	}
 
-	return json.Unmarshal(raw, &w) == nil && strings.EqualFold(w.Version, "HEZE")
+	return 0, false
+}
+
+// envelopeHeze reports whether the envelope of slot takes the Heze
+// containers. With a pin, the slot's fork decides: a version tag that
+// names the other fork is a 400 (hashed as the tag says, the signature
+// would not verify on the chain), and an untagged envelope (Grandine)
+// takes the container of its slot. Without a pin there is no schedule and
+// the tag decides.
+func envelopeHeze(chain Chain, version string, slot phase0.Slot) (bool, error) {
+	if chain.Pin == nil {
+		return version == "HEZE", nil
+	}
+	e, ok := chain.hezeForkEpoch()
+	heze := ok && eth2.EpochAtSlot(slot, chain.SlotsPerEpoch) >= e
+	switch {
+	case version == "HEZE" && !ok:
+		return false, badRequest("execution_payload_envelope version HEZE for slot %d, but the pinned fork schedule has no Heze fork after Gloas", slot)
+	case version == "HEZE" && !heze:
+		return false, badRequest("execution_payload_envelope version HEZE for slot %d, before the Heze fork (epoch %d)", slot, e)
+	case version == "GLOAS" && heze:
+		return false, badRequest("execution_payload_envelope version GLOAS for slot %d, after the Heze fork (epoch %d)", slot, e)
+	}
+
+	return heze, nil
+}
+
+// versionedParts is the upper-case version tag of the object raw and its
+// data object, or "" and raw itself for an untagged object.
+func versionedParts(raw json.RawMessage) (string, json.RawMessage) {
+	var w struct {
+		Version *string         `json:"version"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &w) != nil || w.Version == nil {
+		return "", raw
+	}
+
+	return strings.ToUpper(*w.Version), w.Data
 }
 
 type pqRequestJSON struct {
@@ -76,24 +127,22 @@ type pqRequestJSON struct {
 }
 
 // hezeRequests is env's execution requests with the PQ registration
-// requests of the HEZE envelope raw. A list the body leaves out is empty
-// (Prysm's hegota-devnet branches send the Gloas fields only).
-func hezeRequests(raw json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*hezeExecutionRequests, error) {
+// requests of data, the envelope's JSON object. A list the body leaves out
+// is empty (Prysm's hegota-devnet branches send the Gloas fields only).
+func hezeRequests(data json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*hezeExecutionRequests, error) {
 	var w struct {
-		Data struct {
-			ExecutionRequests struct {
-				Validator []pqRequestJSON `json:"validator_pq_registrations"`
-				Builder   []pqRequestJSON `json:"builder_pq_registrations"`
-			} `json:"execution_requests"`
-		} `json:"data"`
+		ExecutionRequests struct {
+			Validator []pqRequestJSON `json:"validator_pq_registrations"`
+			Builder   []pqRequestJSON `json:"builder_pq_registrations"`
+		} `json:"execution_requests"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, badRequest("execution_payload_envelope: %v", err)
 	}
 	r := env.ExecutionRequests
 	out := &hezeExecutionRequests{Deposits: r.Deposits, Withdrawals: r.Withdrawals, Consolidations: r.Consolidations,
 		BuilderDeposits: r.BuilderDeposits, BuilderExits: r.BuilderExits}
-	for i, j := range w.Data.ExecutionRequests.Validator {
+	for i, j := range w.ExecutionRequests.Validator {
 		name := fmt.Sprintf("execution_requests.validator_pq_registrations[%d]", i)
 		v := &ValidatorPQRegistrationRequest{}
 		if err := fixedHex(name+".source_address", j.SourceAddress, v.SourceAddress[:]); err != nil {
@@ -113,7 +162,7 @@ func hezeRequests(raw json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*he
 		v.SweepThreshold = uint16(n)
 		out.ValidatorPQRegistrations = append(out.ValidatorPQRegistrations, v)
 	}
-	for i, j := range w.Data.ExecutionRequests.Builder {
+	for i, j := range w.ExecutionRequests.Builder {
 		name := fmt.Sprintf("execution_requests.builder_pq_registrations[%d]", i)
 		b := &BuilderPQRegistrationRequest{}
 		if err := fixedHex(name+".source_address", j.SourceAddress, b.SourceAddress[:]); err != nil {
