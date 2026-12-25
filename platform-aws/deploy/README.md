@@ -31,12 +31,12 @@ To move a running signer to a new image, see [docs/upgrade.md](../../docs/upgrad
 The chain config, the client CA, the KMS key and region, the mark bucket and
 the signer name are in the signer's setup, a binary file that
 `signer-admin/cmd/setup-tool encode` makes from a human `key = value` file
-(`governance/setuptext/testdata/setup-nitro.conf` is an example;
-`setup-tool chain-lines <chain config>` prints the chain lines of a chain).
-The example file comes from the tests. Do not copy its values as they are.
-Its `approvers` are test keys whose private keys are public. A signer that
-keeps them takes config updates and import orders signed by anyone, so set
-your own approver keys.
+(`setup-tool chain-lines <chain config>` prints the chain lines of a chain).
+`signer-admin setup` makes the setups of a whole cluster from one file.
+[`setup.template.conf`](setup.template.conf) is the template of a mainnet
+cluster: the input of `signer-admin setup`, with the chain's values filled
+in and `REPLACE ME` where the operator chooses. The tool refuses it while
+one is left.
 Leave out the `time_policy` keys to use the defaults: `protocol` `nts`,
 `max_bound_ms` 100, and `max_sample_bound_ms` equal to `max_bound_ms`.
 

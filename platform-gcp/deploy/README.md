@@ -14,13 +14,12 @@ the runner and its fixed flags. The signer's values are in its setup: chain
 config, client CA, WIF provider, KMS key, identity audience
 (`sealing_key_release`), mark log (required) and state copy buckets, signer
 name, and optional network entry names. `signer-admin/cmd/setup-tool encode`
-makes the binary setup from a human `key = value` file
-(`governance/setuptext/testdata/setup-gcp.conf` is an example of a signer
-in a threshold cluster, `setup-gcp-single.conf` of a single-node signer).
-The example files come from the tests. Do not copy their values as they are.
-Their `approvers` are test keys whose private keys are public. A signer that
-keeps them takes config updates and import orders signed by anyone, so set
-your own approver keys.
+makes the binary setup from a human `key = value` file, and
+`signer-admin setup` makes the setups of a whole cluster from one file.
+[`setup.template.conf`](setup.template.conf) is the template of a mainnet
+cluster: the input of `signer-admin setup`, with the chain's values filled
+in and `REPLACE ME` where the operator chooses. The tool refuses it while
+one is left.
 Leave out the `time_policy` keys to use the defaults: `protocol` `nts`,
 `max_bound_ms` 100, and `max_sample_bound_ms` equal to `max_bound_ms`.
 

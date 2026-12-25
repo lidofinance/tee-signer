@@ -43,16 +43,14 @@ the lock check reads the storage account and the container with its
 immutability policy from the management plane, which addresses the
 account by its subscription and group. `signer-admin setup` makes the setups of a
 cluster with one `cluster_id`. `signer-admin/cmd/setup-tool encode` makes one
-binary setup from a human `key = value` file
-(`governance/setuptext/testdata/setup-azure.conf` is an example), and
+binary setup from a human `key = value` file, and
 `setup-tool chain-lines CHAIN_JSON` prints the chain lines of a chain.
-The example file comes from the tests. Do not copy its values as they are.
-Its `approvers` are test keys whose private keys are public. A signer that
-keeps them takes config updates and import orders signed by anyone, so set
-your own approver keys.
+[`setup.template.conf`](setup.template.conf) is the template of a mainnet
+cluster: the input of `signer-admin setup`, with the chain's values filled
+in and `REPLACE ME` where the operator chooses. The tool refuses it while
+one is left.
 Leave out the `time_policy` keys to use the defaults: `protocol` `nts`,
 `max_bound_ms` 100, and `max_sample_bound_ms` equal to `max_bound_ms`.
-The example's `time_policy` (plain NTP, 150 ms) is a test value.
 
 ```sh
 setup-tool encode signer-1.conf signer-1.bin
