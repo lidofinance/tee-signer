@@ -802,6 +802,9 @@ func cmdImport(args []string, out io.Writer) error {
 	ac := remoteadmin.Wrap(cl.Client)
 	failed := false
 	start, imported, skipped := time.Now(), 0, 0
+	// The keys of the requests that left open whether the runner stored
+	// them (remoteadmin.OutcomeUnknown).
+	var unsure []cloud.Pubkey
 	// The shares to send, each with its secret, as IMPORT_SHARES_SEALED
 	// takes them: under one order, in batches, if the runner knows it.
 	var (
@@ -866,6 +869,11 @@ func cmdImport(args []string, out io.Writer) error {
 		cancel()
 		if err != nil {
 			failed = true
+			if remoteadmin.OutcomeUnknown(err) {
+				unsure = append(unsure, s.pubkey)
+				fprintf(out, "%s maybe imported %s: %s\n", name, s.pubkey, remoteadmin.UnknownWhy(err, "share"))
+				continue
+			}
 			fprintf(out, "%s %s refused: %v\n", name, s.pubkey, err)
 			continue
 		}
@@ -875,14 +883,23 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}
 	if len(batch) > 0 {
-		n, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
+		n, maybe, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
 		imported += n
 		if err != nil {
 			failed = true
 			fprintf(out, "%s: %v\n", name, err)
 		}
+		for _, pk := range maybe {
+			fprintf(out, "%s maybe imported %s\n", name, pk)
+		}
+		unsure = append(unsure, maybe...)
 	}
-	fprintf(out, "%s: imported %d shares, skipped %d already held, in %s\n", name, imported, skipped, time.Since(start).Round(time.Millisecond))
+	if len(unsure) == 0 {
+		fprintf(out, "%s: imported %d shares, skipped %d already held, in %s\n", name, imported, skipped, time.Since(start).Round(time.Millisecond))
+	} else {
+		fprintf(out, "%s: imported %d shares, skipped %d already held, %d maybe imported, in %s\n", name, imported, skipped, len(unsure), time.Since(start).Round(time.Millisecond))
+		fprintf(out, "%s: %s\n", name, unsureRule(len(unsure)))
+	}
 	if failed {
 		return errReported
 	}
@@ -891,24 +908,38 @@ func cmdImport(args []string, out io.Writer) error {
 
 // importBatches seals the shares of batch to the runner's import key and
 // sends them in IMPORT_SHARES_SEALED requests under order, one after
-// another, until one is refused. Each request is stored all or none. It
-// returns how many shares the runner took; each one if list is set.
+// another, until one fails. Each request is stored all or none. It
+// returns how many shares the runner took; each one if list is set. When
+// the failed request leaves open whether the runner stored it
+// (remoteadmin.OutcomeUnknown), maybe holds its keys.
 func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte, batch []cloud.SealedImportRequest, secrets [][32]byte,
-	timeout time.Duration, out io.Writer, name string, list bool) (int, error) {
+	timeout time.Duration, out io.Writer, name string, list bool) (done int, maybe []cloud.Pubkey, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	batches, err := ac.SealBatches(ctx, order, batch, secrets, cl.Verify)
 	cancel()
 	if err != nil {
-		return 0, fmt.Errorf("seal the shares: %w", err)
+		return 0, nil, fmt.Errorf("seal the shares: %w", err)
 	}
-	done := 0
 	for i, b := range batches {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		keys, err := ac.ImportBatch(ctx, order, b)
 		cancel()
-		if err != nil {
-			return done, fmt.Errorf("batch %d of %d (%d shares, from %s) refused, it and the %d shares after it are not imported: %w",
-				i+1, len(batches), len(b), b[0].Pubkey, len(batch)-done-len(b), err)
+		if rest := len(batch) - done - len(b); remoteadmin.OutcomeUnknown(err) {
+			for j := range b {
+				maybe = append(maybe, b[j].Pubkey)
+			}
+			if remoteadmin.StoredBefore(err) {
+				// The runner names the first such key only, so every key
+				// of the batch counts.
+				return done, maybe, fmt.Errorf("batch %d of %d (%d shares, from %s) was not written: the runner's store holds a record of one of its keys from an earlier request, not loaded (%w). "+
+					"Sending them again changes nothing: the stored records load at a start of the runner, once the cause of the failed load is gone (its log names it). The %d shares after it were not sent",
+					i+1, len(batches), len(b), b[0].Pubkey, err, rest)
+			}
+			return done, maybe, fmt.Errorf("batch %d of %d (%d shares, from %s) may be imported: %s; the %d shares after it were not sent",
+				i+1, len(batches), len(b), b[0].Pubkey, remoteadmin.UnknownWhy(err, "shares"), rest)
+		} else if err != nil {
+			return done, nil, fmt.Errorf("batch %d of %d (%d shares, from %s) refused, it and the %d shares after it are not imported: %w",
+				i+1, len(batches), len(b), b[0].Pubkey, rest, err)
 		}
 		for _, k := range keys {
 			if list {
@@ -917,7 +948,20 @@ func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte
 		}
 		done += len(keys)
 	}
-	return done, nil
+	return done, nil, nil
+}
+
+// unsureRule is what the operator does with n shares that may be imported.
+func unsureRule(n int) string {
+	shares, they, keys := "these shares", "they", "these keys"
+	if n == 1 {
+		shares, they, keys = "this share", "it", "this key"
+	}
+	return fmt.Sprintf("the runner may hold %s. Keep the shares file. Until this runner shows that %s loaded, load %s in no other signer and start no signer that held %s. "+
+		"The other signers of a threshold cluster still take their own shares of %s. "+
+		"Restart the runner, then run import again with -skip-loaded: it reads the runner's key list (PUBLIC_KEYS), leaves out the keys the runner holds and sends the rest. "+
+		"A key that the list lacks after one restart can still have a stored record that loads at a later start: the question is closed when that import ends without a maybe imported or refused line",
+		keys, they, shares, shares, keys)
 }
 
 // ---- sign and assemble of import orders ----

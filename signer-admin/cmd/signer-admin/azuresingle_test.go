@@ -60,7 +60,9 @@ func TestSetupSingleAzureNeedsFlag(t *testing.T) {
 	shared, section := signerSection(t, cloudSetupText(t, 6, "single", "", ""), "gsigner-2")
 	nitro := writeFile(t, filepath.Join(dir, "nitro.conf"), shared+"\n[signer gsigner-2]"+section)
 	wantIn(t, failTool(t, "setup", azureSingleFlag, "-out", filepath.Join(dir, "nitro"), nitro), azureSingleFlag+": signer gsigner-2 is on", "not on Azure")
-	if out := mustTool(t, "setup", "-out", filepath.Join(dir, "nitro"), nitro); strings.Contains(out, "WARNING") {
+	// -client-ca-days 0: the test root lives a day, and its warning is not
+	// the one this test is about.
+	if out := mustTool(t, "setup", "-client-ca-days", "0", "-out", filepath.Join(dir, "nitro"), nitro); strings.Contains(out, "WARNING") {
 		t.Fatalf("a single-mode Nitro setup warns:\n%s", out)
 	}
 }
@@ -70,7 +72,8 @@ func TestSetupSingleAzureNeedsFlag(t *testing.T) {
 func TestSetupDVShareAzureNeedsNoFlag(t *testing.T) {
 	dir := t.TempDir()
 	file := azureSingleConf(t, dir, "dv_share", approvers(t, dir, 3))
-	if out := mustTool(t, "setup", "-out", filepath.Join(dir, "setups"), file); strings.Contains(out, "WARNING") {
+	// -client-ca-days 0, as in TestSetupSingleAzureNeedsFlag.
+	if out := mustTool(t, "setup", "-client-ca-days", "0", "-out", filepath.Join(dir, "setups"), file); strings.Contains(out, "WARNING") {
 		t.Fatalf("a dv_share Azure setup warns:\n%s", out)
 	}
 	wantIn(t, failTool(t, "setup", azureSingleFlag, "-out", filepath.Join(dir, "flag"), file), azureSingleFlag+": the setup says signing_mode = dv_share")

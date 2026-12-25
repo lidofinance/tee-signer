@@ -8,7 +8,7 @@
 // (docs/protocol.md, "Client roles"), so each connection file names an
 // admin certificate.
 //
-//	signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
+//	signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-client-ca-days N] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
 //	    Read a human setup file with one [signer NAME] section per signer,
 //	    draw one random cluster_id, write DIR/NAME.setup for each signer and
 //	    print each setup_sha256. -build hoodi, devnet or ci-test: the
@@ -39,6 +39,14 @@
 //	    refused for a threshold or dv_share file and for a signer that is
 //	    not on Azure. The commands that only read, config updates and
 //	    exits of a signer that already runs 1 of 1 on Azure need no flag.
+//	    It prints a reminder that no tool sees who holds an approver
+//	    key; so does the draft of a rotation.
+//	    It prints each allowed_client_ca root with its dates. A runner
+//	    takes a root only between them, and no update changes the roots
+//	    of a setup, so a signer whose roots do not cover the next
+//	    -client-ca-days (730; 0 turns it off) without a gap, by this
+//	    machine's clock, gets a WARNING line. status warns on stderr
+//	    when they cover less than 180 days.
 //	signer-admin pin -cluster cluster.json
 //	    Read each signer's IDENTITY, check that it shows the setup built for
 //	    it, and write setup_sha256 into its cloud.json.
@@ -276,7 +284,7 @@ var now = time.Now
 var toolRand io.Reader = rand.Reader
 
 const usage = `usage:
-  signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
+  signer-admin setup [-build mainnet|hoodi|devnet|ci-test] [-client-ca-days N] [-allow-gcp-unsafe-single-key] [-allow-azure-unsafe-single-key] -out DIR FILE
   signer-admin pin -cluster cluster.json [-signers NAME,...]
   signer-admin status -cluster cluster.json [-signers NAME,...]
   signer-admin draft -cluster cluster.json -group locked|open [-margin 10m] [-drop-running-image NAME,...] [-out update.bin] FILE

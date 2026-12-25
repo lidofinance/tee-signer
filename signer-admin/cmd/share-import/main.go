@@ -281,6 +281,14 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
+	if remoteadmin.OutcomeUnknown(err) {
+		// The runner may have stored the share and load it at a later start.
+		return fmt.Errorf("maybe imported: %s; the runner may hold the key. Keep the share. "+
+			"Until this runner shows that the key loaded, load this share in no other signer and start no signer that held it. "+
+			"The other signers of a threshold cluster still take their own shares of the key. "+
+			"Restart the runner and send the share again: the question is closed when the runner takes it or answers that the validator is already loaded. "+
+			"A key that the runner's list lacks after one restart can still have a stored record that loads at a later start", remoteadmin.UnknownWhy(err, "share"))
+	}
 	if err != nil {
 		return err
 	}

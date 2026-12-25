@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/lidofinance/tee-signer/governance/setupwire"
+	"github.com/lidofinance/tee-signer/signer-admin/internal/setupcheck"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
 )
 
@@ -199,6 +201,17 @@ func cmdStatus(args []string, out io.Writer) error {
 	c, err := cf.load()
 	if err != nil {
 		return err
+	}
+	// A signer without a valid client root takes no client and needs a
+	// new setup, so roots that cover less than RunningRootDays are flagged.
+	for _, m := range c.members {
+		roots, err := setupcheck.ClientRoots(m.setup)
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.name, err)
+		}
+		if w := setupcheck.ExpiryWarning(roots, now(), setupcheck.RunningRootDays); w != "" {
+			fmt.Fprintf(os.Stderr, "warning: %s: %s\n", m.name, w)
+		}
 	}
 	states, errs := readAll(c, *cf.timeout)
 	diff := differs(states)
