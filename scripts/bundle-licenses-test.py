@@ -79,9 +79,12 @@ class BundleTests(unittest.TestCase):
     def hashtree_module(self, commit):
         """Makes the fixture module hashtree-bindings with a library built from commit."""
         self.info["Deps"][0]["Path"] = licenses.HASHTREE_BINDINGS
-        if commit is not None:
-            (self.module / "lib").mkdir()
-            (self.module / "lib/HASHTREE_VERSION").write_text(commit + "\n")
+        version = self.module / "lib/HASHTREE_VERSION"
+        version.parent.mkdir(exist_ok=True)
+        if commit is None:
+            version.unlink(missing_ok=True)
+        else:
+            version.write_text(commit + "\n")
 
     def test_native_archive_at_the_pinned_commit_gets_the_pinned_notices(self):
         pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
@@ -110,8 +113,52 @@ class BundleTests(unittest.TestCase):
                         licenses.bundle(self.binary, {})
                 self.assertFalse(Path(str(self.binary) + ".licenses").exists())
 
+    def test_changed_pinned_hashtree_notice_is_rejected(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.hashtree_module(pinned)
+        changes = {"emptied": lambda data: b"", "one more space": lambda data: data + b" "}
+        for name in licenses.HASHTREE_NOTICE_FILES:
+            for what, change in changes.items():
+                with self.subTest(name=name, change=what), tempfile.TemporaryDirectory() as tmp:
+                    copy = Path(tmp)
+                    for path in licenses.HASHTREE_NOTICES.iterdir():
+                        data = path.read_bytes()
+                        (copy / path.name).write_bytes(change(data) if path.name == name else data)
+                    with patch.object(licenses, "HASHTREE_NOTICES", copy):
+                        with self.assertRaisesRegex(ValueError, f"pinned notice {name} differs from its sha256"):
+                            licenses.bundle(self.binary, {})
+                    self.assertFalse(Path(str(self.binary) + ".licenses").exists())
+
+    def test_notice_file_without_a_pinned_sha256_is_rejected(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.hashtree_module(pinned)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            for path in licenses.HASHTREE_NOTICES.iterdir():
+                (copy / path.name).write_bytes(path.read_bytes())
+            (copy / "NOTICE.added").write_text("a notice nobody pinned")
+            with patch.object(licenses, "HASHTREE_NOTICES", copy):
+                with self.assertRaisesRegex(ValueError, "NOTICE.added has no pinned sha256"):
+                    licenses.bundle(self.binary, {})
+        self.assertFalse(Path(str(self.binary) + ".licenses").exists())
+
+    def test_hashtree_bindings_replaced_by_a_fork_gets_the_same_check(self):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        self.hashtree_module(None)
+        self.info["Deps"][0]["Replace"] = {"Path": "example.org/fork/hashtree-bindings", "Version": "v0.2.7"}
+        with self.assertRaisesRegex(ValueError, "review the notices of the new commit"):
+            licenses.bundle(self.binary, {})
+        self.assertFalse(Path(str(self.binary) + ".licenses").exists())
+        self.hashtree_module(pinned)
+        licenses.bundle(self.binary, {})
+        text = (Path(str(self.binary) + ".licenses") / "THIRD_PARTY_NOTICES").read_text()
+        self.assertIn(f"OffchainLabs/hashtree@{pinned[:12]}) / LICENSE.intel-ipsec-mb\n", text)
+        self.assertIn("example.org/fork/hashtree-bindings@v0.2.7 / LICENSE\n", text)
+
     def test_native_archive_at_another_commit_is_rejected(self):
-        for commit in ("0" * 40, None):
+        pinned = (licenses.HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+        # A short or empty name is no match: the compare is exact.
+        for commit in ("0" * 40, None, pinned[:12], pinned + "0", ""):
             with self.subTest(commit=commit):
                 self.hashtree_module(commit)
                 with self.assertRaisesRegex(ValueError, "review the notices of the new commit"):
@@ -137,6 +184,33 @@ class BundleTests(unittest.TestCase):
         self.info["Deps"][1]["Replace"]["Path"] = "../signer-core/third_party"
         with self.assertRaisesRegex(ValueError, "external local replacements"):
             licenses.bundle(self.binary, {})
+
+    def blst_replacement(self, main, path="github.com/supranational/blst"):
+        """Makes the fixture a binary of main whose only dependency is path,
+        replaced by the repo's blst folder. No signer-core dependency."""
+        self.info["Main"] = {"Path": main}
+        self.info["Deps"] = [{"Path": path, "Version": "v0.3.17",
+                              "Replace": {"Path": "../signer-core/third_party/blst", "Version": "(devel)"}}]
+
+    def test_blst_replacement_without_signer_core_gets_its_notices(self):
+        self.blst_replacement(licenses.FIRST_PARTY + "gateway")
+        licenses.bundle(self.binary, {})
+        text = (Path(str(self.binary) + ".licenses") / "THIRD_PARTY_NOTICES").read_text()
+        self.assertEqual(text.count("blst (signer-core/third_party/blst) / LICENSE"), 1)
+
+    def test_repo_blst_folder_is_refused_for_another_module_or_main(self):
+        # The second main path has the length of a first-party one, so only
+        # the check of its prefix refuses it.
+        other_main = "github.com/lidofinance/tee-signor/gateway"
+        self.assertEqual(len(other_main), len(licenses.FIRST_PARTY + "gateway"))
+        for what, main, path in (
+                ("another module", licenses.FIRST_PARTY + "gateway", "example.org/other"),
+                ("a main module outside the repo", other_main, "github.com/supranational/blst")):
+            with self.subTest(what=what):
+                self.blst_replacement(main, path)
+                with self.assertRaisesRegex(ValueError, "external local replacements"):
+                    licenses.bundle(self.binary, {})
+                self.assertFalse(Path(str(self.binary) + ".licenses").exists())
 
 
 LOCK = """# This file is automatically @generated by Cargo.

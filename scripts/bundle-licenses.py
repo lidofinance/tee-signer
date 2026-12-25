@@ -26,7 +26,12 @@ BLST = ROOT / "signer-core/third_party/blst"
 # in the module: this folder pins them for the commit in its HASHTREE_VERSION.
 HASHTREE_BINDINGS = "github.com/pk910/hashtree-bindings"
 HASHTREE_NOTICES = ROOT / "third_party/notices/hashtree"
-HASHTREE_NOTICE_FILES = ("LICENSE", "LICENSE.intel-ipsec-mb", "NOTICE.source-headers")
+# The sha256 of each pinned notice: a changed file fails the bundle.
+HASHTREE_NOTICE_FILES = {
+    "LICENSE": "8ea32c6e8313e67a6aa428b0d3580a9387af14c655e60f724b610e2b1db05a45",
+    "LICENSE.intel-ipsec-mb": "0053aa787340891c949919713a40e7e4474acc6ca5bf8c463a0c61a6bf90ed44",
+    "NOTICE.source-headers": "3b1831708a99cd60d529bfbcc24ba1e2e6f470fc1f763df7f442bdacbd67957d",
+}
 NOTICE_NAME = re.compile(r"^(licen[sc]e|copying|copyright|notice|patents)([._-].*)?$", re.I)
 
 
@@ -59,11 +64,22 @@ def add_hashtree_notices(sections, module_dir):
         raise ValueError(f"hashtree-bindings: libhashtree.a is built from hashtree {built}, the pinned"
                          f" notices are for {pinned}: review the notices of the new commit and pin"
                          f" them in {HASHTREE_NOTICES.relative_to(ROOT)}")
-    for name in HASHTREE_NOTICE_FILES:
-        if not (HASHTREE_NOTICES / name).is_file():
+    for path in notice_files(HASHTREE_NOTICES):
+        name = path.relative_to(HASHTREE_NOTICES).as_posix()
+        if name not in HASHTREE_NOTICE_FILES:
+            raise ValueError(f"hashtree-bindings: {name} has no pinned sha256 in {Path(__file__).name}")
+    notices = []
+    for name, sha256 in HASHTREE_NOTICE_FILES.items():
+        path = HASHTREE_NOTICES / name
+        if not path.is_file():
             raise ValueError(f"hashtree-bindings: pinned notice {name} is missing from {HASHTREE_NOTICES}")
-    add_notices(sections, f"hashtree (native libhashtree.a, OffchainLabs/hashtree@{pinned[:12]})",
-                HASHTREE_NOTICES)
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ValueError(f"hashtree-bindings: pinned notice {name} differs from its sha256 in"
+                             f" {Path(__file__).name}")
+        notices.append((f"hashtree (native libhashtree.a, OffchainLabs/hashtree@{pinned[:12]}) / {name}",
+                        data.decode("utf-8")))
+    sections.extend(notices)
 
 
 def lock_crates(lock_text):
@@ -149,7 +165,8 @@ def collect(binary, module_dirs):
         if module not in module_dirs:
             module_dirs[module] = Path(json.loads(run("go", "mod", "download", "-json", module))["Dir"])
         add_notices(sections, module, module_dirs[module])
-        if actual["Path"] == HASHTREE_BINDINGS:
+        # A replacement of the module, a fork too, gets the same check.
+        if HASHTREE_BINDINGS in (dep["Path"], actual["Path"]):
             add_hashtree_notices(sections, module_dirs[module])
     if blst:
         add_notices(sections, "blst (signer-core/third_party/blst)", BLST)

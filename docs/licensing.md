@@ -29,7 +29,9 @@ The `github.com/pk910/hashtree-bindings` module links a prebuilt `libhashtree.a`
 whose upstream notices are not in the module. `third_party/notices/hashtree`
 pins them for one OffchainLabs/hashtree commit, with the Intel licence that the
 hashtree sources cite. The collector adds them when the module's
-`lib/HASHTREE_VERSION` names that commit and fails otherwise. After a module
+`lib/HASHTREE_VERSION` names that commit and fails otherwise. It also fails if
+a pinned file differs from the sha256 the collector holds for it, and it applies
+the same checks when another module replaces hashtree-bindings. After a module
 update, review the notices of the new commit and pin them as that folder's
 `README.md` describes.
 
