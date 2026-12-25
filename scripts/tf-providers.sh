@@ -5,7 +5,8 @@
 #
 #   scripts/tf-providers.sh latest          prints the newest version on the
 #                                           registry, the one terraform init
-#                                           picks for main.tf (no version pin)
+#                                           picks for main.tf (a lowest
+#                                           version, no highest)
 #   scripts/tf-providers.sh DIR [VERSION]   terraform init of a module that
 #                                           needs VERSION (default: latest),
 #                                           in the pinned Terraform image;
