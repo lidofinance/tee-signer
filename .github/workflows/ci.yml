@@ -102,6 +102,23 @@ jobs:
         run: echo "signer-core, markformat and the shared inputs did not change, nothing to test."
       - if: env.CI_CORE == '1'
         run: sudo apt-get install -y -qq clang
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_CORE == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_CORE == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       # The vectors come from their pinned releases (sha256 checked).
       - if: env.CI_CORE == '1'
         run: bash signer-core/scripts/fetch.sh
@@ -134,6 +151,23 @@ jobs:
           cache: false
       - if: env.CI_TESTS == '1'
         run: bash scripts/deps.sh
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_TESTS == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_TESTS == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       - if: env.CI_TESTS == '1'
         run: bash signer-core/scripts/fetch.sh
       # Runs the parts CI_MODULES, CI_E2E, CI_E2E_GATEWAY and CI_CORE call for.
@@ -176,6 +210,23 @@ jobs:
         with:
           go-version: "1.26.x"
           cache: false
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_DVT == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_DVT == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       # The vectors come from their pinned releases (sha256 checked).
       - if: env.CI_DVT == '1'
         run: bash signer-core/scripts/fetch.sh

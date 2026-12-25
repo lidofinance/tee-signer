@@ -34,7 +34,7 @@ The watermark storage decoder and its standalone fuzz target live in
 
 `ref_ssz.h` is a second, recursive merkleization written apart from `src/`
 for the root oracles. `mkseeds.c` writes the seed corpora from the test
-vectors: consensus-spec-tests ssz_static and bls/sign, the go-eth2-client
+vectors: consensus-specs ssz_static, consensus-spec-tests bls/sign, the go-eth2-client
 and go-builder-client vectors in `tests/data`, and inputs built the way
 `tests/test_unit.c` builds them.
 
