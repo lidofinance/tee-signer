@@ -111,7 +111,7 @@ variable "instance_name" {
   default     = "signer-node"
 }
 variable "disable_api_termination" {
-  description = "Block TerminateInstances on the parent. Its root disk holds the host store (/var/lib/signer-runner), the only copy of the sealed shares on Nitro, and terminating the instance deletes it; a plan that replaces the instance then fails instead of losing the store. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false: a mainnet node keeps the protection"
+  description = "Block TerminateInstances on the parent. Its root disk holds the host store (/var/lib/signer-runner), the only copy of the sealed shares on Nitro, and terminating the instance deletes it; a plan that replaces the instance then fails instead of losing the store. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
   type        = bool
   default     = null
   validation {
@@ -120,7 +120,7 @@ variable "disable_api_termination" {
   }
 }
 variable "disable_api_stop" {
-  description = "Block StopInstances on the parent. A stop keeps the host store, but the signer is down until the instance starts and parent-run.sh runs again. AWS can still stop the instance for a scheduled retirement. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
+  description = "Block StopInstances on the parent. AWS refuses TerminateInstances too while it is on. A stop keeps the host store, but the signer is down until the instance starts and parent-run.sh runs again. AWS can still stop the instance for a scheduled retirement. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
   type        = bool
   default     = null
   validation {
@@ -555,9 +555,13 @@ resource "aws_instance" "node" {
   iam_instance_profile   = aws_iam_instance_profile.parent.name
   key_name               = var.ssh_public_key == "" ? null : aws_key_pair.operator[0].key_name
   vpc_security_group_ids = [aws_security_group.node.id]
-  # Unset, both follow key_policy_locked: on for a mainnet node.
+  # Unset, both follow this file's key_policy_locked, not the key in AWS.
   disable_api_termination = coalesce(var.disable_api_termination, var.key_policy_locked)
   disable_api_stop        = coalesce(var.disable_api_stop, var.key_policy_locked)
+  # The AWS default, set here so a plan shows a change to terminate made in
+  # AWS. With terminate, a shutdown from the parent's OS deletes the store,
+  # and neither attribute above blocks it.
+  instance_initiated_shutdown_behavior = "stop"
   enclave_options { enabled = true }
   metadata_options {
     http_tokens = "required" # IMDSv2, used by the host agent

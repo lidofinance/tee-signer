@@ -62,7 +62,7 @@ variable "disable_api_termination" {
   }
 }
 variable "disable_api_stop" {
-  description = "Block StopInstances on the target parent, as in ../main.tf. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
+  description = "Block StopInstances on the target parent, as in ../main.tf. AWS refuses TerminateInstances too while it is on. null: on with key_policy_locked, off without. With key_policy_locked it cannot be false"
   type        = bool
   default     = null
   validation {
@@ -211,6 +211,8 @@ resource "aws_instance" "target" {
   vpc_security_group_ids  = [data.aws_security_group.node.id]
   disable_api_termination = coalesce(var.disable_api_termination, var.key_policy_locked)
   disable_api_stop        = coalesce(var.disable_api_stop, var.key_policy_locked)
+  # As in ../main.tf: an OS shutdown stops the parent and keeps the store.
+  instance_initiated_shutdown_behavior = "stop"
   enclave_options { enabled = true }
   metadata_options {
     http_tokens = "required" # IMDSv2, used by the host agent

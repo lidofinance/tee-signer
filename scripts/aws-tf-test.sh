@@ -5,9 +5,12 @@
 #   defaults   the names of one node per account (role signer-parent, group
 #              and instance signer-node), the key's description, no key
 #              tags, four egress rules, no key pair, no termination or stop
-#              protection (the key is not locked)
+#              protection (the key is not locked), an OS shutdown stops
+#              the instance, no force_destroy
 #   protection disable_api_termination and disable_api_stop reach the
 #              instance of a node whose key is not locked
+#   protection_termination_only, protection_stop_only
+#              each variable sets its own attribute and not the other
 #   key_pair   ssh_public_key makes signer-node-operator-node-1, the
 #              instance's key pair (a state of its own: a new instance)
 #   key_pair_later
@@ -39,14 +42,19 @@
 #
 #   target_defaults
 #              an unlocked target's parent has no termination or stop
-#              protection
+#              protection, an OS shutdown stops it, no force_destroy
 #   target_protection
 #              both variables reach the target's parent
+#   target_protection_termination_only, target_protection_stop_only
+#              each variable sets its own attribute and not the other
 #   target_locked
 #              key_policy_locked = true makes the key at target_locked and
 #              protects the parent from termination and stop
 #   target_locked_unprotected_*
 #              with key_policy_locked, false for either is refused
+#
+# Before the cases, both files must require hashicorp/aws 6.8.0 or later:
+# an older provider turns termination protection off before it terminates.
 #
 # The provider comes from TF_PLUGIN_DIR (a folder with
 # registry.terraform.io/hashicorp/aws/...), or terraform init downloads it
@@ -57,6 +65,12 @@ set -euo pipefail
 dir="$BUILD/tf-test"
 tdir="$BUILD/tf-test-target"
 mkdir -p "$dir/tests" "$tdir/tests"
+# The mock tests do not read the provider constraint, so check it as text.
+for f in platform-aws/deploy/main.tf platform-aws/deploy/target/main.tf; do
+  floor=$(sed -n 's|.*source = "hashicorp/aws", version = ">= \([0-9][0-9.]*\)".*|\1|p' "$ROOT/$f")
+  [ -n "$floor" ] || { echo "aws-tf-test: $f has no 'version = \">= X\"' for hashicorp/aws" >&2; exit 1; }
+  [ "$(printf '%s\n' 6.8.0 "$floor" | sort -V | head -n1)" = 6.8.0 ] || { echo "aws-tf-test: $f allows hashicorp/aws $floor, below 6.8.0" >&2; exit 1; }
+done
 cp "$ROOT/platform-aws/deploy/main.tf" "$dir/main.tf"
 cp "$ROOT/platform-aws/deploy/target/main.tf" "$tdir/main.tf"
 plug=()
@@ -136,6 +150,14 @@ run "defaults" {
     condition     = !aws_instance.node.disable_api_termination && !aws_instance.node.disable_api_stop
     error_message = "a parent whose key is not locked is protected by default"
   }
+  assert {
+    condition     = aws_instance.node.instance_initiated_shutdown_behavior == "stop"
+    error_message = "an OS shutdown on the parent is not set to stop the instance"
+  }
+  assert {
+    condition     = aws_instance.node.force_destroy != true
+    error_message = "force_destroy is set: a delete would turn both protections off"
+  }
 }
 
 run "protection" {
@@ -147,6 +169,30 @@ run "protection" {
   assert {
     condition     = aws_instance.node.disable_api_termination && aws_instance.node.disable_api_stop
     error_message = "disable_api_termination or disable_api_stop does not reach the instance"
+  }
+}
+
+run "protection_termination_only" {
+  command = plan
+  variables {
+    disable_api_termination = true
+    disable_api_stop        = false
+  }
+  assert {
+    condition     = aws_instance.node.disable_api_termination && !aws_instance.node.disable_api_stop
+    error_message = "disable_api_termination does not set its own attribute alone"
+  }
+}
+
+run "protection_stop_only" {
+  command = plan
+  variables {
+    disable_api_termination = false
+    disable_api_stop        = true
+  }
+  assert {
+    condition     = !aws_instance.node.disable_api_termination && aws_instance.node.disable_api_stop
+    error_message = "disable_api_stop does not set its own attribute alone"
   }
 }
 
@@ -387,6 +433,14 @@ run "target_defaults" {
     condition     = !aws_instance.target[0].disable_api_termination && !aws_instance.target[0].disable_api_stop
     error_message = "a target parent whose key is not locked is protected by default"
   }
+  assert {
+    condition     = aws_instance.target[0].instance_initiated_shutdown_behavior == "stop"
+    error_message = "an OS shutdown on the target parent is not set to stop the instance"
+  }
+  assert {
+    condition     = aws_instance.target[0].force_destroy != true
+    error_message = "force_destroy is set: a delete would turn both protections off"
+  }
 }
 
 run "target_protection" {
@@ -398,6 +452,30 @@ run "target_protection" {
   assert {
     condition     = aws_instance.target[0].disable_api_termination && aws_instance.target[0].disable_api_stop
     error_message = "disable_api_termination or disable_api_stop does not reach the target parent"
+  }
+}
+
+run "target_protection_termination_only" {
+  command = plan
+  variables {
+    disable_api_termination = true
+    disable_api_stop        = false
+  }
+  assert {
+    condition     = aws_instance.target[0].disable_api_termination && !aws_instance.target[0].disable_api_stop
+    error_message = "disable_api_termination does not set its own attribute alone"
+  }
+}
+
+run "target_protection_stop_only" {
+  command = plan
+  variables {
+    disable_api_termination = false
+    disable_api_stop        = true
+  }
+  assert {
+    condition     = !aws_instance.target[0].disable_api_termination && aws_instance.target[0].disable_api_stop
+    error_message = "disable_api_stop does not set its own attribute alone"
   }
 }
 

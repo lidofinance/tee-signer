@@ -208,7 +208,8 @@ jobs:
       - name: no tests
         if: env.CI_AWS_TF != '1'
         run: echo "platform-aws/deploy and its Terraform checks did not change, nothing to test."
-      # main.tf pins no provider version, so terraform init takes the newest.
+      # main.tf sets a lowest provider version and no highest, so terraform
+      # init takes the newest.
       # The cache key is that version.
       - name: provider version
         if: env.CI_AWS_TF == '1'
