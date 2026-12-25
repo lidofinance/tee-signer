@@ -92,7 +92,8 @@
 #
 # On macOS, or any host without these programs: release/release-build-docker.sh
 # DIST runs this lane, with the same settings, in a pinned linux/amd64 build
-# shell (release/build-shell.Dockerfile) that holds the host programs above.
+# shell (release/build-shell.Dockerfile) that holds the host programs above,
+# and the Python packages of az confcom at fixed versions.
 # The host then needs only Docker. On a Mac with Apple silicon that is
 # Docker Desktop with "Use containerd for pulling and storing images" and
 # "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" on, and 8 GB or
@@ -132,7 +133,8 @@ cd "$ROOT"
 [ "${RELEASE_BUILD_SHELL:-}" != 1 ] || [ "${DOCKER_DEFAULT_PLATFORM:-}" = linux/amd64 ] ||
   die "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell, it is '${DOCKER_DEFAULT_PLATFORM:-}' (run the lane with release/release-build-docker.sh)"
 # Outside the shell an exported platform other than amd64 would build the
-# builder image and its runs for that platform.
+# builder image and its runs for that platform. The host checks below
+# also refuse a plain lane on a Docker that is not x86_64.
 case "${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" in
   linux/amd64) ;;
   *) die "DOCKER_DEFAULT_PLATFORM must be unset or linux/amd64, it is '$DOCKER_DEFAULT_PLATFORM'" ;;
@@ -196,6 +198,15 @@ if command -v unshare >/dev/null 2>&1 && ! unshare -rn true >/dev/null 2>&1; the
 fi
 if command -v docker >/dev/null 2>&1; then
   docker buildx version >/dev/null 2>&1 || missing+=("docker buildx not found: install the buildx plugin (docker-buildx-plugin)")
+  # A plain lane names no platform for the builder image and its runs: a
+  # Docker of another arch (DOCKER_HOST, or this userland under emulation)
+  # would make them for that arch. The shell sets the platform instead.
+  if [ "${RELEASE_BUILD_SHELL:-}" != 1 ] && da="$(docker info --format '{{.Architecture}}' 2>/dev/null)"; then
+    case "$da" in
+      x86_64 | amd64) ;;
+      *) missing+=("the Docker daemon is $da: a plain lane needs an x86_64 Docker (release/release-build-docker.sh runs a lane on another)") ;;
+    esac
+  fi
   if ! ds="$(docker info --format '{{json .DriverStatus}}' 2>/dev/null)"; then
     missing+=("docker info failed: is the Docker daemon running and reachable by this user?")
   else case "$ds" in
@@ -288,8 +299,10 @@ c="$CHAIN"
 dist_free
 mkdir -p "$DIST"
 # The lane's own values, which release/measurements.py checks its arguments against.
+# A lane in the build shell names the shell image in a comment line.
 {
   cat "$BUILD/generic$sfx/fingerprints.txt"
+  [ -z "${RELEASE_BUILD_SHELL_ID:-}" ] || echo "# build shell image $RELEASE_BUILD_SHELL_ID"
   echo "variant $IMAGE_VARIANT"
   echo "build_variant $(variant)"
   echo "commit $commit"
@@ -322,7 +335,9 @@ cp "$BUILD/gcp$sfx/runner.inputs" "$DIST/runner-gcp-$c.inputs.txt"
 docker run --rm "$SIGNER_BUILDER_IMAGE" cat /builder-packages.txt >"$DIST/builder-packages-$c.txt"
 # The sums first, then the file: a redirect of the pipe can create
 # SHA256SUMS before the glob runs, which would list the empty file. The
-# lane writes nothing outside DIST.
+# lane writes nothing outside DIST. The file gets its name when it is
+# whole: a lane that stops during the write leaves no SHA256SUMS.
 sums="$(cd "$DIST" && sha256sum -- * | LC_ALL=C sort -k2)"
-printf '%s\n' "$sums" >"$DIST/SHA256SUMS"
+printf '%s\n' "$sums" >"$DIST/.SHA256SUMS.partial"
+mv -f "$DIST/.SHA256SUMS.partial" "$DIST/SHA256SUMS"
 log "release lane done in $(( $(date +%s) - start )) s: $DIST"

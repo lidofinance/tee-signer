@@ -347,7 +347,29 @@ links_refused "a fallback name on another device" gre0@eth0 "$lo"'
 2: gre0@eth0: <NOARP> mtu 1476 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/gre 0.0.0.0 brd 0.0.0.0'
 links_refused "a name that ends in lo" foo-lo "$lo"'
 2: foo-lo: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff'
-if printf '' | links; then bad "links: no output of ip is accepted"; else ok "links: no output of ip is refused"; fi
+links_refused "a name that starts with a fallback name" tunl0x@NONE "$lo"'
+2: tunl0x@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0'
+links_refused "a fallback tunnel with the UP flag and state DOWN" gretap0@NONE "$lo"'
+2: gretap0@NONE: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1462 qdisc noqueue state DOWN mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff'
+links_refused "a fallback tunnel with state DOWN only later in the line" sit0@NONE "$lo"'
+2: sit0@NONE: <NOARP> mtu 1480 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/sit 0.0.0.0 brd 0.0.0.0\    alias x state DOWN y'
+links_refused "a fallback tunnel without a flags field" tunl0@NONE "$lo"'
+2: tunl0@NONE: mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ipip 0.0.0.0 brd 0.0.0.0'
+# A last line without a newline is read too.
+if printf '%s\n%s' "$lo" '2: eth0@if7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default' | links; then
+  bad "links: a last line without a newline is accepted"
+elif grep -q 'link eth0@if7$' "$T/out"; then
+  ok "links: a last line without a newline is refused"
+else
+  bad "links: a last line without a newline is refused without naming eth0@if7"; show
+fi
+if printf '' | links; then
+  bad "links: no output of ip is accepted"
+elif grep -q 'shows no lo' "$T/out"; then
+  ok "links: no output of ip is refused"
+else
+  bad "links: no output of ip is refused without saying that lo is missing"; show
+fi
 
 echo "generic-images-test: $pass passed, $fail failed"
 [ "$fail" = 0 ]

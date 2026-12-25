@@ -171,9 +171,10 @@ t_lane() {
 echo "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
   # FAKE_NO_SHELL_IMAGE: the host has no build shell image yet, so the
-  # wrapper release-build-docker.sh builds it.
+  # wrapper release-build-docker.sh builds it. The image is there after
+  # a build.
   "image inspect")
-    case "$FAKE_NO_SHELL_IMAGE:$*" in ?*:*signer-release-build-shell:*) exit 1 ;; esac
+    case "$FAKE_NO_SHELL_IMAGE:$*" in ?*:*signer-release-build-shell:*) grep -q '^buildx build ' "$DOCKER_LOG" || exit 1 ;; esac
     echo "$FAKE_ID" ;;
   # The active context is FAKE_CONTEXT (default: default).
   # FAKE_CONTEXT_FAIL: docker cannot name it.
@@ -211,7 +212,12 @@ case "$1 $2" in
     : >"$FAKE_BK_STATE" ;;
   "container inspect")
     case "$*" in *State.Running*) echo "$FAKE_BK_REF $FAKE_ID true" ;; *) echo "$FAKE_BK_REF $FAKE_ID" ;; esac ;;
-  "info "*) echo "$FAKE_DRIVER_STATUS" ;;
+  # FAKE_DOCKER_ARCH: the daemon's architecture (default x86_64).
+  "info "*)
+    case "$*" in
+      *Architecture*) echo "${FAKE_DOCKER_ARCH:-x86_64}" ;;
+      *) echo "$FAKE_DRIVER_STATUS" ;;
+    esac ;;
   "run "*)
     [ -n "$FAKE_RUN_OK" ] || exit 97
     case "$*" in
@@ -305,7 +311,7 @@ EOF
     rm -rf "$d/repo"
     mkdir -p "$d/repo/scripts" "$d/repo/release"
     cp "$HERE/../scripts/common.sh" "$d/repo/scripts/"
-    cp "$HERE"/*.sh "$HERE"/*.py "$HERE"/*.Dockerfile "$d/repo/release/"
+    cp "$HERE"/*.sh "$HERE"/*.py "$HERE"/*.Dockerfile "$HERE"/build-shell-requirements.txt "$d/repo/release/"
     cp "$HERE/../.gitignore" "$d/repo/"
     if [ "${1:-}" = full ]; then
       mkdir -p "$d/repo/platform-azure/deploy" "$d/repo/sub"
@@ -453,23 +459,71 @@ EOF
   lane "release-build: refuses a host that is not x86_64" stop FAKE_UNAME=aarch64
   says "release-build: says the lane needs an x86_64 host" "build host must be x86_64 \(arm64 images are cross-built\)"
   # In the build shell (release/release-build-docker.sh) the kernel may be
-  # an arm64 host's under amd64 emulation: the lane goes by the shell's own
-  # programs (bash's HOSTTYPE), which are amd64 here.
+  # an arm64 host's under amd64 emulation: the lane goes by the machine the
+  # shell's bash was built for (BASH_VERSINFO), and not by HOSTTYPE, which
+  # bash takes from the environment. The stubs cannot change that machine,
+  # so these cases depend on the bash of the test host.
   # The lane's Docker steps name no platform, and the Docker of an arm64
   # host would run them as arm64: the shell sets DOCKER_DEFAULT_PLATFORM,
   # and the lane refuses a shell without it.
+  if [ "${BASH_VERSINFO[5]%%-*}" = x86_64 ]; then
+    repo
+    lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
+    repo
+    lane "release-build: the build shell does not read HOSTTYPE" run HOSTTYPE=aarch64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
+    repo
+    lane "release-build: refuses a build shell without DOCKER_DEFAULT_PLATFORM" stop FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
+    says "release-build: names DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell"
+    repo
+    lane "release-build: refuses a build shell with another DOCKER_DEFAULT_PLATFORM" stop RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/arm64
+    says "release-build: names the build shell's DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64 in the build shell"
+    # The Docker of the build shell may be an arm64 one.
+    repo
+    lane "release-build: takes an arm64 Docker in the build shell" run RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64 FAKE_DOCKER_ARCH=aarch64
+  else
+    echo "skip  release-build: the amd64 build shell cases (the bash of this host is ${BASH_VERSINFO[5]%%-*}, not x86_64)"
+    repo
+    lane "release-build: refuses a build shell that is not x86_64, whatever HOSTTYPE says" stop HOSTTYPE=x86_64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
+    says "release-build: says the lane needs an x86_64 host in the shell too" "build host must be x86_64"
+  fi
   repo
-  lane "release-build: takes an arm64 kernel in the amd64 build shell" run FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64
-  repo
-  lane "release-build: refuses a build shell without DOCKER_DEFAULT_PLATFORM" stop FAKE_UNAME=aarch64 RELEASE_BUILD_SHELL=1
-  says "release-build: names DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be linux/amd64"
-  repo
-  lane "release-build: refuses a build shell with another DOCKER_DEFAULT_PLATFORM" stop RELEASE_BUILD_SHELL=1 DOCKER_DEFAULT_PLATFORM=linux/arm64
   lane "release-build: refuses a plain run with another DOCKER_DEFAULT_PLATFORM" stop DOCKER_DEFAULT_PLATFORM=linux/arm64
+  says "release-build: names the plain run's DOCKER_DEFAULT_PLATFORM" "DOCKER_DEFAULT_PLATFORM must be unset or linux/amd64"
+  # A plain lane names no platform for its Docker steps: on an arm64 Docker
+  # (an amd64 userland under emulation, DOCKER_HOST) they would be arm64.
+  repo
+  lane "release-build: refuses a plain run on an arm64 Docker" stop FAKE_DOCKER_ARCH=aarch64
+  says "release-build: says a plain lane needs an x86_64 Docker" "the Docker daemon is aarch64"
   if grep -qE '^(ENV| ) *DOCKER_DEFAULT_PLATFORM=linux/amd64( |$)' "$HERE/build-shell.Dockerfile"; then
     ok "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
   else
     bad "build shell: the image sets DOCKER_DEFAULT_PLATFORM=linux/amd64"
+  fi
+  # The Python packages of the az confcom extension: every one is in
+  # build-shell-requirements.txt with its version and a sha256, pip takes
+  # them with --require-hashes, and the extension installs with no network
+  # and no index, so it gets those files and no others.
+  local reqs="$HERE/build-shell-requirements.txt" shell_df="$HERE/build-shell.Dockerfile" n_req=0 bad_req=""
+  if [ -f "$reqs" ]; then
+    n_req="$(grep -cvE '^(#|$)' "$reqs" || true)"
+    bad_req="$(grep -vE '^(#|$)' "$reqs" | grep -vE '^[a-z0-9_.-]+==[0-9][0-9a-z.]* --hash=sha256:[0-9a-f]{64}$' || true)"
+  fi
+  if [ "$n_req" -gt 0 ] && [ -z "$bad_req" ]; then
+    ok "build shell: every Python package has a version and a sha256 ($n_req)"
+  else
+    bad "build shell: every Python package has a version and a sha256 ($n_req lines): $bad_req"
+  fi
+  if grep -q -- '--require-hashes' "$shell_df" && grep -q 'build-shell-requirements.txt' "$shell_df"; then
+    ok "build shell: pip takes the packages with --require-hashes"
+  else
+    bad "build shell: pip takes the packages with --require-hashes"
+  fi
+  local add_step
+  add_step="$(awk '/^RUN/ { step = "" } { step = step "\n" $0 } /az extension add/ { print step }' "$shell_df")"
+  if printf '%s' "$add_step" | grep -q -- '^RUN --network=none' && printf '%s' "$add_step" | grep -q 'PIP_NO_INDEX=1'; then
+    ok "build shell: the confcom extension installs with no network and no index"
+  else
+    bad "build shell: the confcom extension installs with no network and no index"
   fi
   # The wrapper release-build-docker.sh with the docker stub: the stub has
   # the shell image (image inspect) and logs the docker run of the shell.
@@ -495,6 +549,41 @@ EOF
   shell_arg "build shell: the shell runs as linux/amd64" yes "--platform linux/amd64"
   shell_arg "build shell: the shell's Docker steps default to linux/amd64" yes "-e DOCKER_DEFAULT_PLATFORM=linux/amd64"
   shell_arg "build shell: the lane gets CHAIN" yes "-e CHAIN"
+  # Ctrl-C and docker stop must end the lane's running step: an init
+  # passes the signal to the lane's process group.
+  shell_arg "build shell: the shell runs under an init" yes "--init"
+  shell_arg "build shell: the init signals the lane's process group" yes "-e TINI_KILL_PROCESS_GROUP=1"
+  # The shell image runs by its id, which the wrapper prints and hands to
+  # the lane for the fingerprints file. RELEASE_SHELL_ID pins it.
+  shell_arg "build shell: the shell runs by its image id" yes "$id bash -c"
+  shell_arg "build shell: the lane gets the shell image id" yes "-e RELEASE_BUILD_SHELL_ID=$id"
+  says "build shell: the wrapper prints the shell image id" "build shell image signer-release-build-shell:[0-9a-f]{16} \($id\)"
+  shell_run "build shell: the wrapper takes the shell image of RELEASE_SHELL_ID" RELEASE_SHELL_ID="$id"
+  local rc=0
+  : >"$TMP/docker.log"
+  (cd "$d/repo" && env -u BUILDKIT_BUILDER DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" RELEASE_SHELL_ID="$other" \
+    PATH="$hostbin" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && grep -q "not RELEASE_SHELL_ID $other" "$TMP/out" && ! grep -q '^run ' "$TMP/docker.log"; then
+    ok "build shell: the wrapper refuses a shell image of another id than RELEASE_SHELL_ID"
+  else
+    bad "build shell: the wrapper refuses a shell image of another id than RELEASE_SHELL_ID (exit $rc): $(tail -n 2 "$TMP/out")"
+  fi
+  # The image tag covers every file the image is built from: the Dockerfile
+  # and the list of Python packages.
+  local tag1 tag2
+  shell_tag() { sed -n 's/^image inspect.* signer-release-build-shell:\([0-9a-f]*\)$/\1/p' "$TMP/docker.log" | head -n 1; }
+  tag1="$(shell_tag)"
+  echo "# changed" >>"$d/repo/release/build-shell-requirements.txt"
+  git -C "$d/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -a -m t2
+  shell_run "build shell: the wrapper runs after a change to the package list"
+  tag2="$(shell_tag)"
+  if [ -n "$tag1" ] && [ -n "$tag2" ] && [ "$tag1" != "$tag2" ]; then
+    ok "build shell: a change to the package list changes the image tag"
+  else
+    bad "build shell: a change to the package list changes the image tag ('$tag1', '$tag2')"
+  fi
+  repo
+  shell_run "build shell: the wrapper runs the lane in the shell again" CHAIN=hoodi IMAGE_VARIANT=test
   # The shell mounts DIST, not the folder that holds it: that folder may
   # be the caller's home, or /opt or /usr/local, whose mount would hide the
   # shell's own programs.
@@ -522,7 +611,7 @@ EOF
   shell_run "build shell: the wrapper builds a missing shell image in the context default" FAKE_NO_SHELL_IMAGE=1
   shell_builder "build shell: the build uses the builder of the context default" default
   # Without the name of the active context the wrapper stops before a build.
-  local rc=0
+  rc=0
   : >"$TMP/docker.log"
   (cd "$d/repo" && env -u BUILDKIT_BUILDER DOCKER_LOG="$TMP/docker.log" FAKE_ID="$id" FAKE_NO_SHELL_IMAGE=1 FAKE_CONTEXT_FAIL=1 \
     PATH="$hostbin" bash "$d/repo/release/release-build-docker.sh" "$d/shell-out/dist") >"$TMP/out" 2>&1 || rc=$?
@@ -558,6 +647,16 @@ EOF
   lane "release-build: a full lane with stubs gets to its end" end FAKE_RUN_OK=1
   dropped "release-build: removes its builder at its end"
   if [ "$(grep -c '\.spdx\.json$' "$d/dist/SHA256SUMS" 2>/dev/null)" = 8 ]; then ok "release-build: DIST lists 8 SBOMs"; else bad "release-build: DIST lists 8 SBOMs: $(tail -n 2 "$TMP/out")"; fi
+  if grep -q '^# build shell' "$d"/dist/fingerprints-*.txt; then bad "release-build: a plain lane names a build shell image"; else ok "release-build: a plain lane names no build shell image"; fi
+  # A lane in the build shell names the shell image in a comment line of
+  # the fingerprints file (release/compare.sh skips comment lines).
+  repo full
+  lane "release-build: a full lane with the id of a build shell image" end FAKE_RUN_OK=1 RELEASE_BUILD_SHELL_ID="$other"
+  if grep -qxF "# build shell image $other" "$d"/dist/fingerprints-*.txt; then
+    ok "release-build: the fingerprints file names the build shell image"
+  else
+    bad "release-build: the fingerprints file names the build shell image"
+  fi
   repo full
   rm -rf "$d/empty-dist" && mkdir -p "$d/empty-dist"
   dist="$d/empty-dist"
@@ -907,6 +1006,20 @@ EOF
   fi
   if [ -n "$name" ] && grep -qxF "buildx rm $name" "$lg"; then ok "buildkit: the builder is removed after a run that succeeds"; else bad "buildkit: the builder is removed after a run that succeeds: $(cat "$lg")"; fi
   gone "buildkit: no builder is left after a run that succeeds"
+  # In the build shell every run has the same pid: the name gets a random
+  # part, so two runs that start in one second do not share a builder.
+  local name2
+  fresh
+  expect "buildkit: pinned_builder makes a fresh builder in the build shell" 0 pinned BK_DIR="$bk" BK_LOG="$lg" RELEASE_BUILD_SHELL=1
+  name="$(sed -n 's/^builder=//p' "$TMP/out")"
+  expect "buildkit: pinned_builder makes a second builder in the build shell" 0 pinned BK_DIR="$bk" BK_LOG="$lg" RELEASE_BUILD_SHELL=1
+  name2="$(sed -n 's/^builder=//p' "$TMP/out")"
+  if [[ "$name" =~ -p[0-9]+-r[0-9a-f]{8}$ ]] && [[ "$name2" =~ -p[0-9]+-r[0-9a-f]{8}$ ]] && [ "${name##*-r}" != "${name2##*-r}" ]; then
+    ok "buildkit: a builder of the build shell has a random part in its name"
+  else
+    bad "buildkit: a builder of the build shell has a random part in its name ('$name', '$name2')"
+  fi
+  gone "buildkit: no builder is left after the runs in the build shell"
   fresh
   expect "buildkit: a run that fails after pinned_builder" 1 pinned BK_DIR="$bk" BK_LOG="$lg" PINNED_EXIT=3
   gone "buildkit: no builder is left after a run that fails"

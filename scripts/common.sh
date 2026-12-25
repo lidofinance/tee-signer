@@ -90,8 +90,9 @@ TERRAFORM_IMAGE="hashicorp/terraform:1.16.3"
 # The machine the build's own programs run as. In the release build shell
 # (RELEASE_BUILD_SHELL, release/build-shell.Dockerfile) that is the shell's
 # arch, which bash was built for: under amd64 emulation on an arm64 host
-# the kernel's uname -m can say aarch64.
-if [ "${RELEASE_BUILD_SHELL:-}" = 1 ]; then HOST_ARCH="$HOSTTYPE"; else HOST_ARCH="$(uname -m)"; fi
+# the kernel's uname -m can say aarch64. BASH_VERSINFO is read-only and
+# bash does not take it from the environment, as it does HOSTTYPE.
+if [ "${RELEASE_BUILD_SHELL:-}" = 1 ]; then HOST_ARCH="${BASH_VERSINFO[5]%%-*}"; else HOST_ARCH="$(uname -m)"; fi
 case "$HOST_ARCH" in
   x86_64|amd64) HOST_ARCH=x86_64 ;;
   aarch64|arm64) HOST_ARCH=aarch64 ;;
@@ -282,21 +283,35 @@ log() { printf '[cloud] %s\n' "$*" >&2; }
 
 # offline_links: reads the output of "ip -o link" on stdin. Passes when the
 # links are lo and nothing else but the kernel's fallback tunnel devices,
-# each down. A kernel with the tunnel modules built in or loaded (the
+# each without the UP flag and in the state DOWN. A kernel with the tunnel
+# modules built in or loaded (the
 # linuxkit kernel of Docker Desktop) puts those in every new network
 # namespace, unless net.core.fb_tunnels_only_for_init_net is set. They are
 # named NAME@NONE, have no peer and carry no traffic while down. The names
 # are those of net/ipv4/{ipip,ip_gre,ip_vti}.c and
 # net/ipv6/{sit,ip6_tunnel,ip6_gre,ip6_vti}.c. Any other link fails, with a
-# message that names it, and so does input without lo.
+# message that names it, and so does input without lo. A line is
+# "N: NAME: <FLAGS> ... state STATE ...": the flags are the third field and
+# the state is the word after the first "state". A last line without a
+# newline is read too.
 offline_links() {
-  local idx name rest lo=""
-  while read -r idx name rest; do
+  local idx name flags rest lo="" state i
+  local -a words
+  while read -r idx name flags rest || [ -n "$idx" ]; do
     name="${name%:}"
     case "$name" in
       lo) lo=1; continue ;;
       tunl0@NONE | gre0@NONE | gretap0@NONE | erspan0@NONE | ip_vti0@NONE | ip6_vti0@NONE | sit0@NONE | ip6tnl0@NONE | ip6gre0@NONE)
-        case " $rest " in *" state DOWN "*) continue ;; esac ;;
+        state=""
+        read -ra words <<<"$rest"
+        for ((i = 0; i + 1 < ${#words[@]}; i++)); do
+          [ "${words[$i]}" != state ] || { state="${words[$((i + 1))]}"; break; }
+        done
+        case "$flags" in
+          "<"*">")
+            flags=",${flags:1:${#flags}-2},"
+            case "$flags" in *,UP,*) ;; *) [ "$state" != DOWN ] || continue ;; esac ;;
+        esac ;;
     esac
     echo "the namespace has the link $name" >&2
     return 1
@@ -305,7 +320,9 @@ offline_links() {
 }
 
 # offline_run CMD...: runs CMD in a new network namespace (unshare -rn)
-# that has no link to anything: lo and the links offline_links accepts.
+# that has no network link out: lo and the links offline_links accepts.
+# The namespace does not cut a UNIX socket that has a path: CMD still
+# reaches the Docker socket, and the Docker daemon is not in the namespace.
 offline_run() {
   # shellcheck disable=SC2016 # the inner script's "$@", expanded by the inner bash
   unshare -rn bash -c "$(declare -f offline_links)"'
@@ -461,6 +478,11 @@ pinned_builder() {
   fi
   drop_stale_builders
   name="$BUILDKIT_PREFIX-$(date -u +%Y%m%d-%H%M%S)-b$(boot_tag)-p$$"
+  # The build shell has its own PID namespace, so every shell run has the
+  # same pid there: a random part keeps two runs that start in one second
+  # on one Docker apart. drop_stale_builders does not match such a name;
+  # the pid in it says nothing outside its shell.
+  [ "${RELEASE_BUILD_SHELL:-}" != 1 ] || name="$name-r$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   # Set before the create: drop_builder removes a builder that was made
   # but did not start.
   BUILDKIT_BUILDER="$name" BUILDKIT_OWNER=$$

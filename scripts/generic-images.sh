@@ -46,7 +46,9 @@
 #   Azure  platform-azure/deploy/build-image.sh, then deploy.sh policy
 #          in a network namespace with no link out (offline_run in
 #          scripts/common.sh): az confcom reads the local images and
-#          cannot reach a registry. The group
+#          cannot reach a registry itself. It still reaches the Docker
+#          daemon through its socket, and asks it to pull an image the
+#          daemon does not have. The group
 #          is the runner alone (aci-template.json). STDIO=enable: a test
 #          image (the group's logs are readable); production uses
 #          STDIO=disable, another policy

@@ -8,8 +8,9 @@
 #
 # Pinned like release/builder.Dockerfile: the base image by digest, the
 # Debian packages by a snapshot.debian.org date, every download by
-# sha256. Not pinned: the Python packages pip resolves for the confcom
-# wheel (as deploy.sh confcom-install does on a host).
+# sha256. The Python packages of the confcom wheel are those of
+# build-shell-requirements.txt, each with its version and sha256. On a
+# host, deploy.sh confcom-install lets pip pick their versions.
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
 ARG SNAPSHOT=20261101T000000Z
@@ -55,9 +56,26 @@ ADD --checksum=sha256:${AZ_SHA256} https://packages.microsoft.com/repos/azure-cl
 ADD --checksum=sha256:${CONFCOM_SHA256} https://azcliprod.blob.core.windows.net/cli-extensions/confcom-${CONFCOM_VERSION}-py3-none-any.whl /tmp/confcom-${CONFCOM_VERSION}-py3-none-any.whl
 ENV AZURE_EXTENSION_DIR=/opt/az-extensions \
     AZURE_CORE_COLLECT_TELEMETRY=false
+# The Python packages the confcom wheel needs. pip downloads exactly the
+# files of build-shell-requirements.txt and checks each sha256
+# (--require-hashes, --no-deps: a package that is not in the list is not
+# fetched).
+COPY build-shell-requirements.txt /tmp/confcom-requirements.txt
 RUN dpkg -i /tmp/az.deb && rm /tmp/az.deb \
- && AZURE_CONFIG_DIR=/tmp/az-install az extension add --source /tmp/confcom-${CONFCOM_VERSION}-py3-none-any.whl --yes \
- && rm -rf /tmp/az-install /tmp/confcom-*.whl \
+ && /opt/az/bin/python3 -I -m pip download --disable-pip-version-check --no-cache-dir \
+      --require-hashes --no-deps --only-binary=:all: \
+      -r /tmp/confcom-requirements.txt -d /tmp/confcom-wheels
+# az extension add runs pip, which finds the wheel's dependencies in that
+# folder: the step has no network and pip has no index. A dependency that
+# is not in the list fails the step. The last check: the extension holds
+# the packages of the list at those versions and no other.
+RUN --network=none \
+    PIP_NO_INDEX=1 PIP_FIND_LINKS=/tmp/confcom-wheels AZURE_CONFIG_DIR=/tmp/az-install \
+    az extension add --source /tmp/confcom-${CONFCOM_VERSION}-py3-none-any.whl --yes \
+ && want="$(sed -n 's/^\([a-z0-9_.-]*==[^ ]*\) .*/\1/p' /tmp/confcom-requirements.txt | LC_ALL=C sort)" \
+ && got="$(cd "$AZURE_EXTENSION_DIR/confcom" && ls -d *.dist-info | sed 's/\.dist-info$//; s/-\([^-]*\)$/==\1/' | tr 'A-Z' 'a-z' | grep -v '^confcom==' | LC_ALL=C sort)" \
+ && { [ "$got" = "$want" ] || { echo "the confcom extension holds:"; echo "$got"; echo "build-shell-requirements.txt lists:"; echo "$want"; exit 1; }; } \
+ && rm -rf /tmp/az-install /tmp/confcom-*.whl /tmp/confcom-wheels /tmp/confcom-requirements.txt \
  && chmod -R a+rX "$AZURE_EXTENSION_DIR" \
  && chmod a+x "$AZURE_EXTENSION_DIR"/confcom/azext_confcom/bin/dmverity-vhd \
  && test "$(az extension show -n confcom --query version -o tsv)" = "$CONFCOM_VERSION"
