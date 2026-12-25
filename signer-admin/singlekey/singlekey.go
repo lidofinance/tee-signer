@@ -1,7 +1,8 @@
 // Package singlekey is the operator tools' rule for a single-node (1 of 1)
 // signer on Azure: the tools make its setup, draft, assemble and send an
 // import order to it, and deploy it, only when the operator accepts the
-// risk on the command line, as they do for GCP.
+// risk on the command line. The tools ask for the same acceptance as for
+// GCP; on Azure the runner does not enforce it.
 //
 // The rule is in the tools, not in the setup. A setup holds no acceptance
 // for Azure, and a runner applies no rule of this kind there: it takes
@@ -14,7 +15,7 @@
 //
 // A threshold signer and a dv_share signer hold shares, never a whole
 // key, so the rule does not apply to them. It applies on every chain,
-// test chains included, as the GCP rule does.
+// test chains included.
 package singlekey
 
 import (
@@ -36,7 +37,7 @@ const AzureWarning = "a single-node (1 of 1) signer on Azure puts the whole vali
 	"use a threshold setup whose signers have separate administrators, or accept it with the flag"
 
 // AzureFlagUsage is the usage text of the flag in every tool.
-const AzureFlagUsage = "accept that an Azure signer holds keys alone (1 of 1); UNSAFE: " + AzureWarning
+const AzureFlagUsage = "accept that an Azure signer holds keys alone (1 of 1); the operator tools ask for it, the runner does not enforce it; UNSAFE: " + AzureWarning
 
 // OnAzure reports whether s is the setup of a single-node Azure signer.
 func OnAzure(s *setupwire.Setup) bool {

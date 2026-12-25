@@ -184,8 +184,9 @@ func cmdSetup(args []string, out io.Writer) error {
 		}
 		setups[0].Platform.SealingKeyRelease.UnsafeSingleKeyAccepted = true
 	}
-	// -allow-azure-unsafe-single-key is the same acceptance for a
-	// single-mode Azure file (singlekey.CheckSetup). It writes nothing into
+	// With -allow-azure-unsafe-single-key the tools ask for the same
+	// acceptance for a single-mode Azure file (singlekey.CheckSetup); the
+	// runner does not enforce it there. It writes nothing into
 	// the setup: an Azure setup has no such key, and the runner has no such
 	// rule, so the acceptance is this command line and the WARNING below.
 	for _, s := range setups {

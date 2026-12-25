@@ -22,8 +22,9 @@ state bucket. See
 
 On Azure the operator tools also refuse a signer that holds a key alone
 (1 of 1) unless the operator accepts the risk, with
-`-allow-azure-unsafe-single-key`, the same rule as on GCP: such a signer
-puts the whole validator key under one cloud account. Use a threshold
+`-allow-azure-unsafe-single-key`. The operator tools ask for the same
+acceptance as on GCP; on Azure the runner does not enforce it. Such a
+signer puts the whole validator key under one cloud account. Use a threshold
 setup whose signers have separate administrators, or accept it with the
 flag. See
 [platform-azure/deploy/README.md](platform-azure/deploy/README.md#single-node-signer),

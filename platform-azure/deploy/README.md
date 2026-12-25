@@ -90,8 +90,8 @@ both commands ("[Single-node signer](#single-node-signer)").
 > signers have separate administrators, where one account holds one
 > share, or accept it with the flag below.
 
-The rule is in the operator tools, on every chain, test chains included,
-as the GCP rule is. Each of these refuses a single-mode Azure setup, or an
+The operator tools ask for the acceptance on every chain, test chains
+included; on Azure the runner does not enforce it. Each of these refuses a single-mode Azure setup, or an
 import order to its signer, without the acceptance, and prints a WARNING
 line with it:
 

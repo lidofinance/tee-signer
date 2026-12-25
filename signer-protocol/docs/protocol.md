@@ -605,7 +605,8 @@ key; a GCP runner logs it at start and at every 1 of 1 import.
 `signer-admin import-draft` drafts a 1 of 1 order to a GCP signer only
 with `-allow-gcp-unsafe-single-key` and prints the WARNING line, and
 `show` of that order prints it to each approver before `sign`.
-On Azure the operator tools apply the same rule: a 1 of 1 signer puts
+On Azure the operator tools ask for the same acceptance, and the runner
+does not enforce it: a 1 of 1 signer puts
 the whole validator key under one cloud account, so the operator uses a
 threshold setup whose signers have separate administrators, or accepts
 it with a flag. The acceptance is in the tools only. The setup

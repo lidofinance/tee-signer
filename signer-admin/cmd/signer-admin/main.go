@@ -29,11 +29,13 @@
 //	    WARNING line; on mainnet one with unsafe_single_key_accepted also
 //	    needs sealing_key_release.no_lock_accepted, or its runner does not
 //	    start, so it is refused without it.
-//	    -allow-azure-unsafe-single-key: the same acceptance for the
-//	    single-mode setup of a one-signer Azure cluster, refused without
-//	    it (singlekey.AzureWarning). It writes nothing into the setup: an
-//	    Azure setup has no key for it and the runner no such rule, so
-//	    import-draft, assemble and import ask for the flag again. It is
+//	    -allow-azure-unsafe-single-key: the operator tools ask for the
+//	    same acceptance for the single-mode setup of a one-signer Azure
+//	    cluster and refuse it without the flag (singlekey.AzureWarning);
+//	    on Azure the runner does not enforce it. It writes nothing into
+//	    the setup: an Azure setup has no key for it and the runner no
+//	    such rule, so import-draft, assemble and import ask for the flag
+//	    again. It is
 //	    refused for a threshold or dv_share file and for a signer that is
 //	    not on Azure. The commands that only read, config updates and
 //	    exits of a signer that already runs 1 of 1 on Azure need no flag.
