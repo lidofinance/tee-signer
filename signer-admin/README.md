@@ -53,7 +53,7 @@ signer-admin proof-verify -challenge challenge.json -proof proof.json -keys keys
 `attest-proof` connects to each signer of `cluster.json` with the usual checks ([Image pin](#image-pin)), sends IDENTITY and ATTEST with the nonce and PUBLIC_KEYS, and stores the raw answers. It then adds what belongs to these signers, and nothing else:
 
 - the public form of each signer's setup, from the setup files `cluster.json` names: the policy values with their salts and `platform_commitment`, the salted hash of the private part;
-- `-orders DIR` (needed when a signer holds keys): the signed import orders whose target is one of these setups. Left out, with a note: an order that names a key its signer does not hold, a second copy, and a copy whose approver signatures do not verify when a complete copy is there;
+- `-orders DIR` (needed when a signer holds keys): the signed import orders whose target is one of these setups. Left out, with a note: an order that names a key its signer does not hold, a second copy, and a copy whose approver signatures do not verify when a complete copy is there. A `dv_share` signer lists share keys, so its orders are matched through `-split`: an order stays in only if each validator it names has commitments in a split file, with the hash the order names, whose value at the order's share index is a share key the signer holds;
 - from the cluster's `updates` folder: the bodies, without signatures, of the locked updates on each signer's chain, from the version in force back to the setup, and of a locked update that waits. Updates of another cluster, open updates and updates that are on no signer's chain are left out;
 - `-split FILE` (repeat it; needed for keys that are split): the commitments of the keys the signers hold, from a split file of `split` or `dv-split`, not its signer names. Keys that a single-mode signer holds whole need none. Two files that give a held key different commitments are refused, with the key and both files.
 
@@ -95,7 +95,11 @@ Then, over the whole file, the key rule. A signer counts for it only if its atte
 
 The file gives a signer no name. The report calls them `signer 1`, `signer 2` by their place in the file, with the share index found for each.
 
-Each line says OK, FAIL, WARN or INFO. Any FAIL gives a non-zero exit. A WARN does not, so read the counts in the last line: a result can be OK with keys that are shown and not proven. `-json` prints the report as JSON. `-jwks ISSUER=FILE` uses a saved key set for MAA or Google tokens and fetches nothing.
+Each line says OK, FAIL, WARN or INFO. Any FAIL gives a non-zero exit. A WARN does not, so read the counts in the last line: a result can be OK with keys that are shown and not proven. A failed result is also printed to stderr, as `signer-admin: proof-verify: RESULT: FAIL (N checks failed)`, so it shows when the report goes to a file or a pager. `-json` prints the report as JSON.
+
+The report prints values of the proof file and of the cloud documents. Each stays on its own line, and a character that is not printable is written as an escape such as `\n` or `\u001b`. A value longer than 1024 bytes is cut in the text report and ends with `... (cut, N bytes)`, and runs of spaces in it print as one; `-json` has the whole value. A long line can still wrap on a terminal, so a row in the middle of the report may begin with text from the file. Only the last line and the exit status give the result. Script against the exit status or `-json`, not against the text.
+
+A proof file may have at most 1024 signers, 1024 setups, 4096 updates, 65536 orders and 1048576 commitment lists, with 1048576 commitments in all; a file with more is refused before it is read. Entries of one list that fail in the same way get 8 lines and a count. A runner that the file shows a second time fails at that line and is not checked further. `-jwks ISSUER=FILE` uses a saved key set for MAA or Google tokens and fetches nothing.
 
 ### What the proof reveals
 
@@ -103,7 +107,7 @@ The operator sends the file, so it should know what is in it.
 
 In the file:
 
-- the cloud's own documents, as the cloud signed them. Nobody can cut fields out of them. A Nitro document names the EC2 instance ID of the parent and, through its certificates, the region. A Google token names the project ID and number, the zone, the VM name and ID, the service account email and the image reference with its registry path, digest (`image_digest`) and ID (`image_id`). It also carries the container's arguments (`submods.container.args`) and its environment (`submods.container.env`), which holds `HOSTNAME`, the container's host name. An MAA token names the attestation provider;
+- the cloud's own documents, as the cloud signed them. Nobody can cut fields out of them. A Nitro document names the EC2 instance ID of the parent and, through its certificates, the region. It also carries PCR3, the SHA-384 hash of the ARN of the parent's IAM role, without a salt. The ARN is the AWS account ID and the role name, so a reader who knows or guesses the role name (the default is `signer-parent`) can try the account IDs until the hash fits. Count the account ID and the role as disclosed. A Google token names the project ID and number, the zone, the VM name and ID, the service account email and the image reference with its registry path, digest (`image_digest`) and ID (`image_id`). Its audience (`aud`) is the setup's `attest_audience`. It also carries the container's arguments (`submods.container.args`) and its environment (`submods.container.env`), which holds `HOSTNAME`, the container's host name. An MAA token names the attestation provider;
 - from each signer: the setup state (hashes, config versions, number of keys), its HPKE import key and the hash of its TLS key, both made new at every start, and the validator keys with the share keys;
 - each signer's setup in its public form: `cluster_id`, the chain, the safety values, and both config groups with their salts. The locked group has the approver public keys, fee recipients and allowed images. The open group has the fork schedule, the hashes of revoked client certificates and the added time servers, as the setup set them. With the salts a reader can prove these values to others;
 - the signed import orders for these signers: validator keys, the split, commitment hashes and approver signatures;
@@ -113,14 +117,16 @@ In the file:
 
 Not in the file:
 
-- the setup's private part: signer name, client CA, store and vault names, KMS key ID. Only `platform_commitment`, a salted hash of it, is there;
+- the setup's private part: signer name, client CA, store and vault names, KMS key ID. Only `platform_commitment`, a salted hash of it, is there. The cloud documents still show two things of it: a Google token's `aud` is `attest_audience`, and on AWS the account ID in the key's ARN is the one PCR3 leads to when the key is in the parent's account;
 - the addresses and ports the tool connects to;
 - client certificates and keys;
 - the signer names of `cluster.json` and of the split file;
 - anything of another cluster whose files lie in the same folders;
 - key shares or any other secret.
 
-The cloud documents still tie a signer to an AWS instance or a GCP project, and a Google token carries the container's host name. An operator that will not share that cannot give this proof.
+The cloud documents still tie a signer to an AWS account and instance or a GCP project, and a Google token carries the container's host name. An operator that will not share that cannot give this proof. `attest-proof` prints a note about PCR3 when a signer is on AWS.
+
+For a new AWS node, a `parent_role_name` with a random suffix keeps the account ID from being found this way. Do not rename the role of a running node: the name is in PCR3, and the key policy names PCR3.
 
 ### What a passing report does not show
 
@@ -173,7 +179,7 @@ signer-admin split -keystores DIR -password-file FILE -t T -n N -signers NAME,..
 - t and n must pass the threshold rule of `-chain` (default mainnet), as `import-draft` checks it. On a prod chain a split needs 2t - n >= 2 (`governance/setupwire/threshold.go`). 2 of 2 passes but stops signing when any signer is down; 3 of 4 is the smallest that keeps signing with one signer down. Signers upgrade one at a time ([docs/upgrade.md](../docs/upgrade.md#rules), "Rules"). A larger margin (n - t >= 2, for example 4 of 6) lets one signer be upgraded or restarted while another is down; with n - t = 1, a second fault during an upgrade stops signing. The prod rule keeps a slashable pair out against one faulty or rogue signer, not two ([signer-protocol/docs/protocol.md](../signer-protocol/docs/protocol.md#key-rule-lock)).
 - For a single-node signer, `-t 1 -n 1 -signers NAME` writes each whole key as the share of index 1. The signer's setup must say `signing_mode = single`; on GCP it must also accept the risk (`sealing_key_release.unsafe_single_key_accepted`), and `import-draft` needs `-allow-gcp-unsafe-single-key`. On Azure `setup`, `import-draft`, `assemble` and `import` need `-allow-azure-unsafe-single-key`. `split` itself reads no setup and knows no platform, so it asks for neither. It misses duties for the restart floor of every restart ([docs/upgrade.md](../docs/upgrade.md#downtime-per-signer), "Downtime per signer"), about 20 to 25 minutes on mainnet.
 - With `-expect`, a file of one `0x` pubkey per line, split takes exactly these keys in that order and refuses any other. Without it, split takes every keystore in the folder and prints the list.
-- `-out` must be a new folder on tmpfs. Swap must be off (`swapoff -a`): split refuses to run when `/proc/swaps` lists a swap device or cannot be read, because tmpfs pages and the heap can reach the swap disk. `-allow-swap` goes on with a warning, for zram or an encrypted swap device.
+- `-out` must be a new folder on tmpfs (Linux; for a Mac see [On macOS](#on-macos)). Swap must be off (`swapoff -a`): split refuses to run when `/proc/swaps` lists a swap device or cannot be read, because tmpfs pages and the heap can reach the swap disk. `-allow-swap` goes on with a warning, for zram or an encrypted swap device. On macOS split checks that swap is encrypted instead.
 - split turns core dumps off (`RLIMIT_CORE` 0, not dumpable) and locks its memory in RAM when the locked memory limit is unlimited (root, or `ulimit -l unlimited`); otherwise it warns and runs unlocked. Do not suspend or hibernate the machine while split runs or while the tmpfs folder exists: hibernation writes RAM to disk whatever `/proc/swaps` says.
 
 split checks each keystore's checksum and that the secret gives the keystore's pubkey. It checks each share against the Feldman commitments and that t shares recover each key, then reads its outputs back with the readers of `import-draft` and `import`. It writes:
@@ -222,6 +228,46 @@ A share that one runner may hold must not be loaded in another signer while the 
 4. If the first runner ever had the key loaded, or that cannot be ruled out, it may have signed with it. Then import the share in the other signer only with the key's signing history: an EIP-3076 interchange exported from the validator client's slashing protection after the stop (`import -interchange FILE`).
 
 Start the first runner again only after step 2 or 3 is settled for every key.
+
+### On macOS
+
+`split` and `import` also run on a Mac, Apple silicon or Intel. The steps above stay the same; this section lists what differs. Build with the Xcode command line tools and Go: `make admin` in the repo root writes `build/<arch>/bin/signer-admin`. No other part of this repo builds on macOS. The linker warns `ignoring duplicate libraries: '-lblst'`: each Go package that uses blst names it, and the warning is harmless.
+
+Prepare the offline Mac:
+
+- Turn FileVault on (System Settings, Privacy & Security). `fdesetup status` must print `FileVault is On.` macOS encrypts swap by itself. Sleep can write the RAM to the disk as a hibernation image, and only FileVault protects that image with your password. signer-admin does not check FileVault.
+- Turn Wi-Fi and Bluetooth off and unplug the network cable.
+- Keep the Mac awake while split runs and while the RAM disk exists. Plug in the charger, keep the lid open and run `caffeinate -i` in a second terminal. `caffeinate -i` stops idle sleep only: closing the lid, the power button or an empty battery still put the Mac to sleep.
+- Turn the hibernation image off for the session, so that a sleep writes no RAM to the disk. `pmset -g custom` prints the settings of both power sources (`Battery Power` and `AC Power`): note `hibernatemode`, `standby` and `autopoweroff` of each. Then run `sudo pmset -a hibernatemode 0 standby 0 autopoweroff 0` and `sudo rm -f /var/vm/sleepimage`. `standby` and `autopoweroff` make a sleeping Mac write the image later, so they go off too. When the RAM disk is gone, set the noted values back, per source: `sudo pmset -b hibernatemode 3 standby 1 autopoweroff 1` for the battery and the same with `-c` for the charger, with your values in place of these. Apple does not support changing the hibernation settings (`man pmset`), so check them again with `pmset -g custom` after each step.
+
+macOS has no tmpfs mount for this. Make a RAM disk and pass a new folder on it as `-out`:
+
+```
+dev=$(diskutil image attach --noMount ram://2097152 | awk '{print $1}')
+diskutil erasevolume APFS split $dev
+signer-admin split ... -out /Volumes/split/out
+```
+
+`ram://` takes the size in 512-byte sectors; 2097152 is 1 GiB. For `import`, copy the shares file from the media to such a RAM disk too. When you are done, eject the RAM disk, which frees its memory: `diskutil eject $dev`.
+
+If your macOS has no `diskutil image attach` (`man diskutil` lists the `image` verb where it exists), replace the first line and the eject:
+
+```
+dev=$(hdiutil attach -nomount ram://2097152 | awk '{print $1}')
+hdiutil detach $dev
+```
+
+The tests of this repo run on macOS 15; the CI log prints which form attached the RAM disk.
+
+What signer-admin does on macOS, and what it does not:
+
+- `split` and `import` turn core dumps off (`RLIMIT_CORE` 0) and stop if they cannot.
+- They do not lock memory: macOS has no `mlockall`. They read from the kernel whether swap is encrypted (`vm.swapusage`) and print one line: a note when it is, a warning when it is not.
+- macOS has no supported way to turn swap off, so `split` checks that swap is encrypted instead, which is the default. It refuses to run when the kernel says swap is not encrypted, or when it cannot read that (`vm.swapusage`). `-allow-swap` goes on with a warning. `import` has no such check and only prints the line above.
+- `split` refuses an `-out` that is not on a RAM disk: the volume's disk, or for APFS its physical store, must be an image attached from `ram://` (`hdiutil info`). A USB stick, an external disk or a disk image file is refused. So is a `ram://` image attached with a shadow file (`hdiutil attach -shadow`), because the writes go to that file.
+- `split` and `import` set `PT_DENY_ATTACH`, which blocks a debugger's attach (lldb, ptrace). Started under a debugger, they end at that point without a message. Root can still read the process memory by other means, so use a machine and an account that run nothing else.
+
+macOS has no `shred`, and overwriting a file in place does not erase it on APFS or on flash media. Treat removable media that held a shares file as a secret: keep it locked away or destroy it.
 
 ## Charon shares (signing_mode = dv_share)
 

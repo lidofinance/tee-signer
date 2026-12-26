@@ -87,12 +87,27 @@ tool_for() {
 # Terraform image for scripts/tf-validate.sh (validate only, never apply).
 TERRAFORM_IMAGE="hashicorp/terraform:1.16.3"
 
-HOST_ARCH="$(uname -m)"
+# The machine the build's own programs run as. In the release build shell
+# (RELEASE_BUILD_SHELL, release/build-shell.Dockerfile) that is the shell's
+# arch, which bash was built for: under amd64 emulation on an arm64 host
+# the kernel's uname -m can say aarch64. BASH_VERSINFO is read-only and
+# bash does not take it from the environment, as it does HOSTTYPE.
+if [ "${RELEASE_BUILD_SHELL:-}" = 1 ]; then HOST_ARCH="${BASH_VERSINFO[5]%%-*}"; else HOST_ARCH="$(uname -m)"; fi
 case "$HOST_ARCH" in
   x86_64|amd64) HOST_ARCH=x86_64 ;;
   aarch64|arm64) HOST_ARCH=aarch64 ;;
   *) echo "unsupported architecture: $HOST_ARCH" >&2; exit 1 ;;
 esac
+
+# HOST_OS: Linux, or Darwin for macOS. A Mac builds the core and
+# signer-admin for itself (make admin) and nothing else: no cross build, no
+# runner, no image.
+HOST_OS="$(uname -s)"
+# macOS before 15 has no sha256sum; shasum prints the same lines.
+if ! command -v sha256sum >/dev/null 2>&1; then
+  # shellcheck disable=SC2120 # the callers are in the scripts that source this file
+  sha256sum() { shasum -a 256 "$@"; }
+fi
 
 # goarch_of <x86_64|aarch64>
 goarch_of() { case "$1" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac; }
@@ -213,14 +228,16 @@ variant() { if [ "$DVT" = 1 ]; then echo dvt; else echo default; fi; }
 # of VARIANT (default or dvt), as NM (nm or a cross nm) lists its defined
 # symbols. Only the DVT core defines sc_signer_add_validator_group and
 # sc_core_dvt_marker (signer-core/src/signer.c, SC_DVT); scripts/build-core.sh
-# runs this on each archive it makes.
+# runs this on each archive it makes. On macOS nm takes -U for the defined
+# symbols and prints C names with a leading "_", which is cut here.
 check_core_variant() {
-  local lib="$1" want="$2" nm="$3" syms s
+  local lib="$1" want="$2" nm="$3" syms s defined=--defined-only cut=""
+  [ "$HOST_OS" != Darwin ] || defined=-U cut='s/^_//'
   case "$want" in
     default | dvt) ;;
     *) echo "check_core_variant: variant must be default or dvt (got '$want')" >&2; return 1 ;;
   esac
-  syms="$("$nm" --defined-only "$lib" | awk '{ print $3 }')" || { echo "$lib: $nm failed" >&2; return 1; }
+  syms="$("$nm" "$defined" "$lib" | awk '{ print $3 }' | sed "$cut")" || { echo "$lib: $nm failed" >&2; return 1; }
   grep -qx sc_signer_add_validator <<<"$syms" || { echo "$lib: no sc_signer_add_validator, not a signer core" >&2; return 1; }
   for s in sc_signer_add_validator_group sc_core_dvt_marker; do
     if grep -qx "$s" <<<"$syms"; then
@@ -275,6 +292,55 @@ runner_base_tags() {
 }
 
 log() { printf '[cloud] %s\n' "$*" >&2; }
+
+# offline_links: reads the output of "ip -o link" on stdin. Passes when the
+# links are lo and nothing else but the kernel's fallback tunnel devices,
+# each without the UP flag and in the state DOWN. A kernel with the tunnel
+# modules built in or loaded (the
+# linuxkit kernel of Docker Desktop) puts those in every new network
+# namespace, unless net.core.fb_tunnels_only_for_init_net is set. They are
+# named NAME@NONE, have no peer and carry no traffic while down. The names
+# are those of net/ipv4/{ipip,ip_gre,ip_vti}.c and
+# net/ipv6/{sit,ip6_tunnel,ip6_gre,ip6_vti}.c. Any other link fails, with a
+# message that names it, and so does input without lo. A line is
+# "N: NAME: <FLAGS> ... state STATE ...": the flags are the third field and
+# the state is the word after the first "state". A last line without a
+# newline is read too.
+offline_links() {
+  local idx name flags rest lo="" state i
+  local -a words
+  while read -r idx name flags rest || [ -n "$idx" ]; do
+    name="${name%:}"
+    case "$name" in
+      lo) lo=1; continue ;;
+      tunl0@NONE | gre0@NONE | gretap0@NONE | erspan0@NONE | ip_vti0@NONE | ip6_vti0@NONE | sit0@NONE | ip6tnl0@NONE | ip6gre0@NONE)
+        state=""
+        read -ra words <<<"$rest"
+        for ((i = 0; i + 1 < ${#words[@]}; i++)); do
+          [ "${words[$i]}" != state ] || { state="${words[$((i + 1))]}"; break; }
+        done
+        case "$flags" in
+          "<"*">")
+            flags=",${flags:1:${#flags}-2},"
+            case "$flags" in *,UP,*) ;; *) [ "$state" != DOWN ] || continue ;; esac ;;
+        esac ;;
+    esac
+    echo "the namespace has the link $name" >&2
+    return 1
+  done
+  [ -n "$lo" ] || { echo "ip -o link shows no lo" >&2; return 1; }
+}
+
+# offline_run CMD...: runs CMD in a new network namespace (unshare -rn)
+# that has no network link out: lo and the links offline_links accepts.
+# The namespace does not cut a UNIX socket that has a path: CMD still
+# reaches the Docker socket, and the Docker daemon is not in the namespace.
+offline_run() {
+  # shellcheck disable=SC2016 # the inner script's "$@", expanded by the inner bash
+  unshare -rn bash -c "$(declare -f offline_links)"'
+    ip -o link | offline_links || exit 1
+    exec "$@"' _ "$@"
+}
 
 # ---- chain configs ----------------------------------------------------------
 # The images hold no chain config: it is in each signer's setup. The build
@@ -425,6 +491,11 @@ pinned_builder() {
   fi
   drop_stale_builders
   name="$BUILDKIT_PREFIX-$(date -u +%Y%m%d-%H%M%S)-b$(boot_tag)-p$$"
+  # The build shell has its own PID namespace, so every shell run has the
+  # same pid there: a random part keeps two runs that start in one second
+  # on one Docker apart. drop_stale_builders does not match such a name;
+  # the pid in it says nothing outside its shell.
+  [ "${RELEASE_BUILD_SHELL:-}" != 1 ] || name="$name-r$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   # Set before the create: drop_builder removes a builder that was made
   # but did not start.
   BUILDKIT_BUILDER="$name" BUILDKIT_OWNER=$$

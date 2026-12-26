@@ -1,6 +1,6 @@
 # Checks that need no secrets and no cloud account. Each job runs on a
-# fresh Ubuntu runner. Pin the actions to commit SHAs before this is
-# enabled on a protected branch.
+# fresh Ubuntu runner, the macos job on macOS runners. Pin the actions to
+# commit SHAs before this is enabled on a protected branch.
 name: ci
 
 # A pull request tests only what its change needs (scripts/ci-scope.sh);
@@ -102,6 +102,23 @@ jobs:
         run: echo "signer-core, markformat and the shared inputs did not change, nothing to test."
       - if: env.CI_CORE == '1'
         run: sudo apt-get install -y -qq clang
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_CORE == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_CORE == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       # The vectors come from their pinned releases (sha256 checked).
       - if: env.CI_CORE == '1'
         run: bash signer-core/scripts/fetch.sh
@@ -134,6 +151,23 @@ jobs:
           cache: false
       - if: env.CI_TESTS == '1'
         run: bash scripts/deps.sh
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_TESTS == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_TESTS == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       - if: env.CI_TESTS == '1'
         run: bash signer-core/scripts/fetch.sh
       # Runs the parts CI_MODULES, CI_E2E, CI_E2E_GATEWAY and CI_CORE call for.
@@ -176,6 +210,23 @@ jobs:
         with:
           go-version: "1.26.x"
           cache: false
+      # The vector tarballs are cached under their pinned sha256
+      # (signer-core/scripts/common.sh). Only the downloads are cached:
+      # fetch.sh checks each sha256 again, also on a cache hit, and extracts.
+      - name: vector pins
+        id: vector-pins
+        if: env.CI_DVT == '1'
+        shell: bash
+        run: |
+          ssz="$(sed -n 's/^CS_SSZ_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          bls="$(sed -n 's/^CST_BLS_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' signer-core/scripts/common.sh)"
+          [ -n "$ssz" ] && [ -n "$bls" ]
+          echo "key=core-vectors-$ssz-$bls" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: env.CI_DVT == '1'
+        with:
+          path: signer-core/vectors/downloads
+          key: ${{ steps.vector-pins.outputs.key }}
       # The vectors come from their pinned releases (sha256 checked).
       - if: env.CI_DVT == '1'
         run: bash signer-core/scripts/fetch.sh
@@ -188,6 +239,61 @@ jobs:
           path: |
             logs/
             signer-core/build/*-dvt/test-logs/
+
+  # One release lane (hoodi test, default variant) built twice, plainly and
+  # in the release build shell (release/release-build-docker.sh), and
+  # compared (release/compare.sh): the shell must give the same bytes, so
+  # it cannot drift from a plain lane. Needs the network (Docker Hub, the
+  # Debian snapshot, the pinned downloads), as a release lane does.
+  release-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The history, for the diff against the base branch.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Sets CI_MODULES, FUZZ_MODULES, CI_CORE, CI_E2E, CI_E2E_GATEWAY, CI_TESTS, CI_AWS_TF and CI_DVT.
+      - name: scope
+        # shell: bash runs with pipefail, so a failing ci-scope.sh fails the step.
+        shell: bash
+        run: bash scripts/ci-scope.sh | tee -a "$GITHUB_ENV"
+      - name: no tests
+        if: env.CI_TESTS != '1'
+        run: echo "Only docs changed, nothing to test."
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: env.CI_TESTS == '1'
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - if: env.CI_TESTS == '1'
+        run: bash scripts/deps.sh
+      # The release lane wants the containerd image store and user
+      # namespaces for the Azure policy step.
+      - name: host
+        if: env.CI_TESTS == '1'
+        run: |
+          echo '{"features": {"containerd-snapshotter": true}}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: env.CI_TESTS == '1'
+        run: bash platform-azure/deploy/deploy.sh confcom-install
+      - name: plain lane
+        if: env.CI_TESTS == '1'
+        run: CHAIN=hoodi IMAGE_VARIANT=test release/release-build.sh "$RUNNER_TEMP/plain"
+      - if: env.CI_TESTS == '1'
+        run: chmod -R u+w build && rm -rf build
+      - name: lane in the build shell
+        if: env.CI_TESTS == '1'
+        run: CHAIN=hoodi IMAGE_VARIANT=test release/release-build-docker.sh "$RUNNER_TEMP/shell"
+      - if: env.CI_TESTS == '1'
+        run: release/compare.sh "$RUNNER_TEMP/plain" "$RUNNER_TEMP/shell"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: logs-release-shell
+          path: logs/
 
   # terraform validate and terraform test (mock provider) of
   # platform-aws/deploy. No AWS account is used.
@@ -208,7 +314,8 @@ jobs:
       - name: no tests
         if: env.CI_AWS_TF != '1'
         run: echo "platform-aws/deploy and its Terraform checks did not change, nothing to test."
-      # main.tf pins no provider version, so terraform init takes the newest.
+      # main.tf sets a lowest provider version and no highest, so terraform
+      # init takes the newest.
       # The cache key is that version.
       - name: provider version
         if: env.CI_AWS_TF == '1'
@@ -228,3 +335,135 @@ jobs:
         run: TF_PLUGIN_DIR="$PWD/build/tf-plugins" bash scripts/tf-validate.sh
       - if: env.CI_AWS_TF == '1'
         run: TF_PLUGIN_DIR="$PWD/build/tf-plugins" bash scripts/aws-tf-test.sh
+
+  # Whether the macos job has work: signer-admin or a module it depends on
+  # changed, or a shared input (CI_MODULES is ALL). The scope scripts run
+  # here and not on the Mac, whose bash is 3.2.
+  macos-scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      # The history, for the diff against the base branch.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: scope
+        id: scope
+        # shell: bash runs with pipefail, so a failing ci-scope.sh fails the step.
+        shell: bash
+        # No CI_MODULES line fails the step too (scripts/ci-macos-scope.sh).
+        run: bash scripts/ci-scope.sh | bash scripts/ci-macos-scope.sh | tee -a "$GITHUB_OUTPUT"
+
+  # signer-admin on macOS, for the offline steps on a Mac (signer-admin
+  # split): the core and signer-admin built with the Mac's own tools
+  # (Apple clang, BSD ar and nm, bash 3.2), then the signer-admin tests
+  # without a dev runner, and the split round trip onto a RAM disk with
+  # the output folder check on (SIGNER_ADMIN_SPLIT_DIR). The same check
+  # must refuse a volume on a disk image file
+  # (SIGNER_ADMIN_SPLIT_REFUSED_DIR) and a RAM disk attached with a shadow
+  # file (SIGNER_ADMIN_SPLIT_SHADOW_DIR). macos-15 is arm64, macos-15-intel
+  # x86_64. The RAM disk step prints which command attached the disk. The
+  # last step detaches the images, also after a failure.
+  macos:
+    needs: macos-scope
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: no tests
+        if: needs.macos-scope.outputs.run != '1'
+        run: echo "signer-admin, the modules it uses and the shared inputs did not change, nothing to test."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: needs.macos-scope.outputs.run == '1'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: needs.macos-scope.outputs.run == '1'
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - if: needs.macos-scope.outputs.run == '1'
+        run: make admin
+      - name: RAM disk
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # The recipe of signer-admin/README.md. 524288 sectors of 512
+        # bytes: 256 MiB.
+        run: |
+          # diskutil image where this macOS has it, else hdiutil.
+          if diskutil image attach --help >/dev/null 2>&1; then
+            echo "RAM disk with diskutil image attach"
+            dev="$(diskutil image attach --noMount ram://524288 | awk '{ print $1 }')"
+          else
+            echo "RAM disk with hdiutil attach"
+            dev="$(hdiutil attach -nomount ram://524288 | awk '{ print $1 }')"
+          fi
+          [ -n "$dev" ]
+          echo "SPLIT_CI_RAM_DEV=$dev" >>"$GITHUB_ENV"
+          diskutil erasevolume APFS split-ci "$dev"
+          echo "SIGNER_ADMIN_SPLIT_DIR=/Volumes/split-ci" >>"$GITHUB_ENV"
+      - name: disk image volume
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # An APFS volume on a disk image file: a disk, not a RAM disk.
+        run: |
+          hdiutil create -size 64m -fs APFS -volname split-ci-image "$RUNNER_TEMP/split-ci-image.dmg"
+          dev="$(hdiutil attach "$RUNNER_TEMP/split-ci-image.dmg" | awk 'NR == 1 { print $1 }')"
+          [ -n "$dev" ]
+          echo "SPLIT_CI_IMAGE_DEV=$dev" >>"$GITHUB_ENV"
+          echo "SIGNER_ADMIN_SPLIT_REFUSED_DIR=/Volumes/split-ci-image" >>"$GITHUB_ENV"
+      - name: RAM disk with a shadow file
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # hdiutil attach -shadow sends the writes to the shadow file, so
+        # this volume is on the runner's disk and split must refuse it.
+        run: |
+          dev="$(hdiutil attach -nomount -shadow "$RUNNER_TEMP/split-ci-ram.shadow" ram://524288 | awk 'NR == 1 { print $1 }')"
+          [ -n "$dev" ]
+          echo "SPLIT_CI_SHADOW_DEV=$dev" >>"$GITHUB_ENV"
+          diskutil erasevolume APFS split-ci-sh "$dev"
+          echo "SIGNER_ADMIN_SPLIT_SHADOW_DIR=/Volumes/split-ci-sh" >>"$GITHUB_ENV"
+      - name: attached images
+        if: needs.macos-scope.outputs.run == '1'
+        shell: bash
+        # What the output folder check reads: the image entries of the two
+        # RAM disks and the disk image. They hold device names and paths of
+        # this runner, no secrets. The entry of the RAM disk with the shadow
+        # file ($SPLIT_CI_SHADOW_DEV) shows how hdiutil names that file.
+        run: |
+          echo "RAM disk $SPLIT_CI_RAM_DEV, with a shadow file $SPLIT_CI_SHADOW_DEV, disk image $SPLIT_CI_IMAGE_DEV"
+          hdiutil info -plist >"$RUNNER_TEMP/split-ci-hdiutil.plist"
+          plutil -extract images xml1 -o - "$RUNNER_TEMP/split-ci-hdiutil.plist" || cat "$RUNNER_TEMP/split-ci-hdiutil.plist"
+          echo "lines with shadow in hdiutil info:"
+          hdiutil info | grep -i shadow || echo "none"
+      - if: needs.macos-scope.outputs.run == '1'
+        working-directory: signer-admin
+        run: go vet ./... && go test -race -count=1 ./...
+      # The round trip must have run on the README's RAM disk, which split
+      # accepts, and the refusals on the disk image volume and on the RAM
+      # disk with a shadow file, not skipped. If hdiutil info has no shadow
+      # key for that RAM disk, split accepts it and the third test fails;
+      # the step "attached images" then shows what hdiutil printed.
+      - if: needs.macos-scope.outputs.run == '1'
+        working-directory: signer-admin
+        shell: bash
+        run: |
+          go test -count=1 -v -run '^TestSplit(RoundTripRealFolder|RefusesRealFolder|RefusesShadowedRAMDisk)$' ./cmd/signer-admin | tee /tmp/realfolder.log
+          grep -q -- '--- PASS: TestSplitRoundTripRealFolder' /tmp/realfolder.log
+          grep -q -- '--- PASS: TestSplitRefusesRealFolder' /tmp/realfolder.log
+          grep -q -- '--- PASS: TestSplitRefusesShadowedRAMDisk' /tmp/realfolder.log
+      - name: detach the images
+        if: always() && needs.macos-scope.outputs.run == '1'
+        shell: bash
+        run: |
+          for dev in "$SPLIT_CI_RAM_DEV" "$SPLIT_CI_SHADOW_DEV" "$SPLIT_CI_IMAGE_DEV"; do
+            [ -n "$dev" ] || continue
+            diskutil eject "$dev" || hdiutil detach -force "$dev" || echo "$dev is still attached"
+          done
+          rm -f "$RUNNER_TEMP/split-ci-image.dmg" "$RUNNER_TEMP/split-ci-ram.shadow" "$RUNNER_TEMP/split-ci-hdiutil.plist"

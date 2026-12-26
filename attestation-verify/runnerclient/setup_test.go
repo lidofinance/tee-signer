@@ -155,28 +155,37 @@ func TestFlagPathRunner(t *testing.T) {
 	wantErr(t, health(t, c), "is not the pinned setup_sha256")
 }
 
-// The minimum versions count a pending update once its effective time has
-// passed on this machine's clock.
+// The minimum versions are held to the version the runner attests as in
+// force. A pending update does not count, also when its effective time has
+// passed on this machine's clock: the runner applies an update by its own
+// clock and reports it as the active version from then on.
 func TestMinVersions(t *testing.T) {
 	ca := newTestCA(t)
-	f := startFakeRunner(t, ca, devAttest)
-	f.setState(setupState(effectiveAt))
-	before, at := time.Unix(effectiveAt-1, 0), time.Unix(effectiveAt, 0)
+	before, at := time.Unix(effectiveAt-1, 0), time.Unix(effectiveAt+3600, 0)
+	pending := setupState(effectiveAt)
+	// The same runner once the update is in force by its own clock.
+	active := setupState(effectiveAt)
+	active.Locked = backend.ConfigGroup{Version: 3, Hash: backend.Root{2}}
 	tests := []struct {
 		name              string
+		state             backend.SetupState
 		minLocked, minOpn uint64
 		now               time.Time
 		want              string
 	}{
-		{"locked at its active version", 2, 0, before, ""},
-		{"locked update still pending", 3, 0, before, "the runner's locked config is at version 2, below min_locked_version 3"},
-		{"locked update in force", 3, 0, at, ""},
-		{"above the pending update", 4, 0, at, "the runner's locked config is at version 3, below min_locked_version 4"},
-		{"open at its version", 0, 1, before, ""},
-		{"open below", 0, 2, at, "the runner's open config is at version 1, below min_open_version 2"},
+		{"locked at its active version", pending, 2, 0, before, ""},
+		{"locked update still pending", pending, 3, 0, before, "the runner's locked config is at version 2, below min_locked_version 3; version 3 is pending there"},
+		{"this clock past the time, the runner still before it", pending, 3, 0, at, "the runner's locked config is at version 2, below min_locked_version 3; version 3 is pending there, effective at 2027-01-15T08:00:00Z on the runner's clock"},
+		{"locked update in force on the runner", active, 3, 0, at, ""},
+		{"in force on the runner, this clock behind", active, 3, 0, before, ""},
+		{"above the update in force", active, 4, 0, at, "the runner's locked config is at version 3, below min_locked_version 4"},
+		{"open at its version", pending, 0, 1, before, ""},
+		{"open below", pending, 0, 2, at, "the runner's open config is at version 1, below min_open_version 2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			f := startFakeRunner(t, ca, devAttest)
+			f.setState(tc.state)
 			c := pinnedConn(t, ca, f)
 			c.Attestation.MinLockedVersion, c.Attestation.MinOpenVersion = tc.minLocked, tc.minOpn
 			err := health(t, c, withNow(tc.now))
@@ -187,6 +196,9 @@ func TestMinVersions(t *testing.T) {
 				return
 			}
 			wantErr(t, err, tc.want)
+			if strings.Contains(err.Error(), "pending") != strings.Contains(tc.want, "pending") {
+				t.Fatalf("%v", err)
+			}
 		})
 	}
 }

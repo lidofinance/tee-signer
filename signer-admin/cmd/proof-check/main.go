@@ -187,8 +187,9 @@ type mark struct {
 // flag_path: a runner without a setup, whose setup_hash is the hash of its
 // -config file; it has no locked, open or approver_set_hash.
 // effective_version counts a pending update once its effective time has
-// passed on this machine's clock; the runner applies it from then on, while
-// it still reports it as pending. min_version is cloud.json's
+// passed on this machine's clock. The runner applies an update by its own
+// clock and reports it as version from then on, and the pins are held to
+// version (verify.EffectiveVersion). min_version is cloud.json's
 // min_locked_version or min_open_version, 0 when not set. pending is left
 // out when no update waits, key_release_hash
 // while it is zero (phase 2). approver_set_hash "00000000" means the runner
@@ -561,9 +562,13 @@ func probe(ctx context.Context, cl runner, verify verifyFunc, att *runnerclient.
 	return r
 }
 
-// setupLine is the setup part of the log line: the version in force per
-// group, the approver set, a pending update, and "unpinned" when
-// cloud.json pins no setup_sha256.
+// setupLine is the setup part of the log line: per group the version the
+// runner attests as in force, which the minimum version pins use, the
+// approver set, a pending update, and "unpinned" when cloud.json pins no
+// setup_sha256. A pending update stays in the line until the runner
+// reports it in force; ",due-on-this-clock" marks one whose effective time
+// has passed on this machine's clock while the runner does not have it in
+// force (its clock is behind, or it cannot read it).
 func setupLine(r result) string {
 	v := r.Setup
 	switch {
@@ -572,13 +577,16 @@ func setupLine(r result) string {
 	case v.FlagPath:
 		return "setup=flag-path"
 	}
-	s := fmt.Sprintf("locked=v%d open=v%d approvers=%s", v.Locked.EffectiveVersion, v.Open.EffectiveVersion, v.ApproverSetHash)
+	s := fmt.Sprintf("locked=v%d open=v%d approvers=%s", v.Locked.Version, v.Open.Version, v.ApproverSetHash)
 	for _, g := range []struct {
 		name string
 		v    *groupView
 	}{{"locked", v.Locked}, {"open", v.Open}} {
-		if p := g.v.Pending; p != nil && p.Version != g.v.EffectiveVersion {
+		if p := g.v.Pending; p != nil {
 			s += fmt.Sprintf(" pending=%s:v%d@%s", g.name, p.Version, time.Unix(p.EffectiveAtUnix, 0).UTC().Format(time.RFC3339))
+			if g.v.EffectiveVersion != g.v.Version {
+				s += ",due-on-this-clock"
+			}
 		}
 	}
 	if k := v.KeyOrigin; k != nil {

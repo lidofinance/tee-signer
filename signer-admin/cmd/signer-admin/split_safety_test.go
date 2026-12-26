@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,6 +74,64 @@ func TestSplitSwapRefused(t *testing.T) {
 			} else {
 				writeFile(t, splitSwaps, c.swaps)
 			}
+			args := e.args("-chain", "devnet", "-t", "2", "-n", "3", "-signers", "a,b,c")
+			if c.allow {
+				args = append(args, "-allow-swap")
+			}
+			if c.refused {
+				// A missing password file: a split that got as far as
+				// the keystores would fail on it instead.
+				if err := os.Remove(e.pass); err != nil {
+					t.Fatal(err)
+				}
+				var out string
+				stderr := captureStderr(t, func() { out = failTool(t, args...) })
+				wantIn(t, out, c.want, "-allow-swap")
+				if stderr != "" {
+					t.Fatalf("stderr: %q, want nothing", stderr)
+				}
+				if _, err := os.Lstat(e.out); !os.IsNotExist(err) {
+					t.Fatalf("%s exists after the refusal", e.out)
+				}
+				return
+			}
+			var out string
+			stderr := captureStderr(t, func() { out = mustTool(t, args...) })
+			wantIn(t, out, "split 1 keys 2 of 3")
+			if c.want == "" {
+				if stderr != "" {
+					t.Fatalf("stderr: %q, want nothing", stderr)
+				}
+				return
+			}
+			wantIn(t, stderr, "warning: ", c.want)
+		})
+	}
+}
+
+// On an OS whose swap cannot be turned off (macOS), split refuses to start
+// when the swap is not encrypted or its state cannot be read, before it
+// reads a keystore or the password file; -allow-swap turns the refusal
+// into a warning on stderr. With encrypted swap it prints nothing.
+func TestSplitSwapNotEncrypted(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		enc     bool
+		err     error
+		allow   bool
+		refused bool
+		want    string
+	}{
+		{"not encrypted", false, nil, false, true, "swap is not encrypted"},
+		{"unknown", false, errors.New("unknown struct xsw_usage size"), false, true, "cannot tell whether swap is encrypted (unknown struct xsw_usage size)"},
+		{"not encrypted, allowed", false, nil, true, false, "swap is not encrypted"},
+		{"unknown, allowed", false, errors.New("no sysctl"), true, false, "cannot tell whether swap is encrypted (no sysctl)"},
+		{"encrypted", true, nil, false, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSplitEnv(t, "scrypt")
+			// newSplitEnv restores splitSwapEncrypted.
+			splitSwapEncrypted = func() (bool, error) { return c.enc, c.err }
 			args := e.args("-chain", "devnet", "-t", "2", "-n", "3", "-signers", "a,b,c")
 			if c.allow {
 				args = append(args, "-allow-swap")

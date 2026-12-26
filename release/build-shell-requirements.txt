@@ -1,0 +1,30 @@
+# The Python packages that the az confcom 2.3.0 wheel needs, for
+# release/build-shell.Dockerfile: one wheel each, for the Python of the
+# azure-cli package there (CPython 3.14, linux x86_64), with its sha256.
+# pip takes them with --require-hashes and --no-deps, so the list must be
+# complete: the image build fails on a package that is missing here or
+# that the extension does not install.
+#
+# The versions are the ones pip picked for the wheel's requirements
+# (docker>=6.1.0, tqdm==4.65.0, deepdiff~=8.6.1, PyYAML>=6.0.1,
+# pydantic>=2.12.4) on 2026-12-25. To renew the list, run in a folder with
+# no other files, with that Python:
+#   python3 -m pip install --dry-run --ignore-installed --report report.json \
+#     'docker>=6.1.0' 'tqdm==4.65.0' 'deepdiff~=8.6.1' 'PyYAML>=6.0.1' 'pydantic>=2.12.4'
+# and take each name, version and download_info sha256 from report.json.
+# Names are in lower case with "_", as in the .dist-info folders.
+annotated_types==0.8.0 --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
+certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+charset_normalizer==3.5.3 --hash=sha256:ee9de080e8d6221bbe4ba2667367b1cee0f47a53f60ffc5e431b698cd2f2b214
+deepdiff==8.6.2 --hash=sha256:4d22034a866c3928303a9332c279362f714192d9305bac17c498720d095fd1b4
+docker==7.2.0 --hash=sha256:a3f45fdeb9165e2d25d9a1d02ddf3bc70fb572cf5ebbf9b58558c22caf29b71f
+idna==3.22 --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+orderly_set==5.5.0 --hash=sha256:46f0b801948e98f427b412fcabb831677194c05c3b699b80de260374baa0b1e7
+pydantic==2.14.4 --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc
+pydantic_core==2.50.5 --hash=sha256:88b543705849d0c59343f97c38296dbf59eb7b3c9565bd4fe1ed638ba38da5ed
+pyyaml==6.0.5 --hash=sha256:33a42822785818bfb7622680a044ac602ff6552c4fd42b126d6ffeee0829e041
+requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+tqdm==4.65.0 --hash=sha256:c4f53a17fe37e132815abceec022631be8ffe1b9381c2e6e30aa70edc99e9671
+typing_extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+typing_inspection==0.4.5 --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
+urllib3==2.8.1 --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435

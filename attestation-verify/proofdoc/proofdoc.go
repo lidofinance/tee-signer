@@ -252,7 +252,7 @@ func Verify(ctx context.Context, nonce, userData []byte, a *backend.Attestation,
 
 func (o *Options) keys(ctx context.Context, issuer string) (*attest.KeySet, error) {
 	if o.Keys == nil {
-		return nil, fmt.Errorf("%w: no key source for %s", attest.ErrConfig, issuer)
+		return nil, fmt.Errorf("%w: no key source for %q", attest.ErrConfig, issuer)
 	}
 	ks, err := o.Keys(ctx, issuer)
 	if err != nil {
