@@ -208,7 +208,7 @@ func cmdDVExitPost(args []string, out io.Writer) error {
 		}
 		fprintf(out, "  validator index %d epoch %d %s\n", m.ValidatorIndex, m.Epoch, e.PublicKey)
 	}
-	fprintf(out, "%s", exitsForGood)
+	fprintf(out, "%s", ownLines(exitsForGood))
 	if *check {
 		fprintf(out, "-check: every check passed; nothing signed, nothing posted\n")
 		return nil

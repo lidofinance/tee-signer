@@ -53,7 +53,7 @@ signer-admin proof-verify -challenge challenge.json -proof proof.json -keys keys
 `attest-proof` connects to each signer of `cluster.json` with the usual checks ([Image pin](#image-pin)), sends IDENTITY and ATTEST with the nonce and PUBLIC_KEYS, and stores the raw answers. It then adds what belongs to these signers, and nothing else:
 
 - the public form of each signer's setup, from the setup files `cluster.json` names: the policy values with their salts and `platform_commitment`, the salted hash of the private part;
-- `-orders DIR` (needed when a signer holds keys): the signed import orders whose target is one of these setups. Left out, with a note: an order that names a key its signer does not hold, a second copy, and a copy whose approver signatures do not verify when a complete copy is there;
+- `-orders DIR` (needed when a signer holds keys): the signed import orders whose target is one of these setups. Left out, with a note: an order that names a key its signer does not hold, a second copy, and a copy whose approver signatures do not verify when a complete copy is there. A `dv_share` signer lists share keys, so its orders are matched through `-split`: an order stays in only if each validator it names has commitments in a split file, with the hash the order names, whose value at the order's share index is a share key the signer holds;
 - from the cluster's `updates` folder: the bodies, without signatures, of the locked updates on each signer's chain, from the version in force back to the setup, and of a locked update that waits. Updates of another cluster, open updates and updates that are on no signer's chain are left out;
 - `-split FILE` (repeat it; needed for keys that are split): the commitments of the keys the signers hold, from a split file of `split` or `dv-split`, not its signer names. Keys that a single-mode signer holds whole need none. Two files that give a held key different commitments are refused, with the key and both files.
 
@@ -95,7 +95,11 @@ Then, over the whole file, the key rule. A signer counts for it only if its atte
 
 The file gives a signer no name. The report calls them `signer 1`, `signer 2` by their place in the file, with the share index found for each.
 
-Each line says OK, FAIL, WARN or INFO. Any FAIL gives a non-zero exit. A WARN does not, so read the counts in the last line: a result can be OK with keys that are shown and not proven. `-json` prints the report as JSON. `-jwks ISSUER=FILE` uses a saved key set for MAA or Google tokens and fetches nothing.
+Each line says OK, FAIL, WARN or INFO. Any FAIL gives a non-zero exit. A WARN does not, so read the counts in the last line: a result can be OK with keys that are shown and not proven. A failed result is also printed to stderr, as `signer-admin: proof-verify: RESULT: FAIL (N checks failed)`, so it shows when the report goes to a file or a pager. `-json` prints the report as JSON.
+
+The report prints values of the proof file and of the cloud documents. Each stays on its own line, and a character that is not printable is written as an escape such as `\n` or `\u001b`. A value longer than 1024 bytes is cut in the text report and ends with `... (cut, N bytes)`, and runs of spaces in it print as one; `-json` has the whole value. A long line can still wrap on a terminal, so a row in the middle of the report may begin with text from the file. Only the last line and the exit status give the result. Script against the exit status or `-json`, not against the text.
+
+A proof file may have at most 1024 signers, 1024 setups, 4096 updates, 65536 orders and 1048576 commitment lists, with 1048576 commitments in all; a file with more is refused before it is read. Entries of one list that fail in the same way get 8 lines and a count. A runner that the file shows a second time fails at that line and is not checked further. `-jwks ISSUER=FILE` uses a saved key set for MAA or Google tokens and fetches nothing.
 
 ### What the proof reveals
 
@@ -103,7 +107,7 @@ The operator sends the file, so it should know what is in it.
 
 In the file:
 
-- the cloud's own documents, as the cloud signed them. Nobody can cut fields out of them. A Nitro document names the EC2 instance ID of the parent and, through its certificates, the region. A Google token names the project ID and number, the zone, the VM name and ID, the service account email and the image reference with its registry path, digest (`image_digest`) and ID (`image_id`). It also carries the container's arguments (`submods.container.args`) and its environment (`submods.container.env`), which holds `HOSTNAME`, the container's host name. An MAA token names the attestation provider;
+- the cloud's own documents, as the cloud signed them. Nobody can cut fields out of them. A Nitro document names the EC2 instance ID of the parent and, through its certificates, the region. It also carries PCR3, the SHA-384 hash of the ARN of the parent's IAM role, without a salt. The ARN is the AWS account ID and the role name, so a reader who knows or guesses the role name (the default is `signer-parent`) can try the account IDs until the hash fits. Count the account ID and the role as disclosed. A Google token names the project ID and number, the zone, the VM name and ID, the service account email and the image reference with its registry path, digest (`image_digest`) and ID (`image_id`). Its audience (`aud`) is the setup's `attest_audience`. It also carries the container's arguments (`submods.container.args`) and its environment (`submods.container.env`), which holds `HOSTNAME`, the container's host name. An MAA token names the attestation provider;
 - from each signer: the setup state (hashes, config versions, number of keys), its HPKE import key and the hash of its TLS key, both made new at every start, and the validator keys with the share keys;
 - each signer's setup in its public form: `cluster_id`, the chain, the safety values, and both config groups with their salts. The locked group has the approver public keys, fee recipients and allowed images. The open group has the fork schedule, the hashes of revoked client certificates and the added time servers, as the setup set them. With the salts a reader can prove these values to others;
 - the signed import orders for these signers: validator keys, the split, commitment hashes and approver signatures;
@@ -113,14 +117,16 @@ In the file:
 
 Not in the file:
 
-- the setup's private part: signer name, client CA, store and vault names, KMS key ID. Only `platform_commitment`, a salted hash of it, is there;
+- the setup's private part: signer name, client CA, store and vault names, KMS key ID. Only `platform_commitment`, a salted hash of it, is there. The cloud documents still show two things of it: a Google token's `aud` is `attest_audience`, and on AWS the account ID in the key's ARN is the one PCR3 leads to when the key is in the parent's account;
 - the addresses and ports the tool connects to;
 - client certificates and keys;
 - the signer names of `cluster.json` and of the split file;
 - anything of another cluster whose files lie in the same folders;
 - key shares or any other secret.
 
-The cloud documents still tie a signer to an AWS instance or a GCP project, and a Google token carries the container's host name. An operator that will not share that cannot give this proof.
+The cloud documents still tie a signer to an AWS account and instance or a GCP project, and a Google token carries the container's host name. An operator that will not share that cannot give this proof. `attest-proof` prints a note about PCR3 when a signer is on AWS.
+
+For a new AWS node, a `parent_role_name` with a random suffix keeps the account ID from being found this way. Do not rename the role of a running node: the name is in PCR3, and the key policy names PCR3.
 
 ### What a passing report does not show
 

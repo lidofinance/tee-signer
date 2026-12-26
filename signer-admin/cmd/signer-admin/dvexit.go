@@ -565,7 +565,7 @@ func cmdDVExit(args []string, out io.Writer) error {
 	for _, g := range batch {
 		fprintf(out, "  validator index %d %s\n", index[g], g)
 	}
-	fprintf(out, "%s", exitsForGood)
+	fprintf(out, "%s", ownLines(exitsForGood))
 	if *check {
 		fprintf(out, "-check: every check passed; nothing signed, nothing written\n")
 		return nil

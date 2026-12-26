@@ -147,14 +147,14 @@ func VerifyMAA(token string, o MAAOptions) (*MAAToken, error) {
 	vmpl, ok := c.integer(pre + "x-ms-sevsnpvm-vmpl")
 	if !ok || vmpl != 0 {
 		got, _ := c.path(pre + "x-ms-sevsnpvm-vmpl")
-		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-vmpl %v, want 0", ErrClaim, got)
+		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-vmpl %s, want 0", ErrClaim, quoted(got))
 	}
 	t.VMPL = vmpl
 	if len(o.HostData) > 0 && !containsFold(o.HostData, t.HostData) {
-		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-hostdata %q not in %v", ErrMeasurement, t.HostData, o.HostData)
+		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-hostdata %q not in %q", ErrMeasurement, t.HostData, o.HostData)
 	}
 	if len(o.LaunchMeasurements) > 0 && !containsFold(o.LaunchMeasurements, t.LaunchMeasurement) {
-		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-launchmeasurement %q not in %v", ErrMeasurement, t.LaunchMeasurement, o.LaunchMeasurements)
+		return nil, fmt.Errorf("%w: x-ms-sevsnpvm-launchmeasurement %q not in %q", ErrMeasurement, t.LaunchMeasurement, o.LaunchMeasurements)
 	}
 	if o.VMID != "" && !strings.EqualFold(o.VMID, t.VMID) {
 		return nil, fmt.Errorf("%w: VM id %q, want %q", ErrClaim, t.VMID, o.VMID)
@@ -215,12 +215,12 @@ func ParseReleasePolicy(b []byte) (*ReleasePolicy, error) {
 		switch strings.ToLower(k) {
 		case "version":
 			if v != "1.0.0" {
-				return nil, fmt.Errorf("%w: release policy version %v, want 1.0.0", ErrFormat, v)
+				return nil, fmt.Errorf("%w: release policy version %s, want 1.0.0", ErrFormat, quoted(v))
 			}
 		case "anyof", "allof":
 			list, ok := v.([]any)
 			if !ok || len(list) == 0 {
-				return nil, fmt.Errorf("%w: release policy %s is not a non-empty array", ErrFormat, k)
+				return nil, fmt.Errorf("%w: release policy %q is not a non-empty array", ErrFormat, k)
 			}
 			for _, e := range list {
 				r, err := parseAuthority(e)
@@ -273,14 +273,14 @@ func parseAuthority(v any) (authorityRule, error) {
 func parseCondition(m map[string]any) (condition, error) {
 	var c condition
 	if len(m) != 1 && len(m) != 2 {
-		return c, fmt.Errorf("%w: release policy condition %v", ErrFormat, m)
+		return c, fmt.Errorf("%w: release policy condition %s", ErrFormat, quoted(m))
 	}
 	for k, v := range m {
 		switch strings.ToLower(k) {
 		case "claim":
 			s, ok := v.(string)
 			if !ok || s == "" {
-				return c, fmt.Errorf("%w: release policy claim name %v", ErrFormat, v)
+				return c, fmt.Errorf("%w: release policy claim name %s", ErrFormat, quoted(v))
 			}
 			c.claim = s
 		case "equals":
@@ -288,12 +288,12 @@ func parseCondition(m map[string]any) (condition, error) {
 			case string, json.Number, bool:
 				c.value = v
 			default:
-				return c, fmt.Errorf("%w: release policy value %v is not a string, number or bool", ErrFormat, v)
+				return c, fmt.Errorf("%w: release policy value %s is not a string, number or bool", ErrFormat, quoted(v))
 			}
 		case "anyof", "allof":
 			list, ok := v.([]any)
 			if !ok || len(list) == 0 {
-				return c, fmt.Errorf("%w: release policy %s is not a non-empty array", ErrFormat, k)
+				return c, fmt.Errorf("%w: release policy %q is not a non-empty array", ErrFormat, k)
 			}
 			for _, e := range list {
 				em, ok := e.(map[string]any)
@@ -379,7 +379,7 @@ func (cd condition) eval(c Claims) error {
 			if strings.HasSuffix(cd.claim, "is-debuggable") {
 				err = ErrDebug
 			}
-			return fmt.Errorf("%w: policy claim %q is %v, want %v", err, cd.claim, got, cd.value)
+			return fmt.Errorf("%w: policy claim %q is %s, want %s", err, cd.claim, quoted(got), quoted(cd.value))
 		}
 		return nil
 	case cd.allOf != nil:

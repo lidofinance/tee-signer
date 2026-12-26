@@ -60,11 +60,15 @@ const (
 	statusWarn = "WARN"
 )
 
-// checkLine is one line of the report.
+// checkLine is one line of the report. Detail is the whole text, which
+// -json prints. text, if set, is Detail as the text report prints it,
+// with each value of the file or of a document cut to maxReportValue
+// (cutValue).
 type checkLine struct {
 	Check  string `json:"check"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
+	text   string
 }
 
 // signerReport is the report of one signer. Name is "signer N", N its
@@ -157,8 +161,20 @@ func (o *verifyOptions) doc(ctx context.Context, nonce, ud []byte, a *cloud.Atte
 // checkLines collects check lines.
 type checkLines []checkLine
 
+// add adds a line. An error or a foreign value among args is a value the
+// tool did not write: the line's text form gets it cut.
 func (l *checkLines) add(check, status, format string, args ...any) {
-	*l = append(*l, checkLine{Check: check, Status: status, Detail: fmt.Sprintf(format, args...)})
+	full, short := make([]any, len(args)), make([]any, len(args))
+	for i, a := range args {
+		full[i], short[i] = a, a
+		switch v := a.(type) {
+		case foreign:
+			full[i], short[i] = string(v), cutValue(string(v))
+		case error:
+			short[i] = cutValue(v.Error())
+		}
+	}
+	*l = append(*l, checkLine{Check: check, Status: status, Detail: fmt.Sprintf(format, full...), text: fmt.Sprintf(format, short...)})
 }
 
 // materials are the decoded setups, updates and orders of a proof file.
@@ -170,36 +186,63 @@ type materials struct {
 
 func decodeMaterials(p *proofFile, l *checkLines) *materials {
 	m := &materials{setups: map[[32]byte]*setuppublic.Setup{}}
+	bad := sameLines{l: l, check: "setups", what: "setups"}
 	for i, raw := range p.Setups {
 		s, err := setuppublic.Decode(raw)
 		if err != nil {
-			l.add("setups", statusFail, "setup %d of the file does not decode as a public setup: %v", i+1, err)
+			bad.fail("setup %d of the file does not decode as a public setup: %v", i+1, err)
 			continue
 		}
 		h, err := s.Hash()
 		if err != nil {
-			l.add("setups", statusFail, "setup %d of the file: %v", i+1, err)
+			bad.fail("setup %d of the file: %v", i+1, err)
 			continue
 		}
 		m.setups[h] = s
 	}
+	bad.flush()
+	bad = sameLines{l: l, check: "updates", what: "updates"}
 	for i, raw := range p.Updates {
 		u, err := setupwire.DecodeUpdateBody(raw)
 		if err != nil {
-			l.add("updates", statusFail, "update %d of the file does not decode as an update body: %v", i+1, err)
+			bad.fail("update %d of the file does not decode as an update body: %v", i+1, err)
 			continue
 		}
 		m.updates = append(m.updates, u)
 	}
+	bad.flush()
+	bad = sameLines{l: l, check: "orders", what: "orders"}
 	for i, raw := range p.Orders {
 		o, err := importorder.Decode(raw)
 		if err != nil {
-			l.add("orders", statusFail, "order %d of the file does not decode: %v", i+1, err)
+			bad.fail("order %d of the file does not decode: %v", i+1, err)
 			continue
 		}
 		m.orders = append(m.orders, o)
 	}
+	bad.flush()
 	return m
+}
+
+// sameLines adds the FAIL lines of entries of one list that fail in the
+// same way: the first maxSameLines one by one, then one line that counts
+// the rest. A file with many bad entries cannot fill the report.
+type sameLines struct {
+	l           *checkLines
+	check, what string
+	n           int
+}
+
+func (s *sameLines) fail(format string, args ...any) {
+	if s.n++; s.n <= maxSameLines {
+		s.l.add(s.check, statusFail, format, args...)
+	}
+}
+
+func (s *sameLines) flush() {
+	if s.n > maxSameLines {
+		s.l.add(s.check, statusFail, "%d more %s of the file fail and are not listed", s.n-maxSameLines, s.what)
+	}
 }
 
 // verifyProof checks proof p against the challenge ch of the verifier's
@@ -237,6 +280,11 @@ func verifyProof(ctx context.Context, ch *challengeFile, p *proofFile, o *verify
 	seen := map[string]string{}
 	var proven []provenSigner
 	for i := range p.Signers {
+		// The command's time limit holds for the checks as well.
+		if ctx.Err() != nil {
+			top.add("signers", statusFail, "the time limit passed before signer %d of %d was checked; the rest is not checked", i+1, len(p.Signers))
+			break
+		}
 		rep, shows := o.verifySigner(ctx, ch, nonce, i+1, &p.Signers[i], m, seen)
 		r.Signers = append(r.Signers, rep)
 		if shows != nil {
@@ -246,16 +294,18 @@ func verifyProof(ctx context.Context, ch *challengeFile, p *proofFile, o *verify
 
 	// The keys and the layout, over the signers that passed.
 	facts := &keyFacts{keys: o.keys, layout: slices.Clone(o.layout), commitments: map[cloud.Pubkey][]cloud.Pubkey{}, allowUnproven: o.allowUnproven}
+	badLists := sameLines{l: &top, check: "keys", what: "commitment lists"}
 	for i, c := range p.Commitments {
 		switch {
 		case len(c) == 0:
-			top.add("keys", statusFail, "commitment list %d of the file is empty", i+1)
+			badLists.fail("commitment list %d of the file is empty", i+1)
 		case facts.commitments[c[0]] != nil && !slices.Equal(facts.commitments[c[0]], c):
-			top.add("keys", statusFail, "the file holds two different commitment lists for key %s", c[0])
+			badLists.fail("the file holds two different commitment lists for key %s", c[0])
 		default:
 			facts.commitments[c[0]] = c
 		}
 	}
+	badLists.flush()
 	if row, ok := setupwire.ChainRowByName(o.chain); ok {
 		var root cloud.Root
 		hex.Decode(root[:], []byte(row.Root))
@@ -270,6 +320,22 @@ func verifyProof(ctx context.Context, ch *challengeFile, p *proofFile, o *verify
 }
 
 func failed(c checkLine) bool { return c.Status == statusFail }
+
+// failed counts the FAIL lines of the report.
+func (r *proofReport) failed() (n int) {
+	count := func(lines []checkLine) {
+		for _, c := range lines {
+			if failed(c) {
+				n++
+			}
+		}
+	}
+	count(r.Checks)
+	for _, s := range r.Signers {
+		count(s.Checks)
+	}
+	return n
+}
 
 // short16 is the first 16 hex digits of a measurement or hash.
 func short16(b []byte) string { return hex.EncodeToString(b[:min(len(b), 8)]) }
@@ -309,11 +375,11 @@ func (o *verifyOptions) verifySigner(ctx context.Context, ch *challengeFile, non
 		if res.Detail != "" {
 			detail = " (" + res.Detail + ")"
 		}
-		l.add("attestation", statusOK, "%s%s, binds the challenge nonce and the identity fields", platformDoc[res.Platform], detail)
+		l.add("attestation", statusOK, "%s%s, binds the challenge nonce and the identity fields", platformDoc[res.Platform], foreign(detail))
 	}
 
 	if res.Warn != "" {
-		l.add("maa provider", statusWarn, "%s", res.Warn)
+		l.add("maa provider", statusWarn, "%s", foreign(res.Warn))
 	}
 
 	// attested stays true while the checks that say which keys this
@@ -321,11 +387,13 @@ func (o *verifyOptions) verifySigner(ctx context.Context, ch *challengeFile, non
 	attested := true
 	runner := hex.EncodeToString(id.ImportKey) + "/" + hex.EncodeToString(id.TLSKeyHash)
 	if other, dup := seen[runner]; dup {
-		attested = false
+		// Nothing more of a copy is checked: the first one has the lines,
+		// and a file cannot have the same history and orders checked once
+		// per copy.
 		l.add("runner", statusFail, "the same runner as %s (same import key and TLS key): one signer shown under two names", other)
-	} else {
-		seen[runner] = rep.Name
+		return rep, nil
 	}
+	seen[runner] = rep.Name
 
 	attested = o.fresh("fresh", res.Time, s.Time, ch, &l) && attested
 
@@ -797,7 +865,8 @@ func (o *verifyOptions) verifyOrders(setup *setuppublic.Setup, sets []*setupwire
 		}
 		return
 	}
-	var bad []string
+	var bad, badText []string
+	nbad := 0
 	named := map[cloud.Pubkey]bool{}
 	earlier := 0
 	for i, ord := range mine {
@@ -822,15 +891,22 @@ func (o *verifyOptions) verifyOrders(setup *setuppublic.Setup, sets []*setupwire
 			}
 		}
 		if err != nil {
-			bad = append(bad, fmt.Sprintf("order %d: %v", i+1, err))
+			if nbad++; nbad <= maxSameLines {
+				bad = append(bad, fmt.Sprintf("order %d: %v", i+1, err))
+				badText = append(badText, fmt.Sprintf("order %d: %s", i+1, cutValue(err.Error())))
+			}
 			continue
 		}
 		for _, v := range b.Validators {
 			named[v.Pubkey] = true
 		}
 	}
+	if nbad > maxSameLines {
+		more := fmt.Sprintf("%d more orders fail and are not listed", nbad-maxSameLines)
+		bad, badText = append(bad, more), append(badText, more)
+	}
 	if len(bad) > 0 {
-		l.add("orders", statusFail, "%s", strings.Join(bad, "; "))
+		*l = append(*l, checkLine{Check: "orders", Status: statusFail, Detail: strings.Join(bad, "; "), text: strings.Join(badText, "; ")})
 		return
 	}
 	if earlier > 0 {
@@ -870,19 +946,18 @@ func (o *verifyOptions) verifyOrders(setup *setuppublic.Setup, sets []*setupwire
 	}
 }
 
-// print writes the report for a reader.
+// print writes the report for a reader. Every line goes through
+// reportLine: a value of the proof file, of a token or of a certificate
+// stays inside its line and cannot send a control character.
 func (r *proofReport) print(w io.Writer) {
-	fails, warns := 0, 0
+	warns := 0
 	row := func(c checkLine) {
-		fprintf(w, "  %-5s %s: %s\n", c.Status, c.Check, c.Detail)
-		switch c.Status {
-		case statusFail:
-			fails++
-		case statusWarn:
+		reportLine(w, "  %-5s %s: %s", c.Status, c.Check, cmpOr(c.text, c.Detail))
+		if c.Status == statusWarn {
 			warns++
 		}
 	}
-	fprintf(w, "Attestation proof for challenge %.16s...\n", r.Challenge)
+	reportLine(w, "Attestation proof for challenge %.16s...", r.Challenge)
 	for _, c := range r.Checks {
 		row(c)
 	}
@@ -891,7 +966,7 @@ func (r *proofReport) print(w io.Writer) {
 		for _, i := range s.ShareIndices {
 			head += fmt.Sprintf(", share index %d", i)
 		}
-		fprintf(w, "%s (%s)\n", s.Name, head)
+		reportLine(w, "%s (%s)", s.Name, head)
 		for _, c := range s.Checks {
 			row(c)
 		}
@@ -905,12 +980,12 @@ func (r *proofReport) print(w io.Writer) {
 		case kindUnknown:
 			label = "keys attested loaded, signing mode not known to this tool"
 		}
-		fprintf(w, "  %s: %d\n", label, len(keys))
+		reportLine(w, "  %s: %d", label, len(keys))
 		for _, pk := range keys {
-			fprintf(w, "    %s\n", pk)
+			reportLine(w, "    %s", pk)
 		}
 	}
-	fprintf(w, "Clusters and keys\n")
+	reportLine(w, "Clusters and keys")
 	for _, c := range r.Keys.Clusters {
 		var who []string
 		for _, s := range c.Signers {
@@ -920,41 +995,41 @@ func (r *proofReport) print(w io.Writer) {
 				who = append(who, s.Signer)
 			}
 		}
-		fprintf(w, "  %s (%s), cluster_id %s, %s: %s\n", c.Name, c.Layout, c.ID, plural(c.Keys, "key"), strings.Join(who, ", "))
+		reportLine(w, "  %s (%s), cluster_id %s, %s: %s", c.Name, c.Layout, c.ID, plural(c.Keys, "key"), strings.Join(who, ", "))
 	}
 	listedKeys := len(r.Keys.Proven) + len(r.Keys.Shown) + len(r.Keys.Unproven)
-	fprintf(w, "  keys proven held as declared: %d of %d\n", len(r.Keys.Proven), listedKeys)
+	reportLine(w, "  keys proven held as declared: %d of %d", len(r.Keys.Proven), listedKeys)
 	if n := len(r.Keys.Shown); n > 0 {
-		fprintf(w, "  keys shown, not proven (dv_share): %d\n", n)
+		reportLine(w, "  keys shown, not proven (dv_share): %d", n)
 		for _, k := range r.Keys.Shown {
-			fprintf(w, "    %s\n", k)
+			reportLine(w, "    %s", k)
 		}
 	}
 	if n := len(r.Keys.Unproven); n > 0 {
-		fprintf(w, "  keys missing or failed: %d\n", n)
+		reportLine(w, "  keys missing or failed: %d", n)
 		for _, k := range r.Keys.Unproven {
-			fprintf(w, "    %s\n", k)
+			reportLine(w, "    %s", k)
 		}
 	}
 	if n := len(r.Keys.Unlisted); n > 0 {
-		fprintf(w, "  keys held, not in the key list: %d\n", n)
+		reportLine(w, "  keys held, not in the key list: %d", n)
 	}
-	fprintf(w, "Limits\n")
+	reportLine(w, "Limits")
 	for _, l := range r.Limits {
-		fprintf(w, "  - %s\n", l)
+		reportLine(w, "  - %s", l)
 	}
 	switch {
 	case !r.OK:
-		fprintf(w, "RESULT: FAIL (%d checks failed)\n", fails)
+		reportLine(w, "RESULT: FAIL (%d checks failed)", r.failed())
 	case len(r.Keys.Shown) > 0 || len(r.Keys.Unproven) > 0:
 		// Passed with keys that are not proven: the counts go in the
 		// verdict, so it cannot be read as "every key proven".
-		fprintf(w, "RESULT: OK (%s): %d of %d keys proven, %d shown but not proven, %d missing or failed\n", plural(warns, "warning"),
+		reportLine(w, "RESULT: OK (%s): %d of %d keys proven, %d shown but not proven, %d missing or failed", plural(warns, "warning"),
 			len(r.Keys.Proven), listedKeys, len(r.Keys.Shown), len(r.Keys.Unproven))
 	case warns > 0:
-		fprintf(w, "RESULT: OK (%s)\n", plural(warns, "warning"))
+		reportLine(w, "RESULT: OK (%s)", plural(warns, "warning"))
 	default:
-		fprintf(w, "RESULT: OK\n")
+		reportLine(w, "RESULT: OK")
 	}
 }
 
@@ -1147,16 +1222,15 @@ func cmdProofVerify(args []string, out io.Writer) error {
 	}
 	r := verifyProof(ctx, &ch, &p, o)
 	if *asJSON {
-		b, err := json.MarshalIndent(r, "", " ")
-		if err != nil {
+		if err := r.printJSON(out); err != nil {
 			return err
 		}
-		fprintf(out, "%s\n", b)
 	} else {
 		r.print(out)
 	}
 	if !r.OK {
-		return errReported
+		// main prints the result to stderr as well (printError).
+		return &proofFailed{checks: r.failed()}
 	}
 	return nil
 }
