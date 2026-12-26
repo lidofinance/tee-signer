@@ -1246,7 +1246,12 @@ from its environment or, without them, from
 `/etc/signer-runner/parent.env`. It lists each file that root does not
 own, that its group or others can write, that the service user cannot
 read, and each program, script or folder that user cannot run or enter.
-It prints the files it looked at and exits 1 if it found one, or found
+It applies the same to every folder on the way to each of them, from `/`
+down: the folders of the name as it is given and, where a name is a
+link, the folders of what the link points to. Whoever can write one of
+these folders can put another file under the name. A folder like `/tmp`,
+where only the owner removes an entry, passes for an entry that root
+owns. It prints the files it looked at and exits 1 if it found one, or found
 no setup to look at. The service logs the same list as a warning at each
 start and starts anyway.
 

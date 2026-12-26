@@ -85,6 +85,11 @@ else
 fi
 
 # ---- install ----------------------------------------------------------------
+# The folders above the temp folder are not this test's: the walk stops there.
+export INSTALL_CHECK_TOP="$work"
+# With that limit a check that finds nothing says so and exits 4, not 0.
+CLEAN=4
+chmod 755 "$work"
 inst="$work/inst"
 mkdir -p "$inst"
 cp "$ROOT/platform-aws/deploy/parent-service.sh" "$inst/"
@@ -101,7 +106,7 @@ else
 fi
 if unshare -r true 2>/dev/null; then
   chk unshare -r
-  [ "$rc" = 0 ] && has "owned by root" "$out" && has "checked: $inst " "$out" && has " $inst/signer.setup" "$out" && has " $inst/runner.eif" "$out" &&
+  [ "$rc" = "$CLEAN" ] && has "owned by root" "$out" && has "folders above $work were not checked" "$out" && has "checked: $inst " "$out" && has " $inst/signer.setup" "$out" && has " $inst/runner.eif" "$out" &&
     ok "install: check passes with every file root's, mode 755 or 644, and lists them" || bad "install: root's files: rc $rc: $out"
   chmod g+w "$inst/forwarder"
   chk unshare -r
@@ -142,7 +147,7 @@ if unshare -r true 2>/dev/null; then
   printf 'SETUP="%s"\nEIF=%s\n' "$inst/link.setup" "$work/else/link.eif" >"$work/else/parent.env"
   lchk() { if out="$(env -u SETUP -u EIF PARENT_ENV="$work/else/parent.env" unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi; }
   lchk
-  [ "$rc" = 0 ] && has "$work/else/other.setup" "$out" && has "$work/else/other.eif" "$out" &&
+  [ "$rc" = "$CLEAN" ] && has "$work/else/other.setup" "$out" && has "$work/else/other.eif" "$out" &&
     ok "install: check follows links of EIF and SETUP and passes on root's targets" || bad "install: links: rc $rc: $out"
   chmod 600 "$work/else/other.eif"
   lchk
@@ -153,6 +158,60 @@ if unshare -r true 2>/dev/null; then
   [ "$rc" = 1 ] && has "$work/else: writable by its group or by others" "$out" &&
     ok "install: check names the folder of a target that others can write" || bad "install: folder of a target: rc $rc: $out"
   chmod 755 "$work/else"
+  # Every folder on the way counts, of the name given and of what it
+  # resolves to: whoever can write one of them can put another file there.
+  # pchk SETUP: check with that setup and the EIF of the install folder.
+  pchk() { if out="$(env -u STATE_DIR PARENT_ENV=/nonexistent EIF="$inst/runner.eif" SETUP="$1" unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi; }
+  mkdir -p "$work/home" "$work/open/sub" "$work/c1" "$work/c2" "$work/tmpish"
+  chmod 755 "$work/home" "$work/open" "$work/open/sub" "$work/c1" "$work/c2"
+  ln -s "$inst/signer.setup" "$work/home/signer.setup"
+  pchk "$work/home/signer.setup"
+  [ "$rc" = "$CLEAN" ] && ok "install: a link in a folder that only root can write passes" || bad "install: link in a 755 folder: rc $rc: $out"
+  chmod 777 "$work/home"
+  pchk "$work/home/signer.setup"
+  [ "$rc" = 1 ] && has "$work/home: writable by its group or by others" "$out" &&
+    ok "install: check names the folder that holds a link, when others can write it" || bad "install: link in a 777 folder: rc $rc: $out"
+  : >"$work/open/sub/x.setup"; chmod 644 "$work/open/sub/x.setup"; chmod 777 "$work/open"
+  pchk "$work/open/sub/x.setup"
+  [ "$rc" = 1 ] && has "$work/open: writable by its group or by others" "$out" && ! has "$work/open/sub:" "$out" &&
+    ok "install: check names a writable folder further up the path" || bad "install: 755 folder below a 777 one: rc $rc: $out"
+  mkdir -p "$work/else2"; : >"$work/else2/real.setup"; chmod 644 "$work/else2/real.setup"; chmod 777 "$work/else2"
+  ln -s ../else2/real.setup "$inst/rel.setup"
+  pchk "$inst/rel.setup"
+  [ "$rc" = 1 ] && has "$work/else2: writable by its group or by others" "$out" &&
+    ok "install: check follows a relative link to its folder" || bad "install: relative link: rc $rc: $out"
+  rm "$inst/rel.setup"
+  : >"$work/c2/real.setup"; chmod 644 "$work/c2/real.setup"
+  ln -s "$work/c2/real.setup" "$work/c1/b.setup"; ln -s "$work/c1/b.setup" "$inst/a.setup"
+  pchk "$inst/a.setup"
+  [ "$rc" = "$CLEAN" ] && ok "install: a chain of links through folders that only root can write passes" || bad "install: chain of links: rc $rc: $out"
+  chmod 777 "$work/c1"
+  pchk "$inst/a.setup"
+  [ "$rc" = 1 ] && has "$work/c1: writable by its group or by others" "$out" &&
+    ok "install: check names a writable folder in the middle of a chain of links" || bad "install: chain, middle folder 777: rc $rc: $out"
+  chmod 755 "$work/c1"; chmod 777 "$work/c2"
+  pchk "$inst/a.setup"
+  [ "$rc" = 1 ] && has "$work/c2: writable by its group or by others" "$out" &&
+    ok "install: check names a writable folder at the end of a chain of links" || bad "install: chain, last folder 777: rc $rc: $out"
+  rm "$inst/a.setup"
+  # A folder like /tmp: anyone may add a file, only the owner removes one.
+  : >"$work/tmpish/t.setup"; chmod 644 "$work/tmpish/t.setup"; chmod 1777 "$work/tmpish"
+  pchk "$work/tmpish/t.setup"
+  [ "$rc" = "$CLEAN" ] && ok "install: root's file in a sticky folder passes" || bad "install: sticky folder: rc $rc: $out"
+  chmod 777 "$work/tmpish"
+  pchk "$work/tmpish/t.setup"
+  [ "$rc" = 1 ] && has "$work/tmpish: writable by its group or by others" "$out" && ok "install: the same folder without the sticky bit does not" || bad "install: 777 folder: rc $rc: $out"
+  # A folder name with a space does not hide the folder named by its first part.
+  mkdir -p "$work/foo bar" "$work/foo"; chmod 755 "$work/foo bar"; chmod 777 "$work/foo"
+  : >"$work/foo bar/runner.eif"; : >"$work/foo/x.setup"; chmod 644 "$work/foo bar/runner.eif" "$work/foo/x.setup"
+  if out="$(env -u STATE_DIR PARENT_ENV=/nonexistent EIF="$work/foo bar/runner.eif" SETUP="$work/foo/x.setup" unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi
+  [ "$rc" = 1 ] && has "$work/foo: writable by its group or by others" "$out" &&
+    ok "install: a folder name with a space hides no other folder" || bad "install: 'foo bar' next to a 777 'foo': rc $rc: $out"
+  # A link to its own folder, named 30 times in the path: the walk ends.
+  mkdir -p "$work/d"; chmod 755 "$work/d"; ln -s . "$work/d/loop"; : >"$work/d/s.setup"; chmod 644 "$work/d/s.setup"
+  long="$work/d$(printf '/loop%.0s' $(seq 30))/s.setup"
+  if out="$(env -u STATE_DIR PARENT_ENV=/nonexistent EIF="$inst/runner.eif" SETUP="$long" timeout 20 unshare -r bash "$inst/parent-service.sh" check 2>&1)"; then rc=0; else rc=$?; fi
+  [ "$rc" = "$CLEAN" ] && ok "install: a path through the same link 30 times is walked once" || bad "install: repeated link: rc $rc: $(tail -n 2 <<<"$out")"
   # The store in the install folder: the folder stays the service user's.
   chk unshare -r env STATE_DIR="$inst"
   [ "$rc" = 1 ] && has "STATE_DIR is $inst" "$out" && has "move the store" "$out" &&

@@ -116,23 +116,74 @@ install_files() {
 # service user, as one of the others, cannot read (r), read and run (x) or
 # enter (d).
 install_issues() {
-  local kind f t name dir seen=" "
+  local kind f t name
+  # Whole names as keys: the folders judged and the path names walked.
+  declare -A WALKED=() SEEN=()
   while read -r kind f; do
     [ -e "$f" ] || continue
-    # A link is judged by its target and by the folder that holds the target.
+    # A link is judged by its target.
     t="$(readlink -f -- "$f")"
     name="$f"
     [ "$t" = "$f" ] || name="$f -> $t"
     if [ "$kind" = d ] && store_here; then
       echo "$f: STATE_DIR is $f, so the service user owns this folder and can replace the files in it; move the store to a folder of its own (README.md, \"Restarts\")"
+      WALKED["$t"]=1
+      walk_path "$(dirname "$f")" 0
       continue
     fi
     file_issue "$kind" "$t" "$name"
-    dir="$(dirname "$t")"
-    if [ "$kind" != d ] && [ "$dir" != "$(readlink -f -- "$HERE")" ]; then
-      case "$seen" in *" $dir "*) ;; *) seen="$seen$dir "; file_issue d "$dir" "$dir" ;; esac
-    fi
+    # The folder itself is judged above, once.
+    [ "$kind" != d ] || WALKED["$t"]=1
+    walk_path "$f" 0
   done <<<"$(install_files)"
+}
+# The folders above INSTALL_CHECK_TOP are not looked at. The default is /:
+# every folder counts. The self-test sets it to its temp folder. With any
+# other value than / the check says that it was limited: check then exits
+# 4 instead of 0, and run logs the line.
+INSTALL_CHECK_TOP="${INSTALL_CHECK_TOP:-/}"
+limited() { [ "$INSTALL_CHECK_TOP" != / ]; }
+LIMIT_NOTE="folders above $INSTALL_CHECK_TOP were not checked (INSTALL_CHECK_TOP is a setting of the self-test: unset it)"
+# walk_path PATH DEPTH: every folder on the way to PATH, as it is named and,
+# for each link on the way, as the link resolves. Whoever can write one of
+# these folders can put another file or link under the name, so each must
+# be root's, with no write bit for the group or others, and open to the
+# service user. A sticky folder that others can write (as /tmp) passes for
+# an entry that root owns: only root can remove or rename that entry.
+walk_path() {
+  local path="$1" depth="$2" dir entry target
+  [ "$depth" -lt 40 ] || { echo "$path: too many links"; return 0; }
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  entry="$path"
+  while [ "$entry" != / ] && [ "$entry" != "${INSTALL_CHECK_TOP%/}" ]; do
+    # A name walked before brings nothing new, and neither do the names
+    # above it: a path through one link many times stays cheap.
+    [ -z "${SEEN["$entry"]:-}" ] || return 0
+    SEEN["$entry"]=1
+    dir="$(dirname "$entry")"
+    if [ -L "$entry" ]; then
+      target="$(readlink -- "$entry")"
+      case "$target" in /*) ;; *) target="$dir/$target" ;; esac
+      walk_path "$target" $((depth + 1))
+    fi
+    folder_issue "$dir" "$entry"
+    entry="$dir"
+  done
+}
+# folder_issue DIR ENTRY: the line for folder DIR, which holds ENTRY, once.
+folder_issue() {
+  local d="$1" entry="$2" real
+  real="$(readlink -f -- "$d")"
+  if [ -n "$(find "$real" -maxdepth 0 -perm -1000 -perm /022)" ] && [ "$(stat -c %u "$real")" = 0 ]; then
+    # Sticky: the entry's owner decides, so this is per entry.
+    [ -z "${WALKED["sticky:$entry"]:-}" ] || return 0
+    WALKED["sticky:$entry"]=1
+    [ "$(stat -c %u "$entry")" = 0 ] || echo "$entry: owner $(stat -c %U "$entry"), not root, in the sticky folder $d"
+    return 0
+  fi
+  [ -z "${WALKED["$real"]:-}" ] || return 0
+  WALKED["$real"]=1
+  file_issue d "$real" "$real"
 }
 # file_issue KIND PATH NAME: the line for PATH, if it has an issue.
 file_issue() {
@@ -167,10 +218,15 @@ cmd_check() {
   fi
   say "checked: ${seen[*]}"
   if [ "$rc" != 0 ]; then
+    ! limited || say "$LIMIT_NOTE"
     say "install these files as root, mode 755 for the folder, the programs and the scripts, 644 for the others (README.md, \"Restarts\")"
     exit 1
   fi
   say "the checked files are owned by root, only root can write them, and the service user can read and run them"
+  if limited; then
+    say "$LIMIT_NOTE"
+    exit 4
+  fi
 }
 
 PIDS=()
@@ -260,6 +316,7 @@ cmd_run() {
   while IFS= read -r issue; do
     [ -z "$issue" ] || say "warning: $issue (README.md, \"Restarts\": install as root)"
   done <<<"$(install_issues)"
+  ! limited || say "warning: $LIMIT_NOTE"
   [ ! -f "$RUN_DIR/failures" ] || n="$(cat "$RUN_DIR/failures")"
   if [ "$n" -gt 0 ]; then
     delay="$BACKOFF_BASE"

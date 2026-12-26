@@ -301,7 +301,12 @@ of what the root has signed:
 4. Before the new signer gets its shares, connect to it with one
    certificate of each kind: an old leaf under each old intermediate, a
    leaf that the root signed itself if there is one, a new signing leaf
-   and a new admin leaf. Put the certificate and its key in the signer's
+   and a new admin leaf. Each old leaf must still be valid, or the test
+   proves nothing: `signer-admin` refuses an expired file itself
+   (`client_cert: expired on ...`), and the signer answers
+   `bad certificate` for an expired chain too. So issue a fresh leaf
+   from each old intermediate for this test, before step 5 destroys its
+   key, and check the dates of a leaf that the root signed. Put the certificate and its key in the signer's
    connection file and run
    `signer-admin probe -cluster cluster.json -signers NAME`, which
    changes nothing on the signer. It prints one of three lines:
