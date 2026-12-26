@@ -37,24 +37,35 @@ var otherMessages = map[string]bool{}
 // whether a share of the request, or of an earlier one, is stored: status
 // and format as in the source. "" is a status the runner takes from an
 // inner error.
-var open = map[string]bool{
-	"StatusNotReady|%s": true, // loadRefusal and batchLoadRefusal: "no key loaded: ..."
-	"StatusNotReady|a batch that imports every share the start listed replaces the stored records and is taken; this one leaves out %d of %d (%s). %s": true,
-	"StatusStorage|raise the mark log to the interchange maxima: %v":                                                                                   true,
-	"StatusPlatform|%v":                                        true, // the import floor
-	"StatusPlatform|store share: %v":                           true,
-	"StatusPlatform|store shares: %v":                          true,
-	"StatusDuplicate|another request is adding this validator": true,
-	"StatusDuplicate|validator %s: another request or share of the batch is adding it": true,
-	"StatusStorage|stored shares: %v":                                                  true,
-	"StatusPlatform|the interchange maxima check needs the clock: %v":                  true,
-	"StatusStorage|%v": true, // checkShare: the share listing
-	"StatusPlatform|seal share: the sealing key came from the store and the stored shares were not checked at this start (the image check held them); restart once it passes": true,
-	"StatusPlatform|seal share: %v":                            true,
-	"StatusStorage|initial watermark record: %v":               true,
-	"|the batch is stored, %d of its %d keys did not load: %v": true,
-	"StatusDuplicate|validator %s: its share record is stored already; a batch adds keys only, import it with IMPORT_SHARE_SEALED":                                                  true,
-	"StatusBadRequest|%d keys of an earlier batch that did not complete may have records stored; send a batch that holds all of them (%s is missing), or import them one at a time": true,
+var open = setOf(
+	// loadRefusal and batchLoadRefusal: "no key loaded: ..."
+	"StatusNotReady|%s",
+	"StatusNotReady|a batch that imports every share the start listed replaces the stored records and is taken; this one leaves out %d of %d (%s). %s",
+	"StatusStorage|raise the mark log to the interchange maxima: %v",
+	// the import floor
+	"StatusPlatform|%v",
+	"StatusPlatform|store share: %v",
+	"StatusPlatform|store shares: %v",
+	"StatusDuplicate|another request is adding this validator",
+	"StatusDuplicate|validator %s: another request or share of the batch is adding it",
+	"StatusStorage|stored shares: %v",
+	"StatusPlatform|the interchange maxima check needs the clock: %v",
+	// checkShare: the share listing
+	"StatusStorage|%v",
+	"StatusPlatform|seal share: the sealing key came from the store and the stored shares were not checked at this start (the image check held them); restart once it passes",
+	"StatusPlatform|seal share: %v",
+	"StatusStorage|initial watermark record: %v",
+	"|the batch is stored, %d of its %d keys did not load: %v",
+	"StatusDuplicate|validator %s: its share record is stored already; a batch adds keys only, import it with IMPORT_SHARE_SEALED",
+	"StatusBadRequest|%d keys of an earlier batch that did not complete may have records stored; send a batch that holds all of them (%s is missing), or import them one at a time",
+)
+
+func setOf(keys ...string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
 }
 
 // passedOn are the refusals that pass an inner error on, with a sample of
