@@ -90,3 +90,19 @@ func TestNitroPortMapMatchesTheNTSServers(t *testing.T) {
 		}
 	}
 }
+
+// A coarse URL whose host has a character outside ASCII is refused, also
+// when the character is percent-encoded.
+func TestNTSCoarseURLsASCIIHost(t *testing.T) {
+	for _, h := range []string{
+		"%C5%BFerver.example",                  // non-ASCII, percent-encoded
+		string(rune(0x017F)) + "erver.example", // non-ASCII
+		"%E2%84%AAey.example",                  // non-ASCII, percent-encoded
+		"%C4%B0ssuer.example",                  // non-ASCII, percent-encoded
+	} {
+		t.Setenv("RUNNER_NTS_COARSE_URLS", "https://server.example/,https://"+h+"/,https://a.example/")
+		if _, err := ntsCoarseURLs("eu-central-1"); err == nil || !strings.Contains(err.Error(), "outside ASCII") {
+			t.Errorf("host %+q: %v", h, err)
+		}
+	}
+}

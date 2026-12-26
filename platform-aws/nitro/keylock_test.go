@@ -88,8 +88,8 @@ func TestPolicyLock(t *testing.T) {
 			`"kms:CancelKeyDeletion", "kms:ScheduleKeyDeletion"`, 1), "AWS_KMS", false, backend.KeyLockNotLocked, "AdminReads allows kms:ScheduleKeyDeletion"},
 		{"admin alias actions next to the locked policy", strings.Replace(lockedPolicy, `"kms:CancelKeyDeletion"`,
 			`"kms:CancelKeyDeletion", "kms:UpdateAlias", "kms:CreateAlias", "kms:DeleteAlias"`, 1), "AWS_KMS", false, backend.KeyLockNotLocked, "AdminReads allows kms:"},
-		{"NotAction", `{"Statement":[{"Effect":"Allow","Principal":"*","NotAction":["kms:Decrypt"]}]}`, "AWS_KMS", false, backend.KeyLockNotLocked, "number 1 allows kms:PutKeyPolicy"},
-		{"NotAction covering all lock actions", `{"Statement":[{"Effect":"Allow","Principal":"*","NotAction":["kms:PutKeyPolicy","kms:CreateGrant","kms:ImportKeyMaterial","kms:ReplicateKey","kms:*Alias","kms:ScheduleKeyDeletion","kms:DisableKey"]}]}`, "AWS_KMS", false, backend.KeyLockNotLocked, "number 1 allows kms:Decrypt"},
+		{"NotAction", `{"Statement":[{"Effect":"Allow","Principal":"*","NotAction":["kms:Decrypt"]}]}`, "AWS_KMS", false, backend.KeyLockNotLocked, "number 1 is an Allow with NotAction"},
+		{"NotAction covering all lock actions", `{"Statement":[{"Effect":"Allow","Principal":"*","NotAction":["kms:PutKeyPolicy","kms:CreateGrant","kms:ImportKeyMaterial","kms:ReplicateKey","kms:*Alias","kms:ScheduleKeyDeletion","kms:DisableKey"]}]}`, "AWS_KMS", false, backend.KeyLockNotLocked, "number 1 is an Allow with NotAction"},
 		{"Deny only takes away", `{"Statement":[{"Effect":"Deny","Principal":"*","Action":"kms:*"}]}`, "AWS_KMS", false, backend.KeyLockLocked, ""},
 		{"imported key", lockedPolicy, "EXTERNAL", false, backend.KeyLockNotLocked, "origin EXTERNAL"},
 		{"custom key store", lockedPolicy, "AWS_CLOUDHSM", false, backend.KeyLockNotLocked, "origin AWS_CLOUDHSM"},
@@ -186,7 +186,7 @@ func TestPolicyLockWhoMayDecrypt(t *testing.T) {
      "Condition": {"StringEquals": {"kms:RecipientAttestation:ImageSha384": ""}}}`), backend.KeyLockNotLocked, "not 96 hex digits"},
 		{"second enclave statement", withStmt(`{"Sid": "A", "Effect": "Allow", ` + admin + `, "Action": "kms:Decrypt",
      "Condition": ` + enclaveCond + `}`), backend.KeyLockLocked, ""},
-		{"NotAction", withStmt(`{"Sid": "A", "Effect": "Allow", ` + admin + `, "NotAction": ["kms:PutKeyPolicy", "kms:CreateGrant", "kms:ImportKeyMaterial", "kms:ReplicateKey", "kms:*Alias", "kms:ScheduleKeyDeletion", "kms:DisableKey"]}`), backend.KeyLockNotLocked, "A allows kms:Decrypt"},
+		{"NotAction", withStmt(`{"Sid": "A", "Effect": "Allow", ` + admin + `, "NotAction": ["kms:PutKeyPolicy", "kms:CreateGrant", "kms:ImportKeyMaterial", "kms:ReplicateKey", "kms:*Alias", "kms:ScheduleKeyDeletion", "kms:DisableKey"]}`), backend.KeyLockNotLocked, "A is an Allow with NotAction"},
 		{"one statement, not a list", `{"Statement":{"Effect":"Allow","Principal":"*","Action":"kms:Decrypt"}}`, backend.KeyLockNotLocked, "number 1 allows kms:Decrypt"},
 	} {
 		got, why := policyLock(c.policy, "AWS_KMS", false)

@@ -201,7 +201,18 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   policy with `scripts/kms-policy.sh render`, check the PCRs against the
   build and the principals against the deploy, and run it through the
   lock check (`policyLock` in `platform-aws/nitro`, as its tests do)
-  before `create-key`. `main.tf` and `target/main.tf` do the same with
+  before `create-key`. The policy must also follow these rules, or the
+  lock check reads the key as not locked. Every name and value is
+  printable ASCII after JSON decoding (a JSON escape `\uXXXX` counts
+  as the character it names). The only members are `Version`, `Id` and
+  `Statement` at the top level, and `Sid`, `Effect`, `Principal`,
+  `NotPrincipal`, `Action`, `NotAction`, `Resource`, `NotResource` and
+  `Condition` in a statement, spelled exactly so. There is at least one
+  statement, and each `Effect` is exactly `Allow` or `Deny`. An Allow
+  has at least one `Action` entry, each `*` or `service:Name` of
+  letters, digits, `*` and `?`, and no `NotAction`, `NotPrincipal` or
+  `NotResource`. The rendered template and both Terraform files follow
+  them. `main.tf` and `target/main.tf` do the same with
   `key_policy_locked = true`: the admin gets no `kms:PutKeyPolicy` and
   no `kms:ScheduleKeyDeletion`, and Terraform sets
   `bypass_policy_lockout_safety_check`. The lock check refuses a policy
@@ -237,6 +248,20 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
   Check first that it was: the CloudTrail `CreateKey` check below, and
   `aws kms get-key-policy --key-id ID --policy-name default --output text`
   (the same in bash and PowerShell) must not contain `kms:PutKeyPolicy`.
+  It must also be printable ASCII with no backslash, have no
+  `NotAction`, `NotPrincipal` or `NotResource`, and have every `Effect`
+  exactly `"Allow"` or `"Deny"`. With the policy text in a file, this
+  prints nothing for a policy that passes (bash):
+  `LC_ALL=C grep -nE '[^[:print:][:space:]]|\\|Not(Action|Principal|Resource)' policy.json`.
+  The grep is a first look. The `jq` line in
+  [docs/upgrade.md](../../docs/upgrade.md#aws-key-policies-printable-ascii-known-members-exact-effect-no-notaction)
+  follows the runner's rules for `Effect`, `Action` and member names
+  too; run it on the same text, and stop on any output other than
+  `false`. The grep also prints lines of a policy the runner accepts:
+  Terraform's `jsonencode` writes `<`, `>` and `&` as escapes
+  (`\u003c`, `\u003e`, `\u0026`), which have a backslash in the
+  request text and decode to printable ASCII. The policy of `main.tf`
+  and `target/main.tf` has none of the three characters.
   Terraform never writes the policy of `enclave_locked` after creation
   (`ignore_changes`), so after a correct move the plan shows no change to
   the key. For the same reason a change of `pcr0` to `pcr2` or `prev_pcrs`
@@ -262,7 +287,10 @@ SETUP=signer-2.bin platform-aws/deploy/parent-run.sh               # on the pare
      `true` and a `requestParameters.policy` that is the locked policy:
      it passes the lock check and, in canonical form
      (attestation-verify/docs/attestation-statement.md, section 5), hashes
-     to the `key_release_sha256` the verifiers pin.
+     to the `key_release_sha256` the verifiers pin. Check that policy
+     text with the grep line above and that `jq` line too, once the
+     event's own JSON string is decoded: it must be printable ASCII
+     with no JSON escape and follow the rules of the lock check.
   2. No `PutKeyPolicy` event for the key without an `errorCode` follows
      it.
   3. `aws kms describe-key --key-id ARN` gives a `CreationDate` at the

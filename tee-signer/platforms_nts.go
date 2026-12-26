@@ -622,6 +622,13 @@ func coarseHostKey(raw string) (string, error) {
 	if u.Scheme != "https" || u.Hostname() == "" {
 		return "", errors.New("want an https URL with a host")
 	}
+	// The host must be plain ASCII, so that the compare below sees each
+	// host under one name. url.Parse also decodes %XX in a host.
+	for _, r := range u.Hostname() {
+		if r > 0x7F {
+			return "", fmt.Errorf("the host has the character %U, outside ASCII", r)
+		}
+	}
 	port := u.Port()
 	if port == "" {
 		port = "443"
