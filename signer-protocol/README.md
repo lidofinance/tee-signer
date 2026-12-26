@@ -1,8 +1,6 @@
 # signer-protocol
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 The wire protocol between a runner and its clients: the request and answer types (package `backend` at the module root), frame encoding (`wire`, `wire/admin`), transports (`transport`: TCP, Unix socket, vsock), the client connection (`remote`), sealed share import (`sealedimport`) and the constants of the chain a runner is built for (`buildchain`). Pure Go, no cgo.
 

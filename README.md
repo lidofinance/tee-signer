@@ -1,8 +1,6 @@
 # tee-signer
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 A BLS signer for Ethereum validators that runs inside a trusted execution
 environment: AWS Nitro Enclaves, Azure confidential containers (SEV-SNP) or

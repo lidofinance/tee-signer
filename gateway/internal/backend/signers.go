@@ -700,17 +700,25 @@ type partial struct {
 // as they are in, or as soon as the answers so far leave too few to reach
 // the threshold. The calls to the other signers go on until the deadline
 // of ctx: those signers still see the request, and their slashing
-// protection with it.
+// protection with it. At each signer the call waits for a connection in
+// the line of duty's class (classOf).
 //
 // An error is a *SignError with the outcome at every configured signer.
 // When the request signs, each signer that failed or refused, before or
 // after the return, is logged by warnSigner. duty is the request type.
+//
+// A request ends as too few signatures (notEnough, counted as
+// below_threshold) only when answers that came before its deadline put
+// the threshold out of reach. Once the deadline passed it ends as a
+// timeout, an error that wraps context.DeadlineExceeded, whatever the
+// signers answered until then: a call that ran out of time is no answer,
+// and a refusal that did not decide alone does not make a denial.
 func (s *Signers) fanOut(ctx context.Context, pubkey phase0.BLSPubKey, g group, req proto.SignRequest, root phase0.Root, duty string) (phase0.BLSSignature, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(s.timeout)
 	}
-	callCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	callCtx, cancel := context.WithDeadline(withClass(context.WithoutCancel(ctx), classOf(duty)), deadline)
 	results := make(chan partial, len(g.shares))
 	// end is set once fanOut has its result. A failed answer before that
 	// goes to results; after it, the call logs it itself if the request
@@ -777,6 +785,18 @@ func (s *Signers) fanOut(ctx context.Context, pubkey phase0.BLSPubKey, g group, 
 		return phase0.BLSSignature{}, &SignError{Err: err, Outcomes: s.outcomes(g, parts)}
 	}
 
+	// outOfReach ends a request whose answers leave too few signers to
+	// reach the threshold.
+	outOfReach := func(good, bad []partial, denied, failed []string) (phase0.BLSSignature, error) {
+		if !time.Now().Before(deadline) {
+			return fail(good, bad, fmt.Errorf("%d of %d partial signatures (threshold %d) before the deadline: %w",
+				len(good), len(g.shares), g.threshold, context.DeadlineExceeded))
+		}
+		s.m.CombineFailures.Inc("below_threshold")
+
+		return fail(good, bad, notEnough(g, len(good), denied, failed))
+	}
+
 	var good, bad []partial
 	var denied, failed []string
 	for got := 0; got < len(g.shares); {
@@ -807,18 +827,15 @@ func (s *Signers) fanOut(ctx context.Context, pubkey phase0.BLSPubKey, g group, 
 				return sig, nil
 			}
 			if len(good)+len(g.shares)-got < g.threshold {
-				s.m.CombineFailures.Inc("below_threshold")
-
-				return fail(good, bad, notEnough(g, len(good), denied, failed))
+				return outOfReach(good, bad, denied, failed)
 			}
 		case <-ctx.Done():
 			return fail(good, bad, fmt.Errorf("%d of %d partial signatures (threshold %d) before the deadline: %w",
 				len(good), len(g.shares), g.threshold, ctx.Err()))
 		}
 	}
-	s.m.CombineFailures.Inc("below_threshold")
 
-	return fail(good, bad, notEnough(g, len(good), denied, failed))
+	return outOfReach(good, bad, denied, failed)
 }
 
 func (s *Signers) combineVerified(pubkey phase0.BLSPubKey, root phase0.Root, parts []partial) (phase0.BLSSignature, error) {

@@ -21,6 +21,17 @@ ROOT = Path(__file__).resolve().parent.parent
 FIRST_PARTY = "github.com/lidofinance/tee-signer/"
 CARGO_LOCK = ROOT / "trusted-time/rust/Cargo.lock"
 CARGO_HOME = ROOT / "build/nts/cargo-home"
+BLST = ROOT / "signer-core/third_party/blst"
+# hashtree-bindings ships a prebuilt libhashtree.a. Its upstream notices are not
+# in the module: this folder pins them for the commit in its HASHTREE_VERSION.
+HASHTREE_BINDINGS = "github.com/pk910/hashtree-bindings"
+HASHTREE_NOTICES = ROOT / "third_party/notices/hashtree"
+# The sha256 of each pinned notice: a changed file fails the bundle.
+HASHTREE_NOTICE_FILES = {
+    "LICENSE": "8ea32c6e8313e67a6aa428b0d3580a9387af14c655e60f724b610e2b1db05a45",
+    "LICENSE.intel-ipsec-mb": "0053aa787340891c949919713a40e7e4474acc6ca5bf8c463a0c61a6bf90ed44",
+    "NOTICE.source-headers": "3b1831708a99cd60d529bfbcc24ba1e2e6f470fc1f763df7f442bdacbd67957d",
+}
 NOTICE_NAME = re.compile(r"^(licen[sc]e|copying|copyright|notice|patents)([._-].*)?$", re.I)
 
 
@@ -41,6 +52,34 @@ def add_notices(sections, label, directory):
     for path in files:
         sections.append((f"{label} / {path.relative_to(directory).as_posix()}",
                          path.read_text(encoding="utf-8")))
+
+
+def add_hashtree_notices(sections, module_dir):
+    """Pinned notices of the libhashtree.a in a hashtree-bindings module, if the
+    module's lib/HASHTREE_VERSION names the commit they were reviewed for."""
+    pinned = (HASHTREE_NOTICES / "HASHTREE_VERSION").read_text().strip()
+    version = module_dir / "lib/HASHTREE_VERSION"
+    built = version.read_text().strip() if version.is_file() else "an unnamed commit"
+    if built != pinned:
+        raise ValueError(f"hashtree-bindings: libhashtree.a is built from hashtree {built}, the pinned"
+                         f" notices are for {pinned}: review the notices of the new commit and pin"
+                         f" them in {HASHTREE_NOTICES.relative_to(ROOT)}")
+    for path in notice_files(HASHTREE_NOTICES):
+        name = path.relative_to(HASHTREE_NOTICES).as_posix()
+        if name not in HASHTREE_NOTICE_FILES:
+            raise ValueError(f"hashtree-bindings: {name} has no pinned sha256 in {Path(__file__).name}")
+    notices = []
+    for name, sha256 in HASHTREE_NOTICE_FILES.items():
+        path = HASHTREE_NOTICES / name
+        if not path.is_file():
+            raise ValueError(f"hashtree-bindings: pinned notice {name} is missing from {HASHTREE_NOTICES}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ValueError(f"hashtree-bindings: pinned notice {name} differs from its sha256 in"
+                             f" {Path(__file__).name}")
+        notices.append((f"hashtree (native libhashtree.a, OffchainLabs/hashtree@{pinned[:12]}) / {name}",
+                        data.decode("utf-8")))
+    sections.extend(notices)
 
 
 def lock_crates(lock_text):
@@ -109,22 +148,28 @@ def collect(binary, module_dirs):
     # The standard library embeds vendored packages that are absent from Deps.
     add_notices(sections, f"Go {goversion} / src/vendor", goroot / "src/vendor")
     deps = info.get("Deps", [])
+    main = info.get("Main", {}).get("Path", "")
+    blst = any(d["Path"] == FIRST_PARTY + "signer-core" for d in deps)
     for dep in sorted(deps, key=lambda d: d["Path"]):
         if dep["Path"].startswith(FIRST_PARTY):
             continue
         actual = dep.get("Replace", dep)
         if actual.get("Version", "") in ("", "(devel)"):
+            # A first-party module may replace blst with the repo's own copy.
+            if (dep["Path"] == "github.com/supranational/blst" and main.startswith(FIRST_PARTY)
+                    and (ROOT / main[len(FIRST_PARTY):] / actual["Path"]).resolve() == BLST):
+                blst = True
+                continue
             raise ValueError(f"{dep['Path']}: external local replacements need a licence review")
         module = f"{actual['Path']}@{actual['Version']}"
         if module not in module_dirs:
             module_dirs[module] = Path(json.loads(run("go", "mod", "download", "-json", module))["Dir"])
         add_notices(sections, module, module_dirs[module])
-        # Its precompiled native archive's upstream notices are not in the module.
-        if actual["Path"] == "github.com/pk910/hashtree-bindings":
-            raise ValueError("hashtree-bindings needs its native upstream notices before distribution")
-    if any(d["Path"] == FIRST_PARTY + "signer-core" for d in deps):
-        add_notices(sections, "blst (signer-core/third_party/blst)",
-                    ROOT / "signer-core/third_party/blst")
+        # A replacement of the module, a fork too, gets the same check.
+        if HASHTREE_BINDINGS in (dep["Path"], actual["Path"]):
+            add_hashtree_notices(sections, module_dirs[module])
+    if blst:
+        add_notices(sections, "blst (signer-core/third_party/blst)", BLST)
     rust = "nts" in settings.get("-tags", "").split(",")
     if rust:
         # Every crates.io crate of Cargo.lock, build-only crates too.

@@ -137,7 +137,7 @@ func TestSignersSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.Signers
-	if s.Timeout != 5*time.Second || s.DialTimeout != 30*time.Second || s.Connections != 2 || s.MaxShareIndex != 3 ||
+	if s.Timeout != 5*time.Second || s.DialTimeout != 30*time.Second || s.Connections != 4 || s.MaxShareIndex != 3 ||
 		s.CertReloadInterval != 10*time.Second {
 		t.Fatalf("defaults: %+v", s)
 	}

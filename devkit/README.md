@@ -1,8 +1,6 @@
 # devkit
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 Test helpers: `fuzzcheck` (no-panic, allocation and per-input time oracles of
 the fuzz targets; every target calls `fuzzcheck.Watch(t)` first),

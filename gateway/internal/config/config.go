@@ -147,7 +147,7 @@ type Config struct {
 		// attestation check (default 30s).
 		DialTimeout time.Duration `yaml:"dial_timeout"`
 		// Connections is the number of connections to each signer (default
-		// 2, at most 16).
+		// 4, at most 16).
 		Connections int `yaml:"connections"`
 		// MaxShareIndex is the highest share index the gateway tries when it
 		// matches the share keys to their indices (default: the number of
@@ -464,7 +464,7 @@ func (c *Config) loadSigners(base string) error {
 		return errors.New("signers.timeout and signers.dial_timeout must be positive")
 	}
 	if s.Connections == 0 {
-		s.Connections = 2
+		s.Connections = 4
 	}
 	if s.Connections < 1 || s.Connections > 16 {
 		return errors.New("signers.connections must be 1 to 16")

@@ -1,8 +1,6 @@
 # attestation-verify: attestation document verifiers
 
-> **Pre-release.** Running on test networks; not yet for mainnet funds.
-> Provided as is, without warranty. Interfaces and formats may change before
-> the first release.
+> Provided as is, without warranty.
 
 Package `github.com/lidofinance/tee-signer/attestation-verify` checks the documents the cloud runner returns
 from `ATTEST` and `IDENTITY`, on the client side (the signing client, the dealer,
