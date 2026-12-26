@@ -72,7 +72,28 @@ fuzz_mutant() {
 }
 
 mutant ssz-index src/ssz.c 's/chunk_u64(c\[1\], v->index);/chunk_u64(c[1], v->index + 1);/' \
-  test_ssz_static "$CST_SSZ_DIR"
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+# The Gloas containers against the spec vectors: a wrong field in
+# ProposerPreferences, a wrong field in the ExecutionPayload of an envelope,
+# and a Gloas Attestation with three active fields instead of four.
+mutant preferences-gas-limit src/ssz.c 's/chunk_u64(c\[4\], v->target_gas_limit);/chunk_u64(c[4], v->target_gas_limit + 1);/' \
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+mutant envelope-slot-number src/ssz.c 's/chunk_u64(c\[18\], v->slot_number);/chunk_u64(c[18], v->slot_number + 1);/' \
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+mutant gloas-aggregate-active-fields src/typed.c 's/active\[CHUNK\] = {0x0f}/active[CHUNK] = {0x07}/' \
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+# The sync committee containers against the spec vectors: two fields in the
+# wrong order in SyncCommitteeContribution and in SyncAggregatorSelectionData.
+mutant contribution-field-order src/typed.c 's/chunk_u64(c_fields\[0\], out->slot);/chunk_u64(c_fields[0], out->subcommittee_index);/; s/chunk_u64(c_fields\[2\], out->subcommittee_index);/chunk_u64(c_fields[2], out->slot);/' \
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+mutant sync-selection-field-order src/typed.c 's/chunk_u64(fields\[0\], slot);/chunk_u64(fields[0], subcommittee_index);/; s/chunk_u64(fields\[1\], subcommittee_index);/chunk_u64(fields[1], slot);/' \
+  test_ssz_static minimal "$CS_SSZ_DIR" "$SSZ_COUNTS"
+# The mainnet preset against the mainnet vectors: a wrong committee size
+# (AggregateAndProof) and a wrong sync committee size (ContributionAndProof).
+mutant mainnet-preset-committee-size src/typed.c 's/SC_PRESET_MAINNET = {2048, 64, 512, 4}/SC_PRESET_MAINNET = {4096, 64, 512, 4}/' \
+  test_ssz_static mainnet "$CS_SSZ_MAINNET_DIR" "$SSZ_COUNTS"
+mutant mainnet-preset-sync-committee-size src/typed.c 's/SC_PRESET_MAINNET = {2048, 64, 512, 4}/SC_PRESET_MAINNET = {2048, 64, 256, 4}/' \
+  test_ssz_static mainnet "$CS_SSZ_MAINNET_DIR" "$SSZ_COUNTS"
 mutant ssz-pubkey-padding src/ssz.c 's/chunk_bytes(c\[1\], b + 32, 16);/memcpy(c[1], b + 16, 32);/' \
   test_unit "$CORE_DIR/tests/data"
 mutant bls-dst src/bls.c 's/SSWU_RO_POP_/SSWU_RO_NUL_/' \

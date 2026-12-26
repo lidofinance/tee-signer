@@ -1,0 +1,2 @@
+# The cases are bytes of the release: no end-of-line conversion.
+tests/** -text

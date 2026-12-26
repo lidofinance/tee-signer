@@ -1,8 +1,10 @@
 // Command xcheck-gloas writes Gloas test vectors computed by
 // attestantio/go-eth2-client v0.30.3 (its gloas package and dynamic-ssz).
 // The C unit test compares the core's hash_tree_root of each container
-// against them: consensus-spec-tests has no release with the current Gloas
-// containers yet (v1.6.0-beta.0 predates the progressive containers).
+// against them. tests/test_ssz_static.c checks the same containers against
+// the consensus-specs ssz_static vectors; these vectors are a second check
+// from another implementation, and for AggregateAndProof the only one with
+// the mainnet preset.
 //
 // Output, one case per line, hex without 0x:
 //
