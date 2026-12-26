@@ -281,16 +281,34 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	k, err := remoteadmin.Wrap(c).ImportShareSealedWith(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: idx}, sharePk, verify, extra)
-	if remoteadmin.OutcomeUnknown(err) {
-		// The runner may have stored the share and load it at a later start.
-		return fmt.Errorf("maybe imported: %s; the runner may hold the key. Keep the share. "+
-			"Until this runner shows that the key loaded, load this share in no other signer and start no signer that held it. "+
-			"The other signers of a threshold cluster still take their own shares of the key. "+
-			"Restart the runner and send the share again: the question is closed when the runner takes it or answers that the validator is already loaded. "+
-			"A key that the runner's list lacks after one restart can still have a stored record that loads at a later start", remoteadmin.UnknownWhy(err, "share"))
-	}
 	if err != nil {
-		return err
+		// A refusal tells what this request did, not what the runner
+		// holds: the key can be in the runner from an earlier request. Its
+		// key list says whether it is loaded.
+		what := fmt.Sprintf("refused, this request stored nothing: %v", err)
+		if remoteadmin.OutcomeUnknown(err) {
+			what = "maybe imported: " + remoteadmin.UnknownWhy(err, "share")
+		}
+		// The ban on other signers has no end: the ways to finish both
+		// mean that this runner holds the key.
+		const rule = " Keep the share. This share belongs to this signer only: give it to no other signer and start no other signer that holds it." +
+			" To finish here: remove the reason the runner gave, restart the runner if the result is maybe imported, and send the share again." +
+			" It is done when the runner takes the share or its key list shows the key." +
+			" The other signers of a threshold cluster still take their own shares of the key." +
+			` If this share must go to another signer after all, follow "Shares that must go to another signer" in signer-admin/README.md first.`
+		lctx, lcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		keys, lerr := c.PublicKeys(lctx)
+		lcancel()
+		if lerr != nil {
+			return fmt.Errorf("%s. The runner's key list (PUBLIC_KEYS) could not be read (%v): whether the runner holds the key loaded is not known.%s", what, lerr, rule)
+		}
+		for _, k := range keys {
+			// A dv_share runner lists the share under its own key.
+			if k.Pubkey == pk || k.Pubkey == sharePk {
+				return fmt.Errorf("%s. The runner's key list holds the key: it is loaded in this runner.", what)
+			}
+		}
+		return fmt.Errorf("%s. The runner's key list does not hold the key. A stored record can be missing from the list until a start of the runner loads it, so the key is not proven absent.%s", what, rule)
 	}
 	fmt.Printf("imported pubkey=%s share_pubkey=%s index=%d (sealed to the runner's attested ML-KEM-768-X25519 key, identity checked with the %s verifier)\n",
 		k.Pubkey, k.SharePubkey, k.Index, att.Verifier)

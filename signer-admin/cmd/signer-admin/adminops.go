@@ -756,6 +756,21 @@ func cmdImport(args []string, out io.Writer) error {
 			return err
 		}
 	}
+	// A key named twice: the runner answers such a batch as it answers a
+	// key that another request is adding, which says nothing about the
+	// file. Refused here, before anything is sent.
+	lineOf := map[cloud.Pubkey]int{}
+	for i := range shares {
+		for _, pk := range []cloud.Pubkey{shares[i].pubkey, shares[i].markKey} {
+			if pk == (cloud.Pubkey{}) {
+				continue
+			}
+			if l, twice := lineOf[pk]; twice && l != shares[i].line {
+				return fmt.Errorf("%s: lines %d and %d name the same key %s (refusing; nothing was sent)", *sharesPath, l, shares[i].line, pk)
+			}
+			lineOf[pk] = shares[i].line
+		}
+	}
 
 	cl, err := dial()
 	if err != nil {
@@ -802,9 +817,11 @@ func cmdImport(args []string, out io.Writer) error {
 	ac := remoteadmin.Wrap(cl.Client)
 	failed := false
 	start, imported, skipped := time.Now(), 0, 0
-	// The keys of the requests that left open whether the runner stored
-	// them (remoteadmin.OutcomeUnknown).
-	var unsure []cloud.Pubkey
+	// How each share's request ended, for the shares that did not end as
+	// imported: a refusal tells what that request did, not what the runner
+	// holds, so the runner's key list is read for them below.
+	ends := make([]shareEnd, len(shares))
+	var batchOf []int // batch[i] is shares[batchOf[i]]
 	// The shares to send, each with its secret, as IMPORT_SHARES_SEALED
 	// takes them: under one order, in batches, if the runner knows it.
 	var (
@@ -861,7 +878,7 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 		if batched {
 			extra.Pubkey, extra.SharePubkey, extra.Index, extra.Interchange, extra.Order = s.pubkey, sp, s.index, req.Interchange, nil
-			batch, secrets = append(batch, *extra), append(secrets, s.secret)
+			batch, secrets, batchOf = append(batch, *extra), append(secrets, s.secret), append(batchOf, i)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), *cf.timeout)
@@ -870,11 +887,12 @@ func cmdImport(args []string, out io.Writer) error {
 		if err != nil {
 			failed = true
 			if remoteadmin.OutcomeUnknown(err) {
-				unsure = append(unsure, s.pubkey)
-				fprintf(out, "%s maybe imported %s: %s\n", name, s.pubkey, remoteadmin.UnknownWhy(err, "share"))
+				ends[i] = endOpen
+				fprintf(out, "%s %s may be imported: %s\n", name, s.pubkey, remoteadmin.UnknownWhy(err, "share"))
 				continue
 			}
-			fprintf(out, "%s %s refused: %v\n", name, s.pubkey, err)
+			ends[i] = endRefused
+			fprintf(out, "%s %s refused, this request stored nothing: %v\n", name, s.pubkey, err)
 			continue
 		}
 		imported++
@@ -883,22 +901,80 @@ func cmdImport(args []string, out io.Writer) error {
 		}
 	}
 	if len(batch) > 0 {
-		n, maybe, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
+		n, failedLen, open, err := importBatches(ac, cl, raw, batch, secrets, *cf.timeout, out, name, len(shares) <= 16)
 		imported += n
 		if err != nil {
 			failed = true
 			fprintf(out, "%s: %v\n", name, err)
+			for j, i := range batchOf[n:] {
+				switch {
+				case j >= failedLen:
+					ends[i] = endUnsent
+				case open:
+					ends[i] = endOpen
+				default:
+					ends[i] = endRefused
+				}
+			}
 		}
-		for _, pk := range maybe {
-			fprintf(out, "%s maybe imported %s\n", name, pk)
-		}
-		unsure = append(unsure, maybe...)
 	}
-	if len(unsure) == 0 {
-		fprintf(out, "%s: imported %d shares, skipped %d already held, in %s\n", name, imported, skipped, time.Since(start).Round(time.Millisecond))
-	} else {
-		fprintf(out, "%s: imported %d shares, skipped %d already held, %d maybe imported, in %s\n", name, imported, skipped, len(unsure), time.Since(start).Round(time.Millisecond))
-		fprintf(out, "%s: %s\n", name, unsureRule(len(unsure)))
+	// What the runner holds comes from the runner: its key list, read
+	// after the requests. A stored record that is not loaded is not on it.
+	var pending []int
+	for i, e := range ends {
+		if e != endDone {
+			pending = append(pending, i)
+		}
+	}
+	found, counts := 0, map[shareEnd]int{}
+	if len(pending) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), *cf.timeout)
+		keys, err := cl.PublicKeys(ctx)
+		cancel()
+		now := map[cloud.Pubkey]bool{}
+		for _, k := range keys {
+			now[k.Pubkey] = true
+		}
+		if err != nil {
+			fprintf(out, "%s: the runner's key list (PUBLIC_KEYS) could not be read (%v): which of these keys the runner holds loaded is not known\n", name, err)
+		}
+		unlisted := 0
+		for _, i := range pending {
+			s := &shares[i]
+			switch {
+			case now[s.pubkey] || s.markKey != (cloud.Pubkey{}) && now[s.markKey]:
+				found++
+				fprintf(out, "%s loaded in this runner %s\n", name, s.pubkey)
+				continue
+			case ends[i] == endOpen && err != nil:
+				fprintf(out, "%s maybe imported %s\n", name, s.pubkey)
+			case ends[i] == endOpen:
+				fprintf(out, "%s maybe imported %s: not in the runner's key list\n", name, s.pubkey)
+			default:
+				unlisted++
+			}
+			counts[ends[i]]++
+		}
+		switch {
+		case err != nil:
+		case unlisted == 1:
+			fprintf(out, "%s: 1 key of a refused or unsent request is not in the runner's key list\n", name)
+		case unlisted > 1:
+			fprintf(out, "%s: %d keys of refused or unsent requests are not in the runner's key list\n", name, unlisted)
+		}
+	}
+	sum := fmt.Sprintf("imported %d shares, skipped %d already held", imported, skipped)
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{found, "found loaded in the runner"}, {counts[endOpen], "maybe imported"}, {counts[endRefused], "refused"}, {counts[endUnsent], "not sent"}} {
+		if c.n > 0 {
+			sum += fmt.Sprintf(", %d %s", c.n, c.what)
+		}
+	}
+	fprintf(out, "%s: %s, in %s\n", name, sum, time.Since(start).Round(time.Millisecond))
+	if n := len(pending) - found; n > 0 {
+		fprintf(out, "%s: %s\n", name, pendingRule(n))
 	}
 	if failed {
 		return errReported
@@ -906,40 +982,58 @@ func cmdImport(args []string, out io.Writer) error {
 	return nil
 }
 
+// shareEnd is how the request of a share ended.
+type shareEnd int
+
+const (
+	endDone    shareEnd = iota // imported, skipped, or not sent for a fault of the file
+	endOpen                    // the answer leaves open whether the runner stored it
+	endRefused                 // refused, the request stored nothing
+	endUnsent                  // not sent: a batch before it failed
+)
+
 // importBatches seals the shares of batch to the runner's import key and
 // sends them in IMPORT_SHARES_SEALED requests under order, one after
 // another, until one fails. Each request is stored all or none. It
-// returns how many shares the runner took; each one if list is set. When
-// the failed request leaves open whether the runner stored it
-// (remoteadmin.OutcomeUnknown), maybe holds its keys.
+// returns how many shares the runner took; each one if list is set. After
+// a failed request, failedLen is its number of shares, and open says that
+// its answer leaves open whether the runner stored them
+// (remoteadmin.OutcomeUnknown); the shares after it were not sent.
 func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte, batch []cloud.SealedImportRequest, secrets [][32]byte,
-	timeout time.Duration, out io.Writer, name string, list bool) (done int, maybe []cloud.Pubkey, err error) {
+	timeout time.Duration, out io.Writer, name string, list bool) (done, failedLen int, open bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	batches, err := ac.SealBatches(ctx, order, batch, secrets, cl.Verify)
 	cancel()
 	if err != nil {
-		return 0, nil, fmt.Errorf("seal the shares: %w", err)
+		return 0, 0, false, fmt.Errorf("seal the shares, none was sent: %w", err)
 	}
 	for i, b := range batches {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		keys, err := ac.ImportBatch(ctx, order, b)
 		cancel()
-		if rest := len(batch) - done - len(b); remoteadmin.OutcomeUnknown(err) {
-			for j := range b {
-				maybe = append(maybe, b[j].Pubkey)
-			}
-			if remoteadmin.StoredBefore(err) {
-				// The runner names the first such key only, so every key
-				// of the batch counts.
-				return done, maybe, fmt.Errorf("batch %d of %d (%d shares, from %s) was not written: the runner's store holds a record of one of its keys from an earlier request, not loaded (%w). "+
-					"Sending them again changes nothing: the stored records load at a start of the runner, once the cause of the failed load is gone (its log names it). The %d shares after it were not sent",
-					i+1, len(batches), len(b), b[0].Pubkey, err, rest)
-			}
-			return done, maybe, fmt.Errorf("batch %d of %d (%d shares, from %s) may be imported: %s; the %d shares after it were not sent",
-				i+1, len(batches), len(b), b[0].Pubkey, remoteadmin.UnknownWhy(err, "shares"), rest)
-		} else if err != nil {
-			return done, nil, fmt.Errorf("batch %d of %d (%d shares, from %s) refused, it and the %d shares after it are not imported: %w",
-				i+1, len(batches), len(b), b[0].Pubkey, rest, err)
+		// after says that the shares behind a failed batch were not sent.
+		after := ""
+		switch rest := len(batch) - done - len(b); {
+		case rest == 1:
+			after = "; the 1 share after it was not sent"
+		case rest > 1:
+			after = fmt.Sprintf("; the %d shares after it were not sent", rest)
+		}
+		head := fmt.Sprintf("batch %d of %d (%d shares, from %s)", i+1, len(batches), len(b), b[0].Pubkey)
+		if len(b) == 1 {
+			head = fmt.Sprintf("batch %d of %d (1 share, from %s)", i+1, len(batches), b[0].Pubkey)
+		}
+		switch {
+		case remoteadmin.StoredBefore(err):
+			// The runner names the first such key only, so every key of
+			// the batch counts.
+			return done, len(b), true, fmt.Errorf("%s was not written: the runner's store holds a record of one of its keys from an earlier request, not loaded (%w). "+
+				"Sending them again changes nothing: the stored records load at a start of the runner, once the cause of the failed load is gone (its log names it)%s",
+				head, err, after)
+		case remoteadmin.OutcomeUnknown(err):
+			return done, len(b), true, fmt.Errorf("%s may be imported: %s%s", head, remoteadmin.UnknownWhy(err, "shares"), after)
+		case err != nil:
+			return done, len(b), false, fmt.Errorf("%s refused, this request stored nothing: %w%s", head, err, after)
 		}
 		for _, k := range keys {
 			if list {
@@ -948,20 +1042,27 @@ func importBatches(ac *remoteadmin.Client, cl *runnerclient.Client, order []byte
 		}
 		done += len(keys)
 	}
-	return done, nil, nil
+	return done, 0, false, nil
 }
 
-// unsureRule is what the operator does with n shares that may be imported.
-func unsureRule(n int) string {
-	shares, they, keys := "these shares", "they", "these keys"
+// pendingRule is what the operator does with n shares that did not end as
+// imported and that the runner's key list does not show. The ban on other
+// signers has no end: the two ways to finish (the key list shows the key,
+// an import with -skip-loaded ends clean) both mean that this runner
+// holds the key.
+func pendingRule(n int) string {
+	head, ban := fmt.Sprintf("%d shares did not end as imported", n), "These shares belong to this signer only: give them to no other signer and start no other signer that holds them"
+	keys, these := "these keys", "these shares"
 	if n == 1 {
-		shares, they, keys = "this share", "it", "this key"
+		head, ban = "1 share did not end as imported", "This share belongs to this signer only: give it to no other signer and start no other signer that holds it"
+		keys, these = "this key", "this share"
 	}
-	return fmt.Sprintf("the runner may hold %s. Keep the shares file. Until this runner shows that %s loaded, load %s in no other signer and start no signer that held %s. "+
-		"The other signers of a threshold cluster still take their own shares of %s. "+
-		"Restart the runner, then run import again with -skip-loaded: it reads the runner's key list (PUBLIC_KEYS), leaves out the keys the runner holds and sends the rest. "+
-		"A key that the list lacks after one restart can still have a stored record that loads at a later start: the question is closed when that import ends without a maybe imported or refused line",
-		keys, they, shares, shares, keys)
+	return head + ". Keep the shares file. " + ban + ". " +
+		"A stored record can be missing from the key list until a start of the runner loads it, so a key the list lacks is not proven absent. " +
+		"To finish here: remove the reason the runner gave, restart the runner if a share is maybe imported, and run import again with -skip-loaded. " +
+		"The import is done when it ends with no maybe imported, refused or not sent line. " +
+		"The other signers of a threshold cluster still take their own shares of " + keys + ". " +
+		"If " + these + ` must go to another signer after all, follow "Shares that must go to another signer" in signer-admin/README.md first.`
 }
 
 // ---- sign and assemble of import orders ----

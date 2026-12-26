@@ -9,8 +9,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
 	"github.com/lidofinance/tee-signer/signer-protocol/remote"
@@ -189,76 +187,6 @@ type sentError struct{ err error }
 
 func (e *sentError) Error() string { return e.err.Error() }
 func (e *sentError) Unwrap() error { return e.err }
-
-// OutcomeUnknown reports whether err, from ImportBatch, ImportSealed or
-// ImportShareSealedWith, leaves open whether the runner stored the shares.
-// That is so when:
-//
-//   - the request got no answer: a timeout, a closed connection, an answer
-//     that does not decode. The client does not tell a request that never
-//     left from one whose answer was lost;
-//   - the runner answers with a storage status (PLATFORM, STORAGE,
-//     INTERNAL): a write may have landed after the runner gave up on it;
-//   - the runner says that it stored a batch and could not load it ("the
-//     batch is stored");
-//   - the runner answers IMPORT_SHARE_SEALED with the core's refusal of
-//     the load ("add validator", "import"), whatever the status. The
-//     runner loads a share only after it stored the record, and it
-//     returns the core's status unchanged;
-//   - the runner refuses a batch because its store holds a record of one
-//     of the keys that is not loaded (StoredBefore). It wrote nothing of
-//     this batch, and the record of an earlier request is still there.
-//
-// In each case the runner can hold the shares after a later start. Any
-// other refusal comes before the runner writes a share of the request,
-// and so does an error from before the request (sealing, the identity
-// check). The texts are those of the runner's answers; a runner that
-// words them otherwise is read as refusing.
-func OutcomeUnknown(err error) bool {
-	var se *sentError
-	if !errors.As(err, &se) {
-		return false
-	}
-	var re *backend.RefusedError
-	if !errors.As(err, &re) {
-		return true
-	}
-	switch re.Code {
-	case backend.StatusPlatform, backend.StatusStorage, backend.StatusInternal:
-		return true
-	}
-	for _, after := range []string{"the batch is stored", "add validator", "import"} {
-		if re.Detail == after || strings.HasPrefix(re.Detail, after+":") || strings.HasPrefix(re.Detail, after+",") {
-			return true
-		}
-	}
-	return strings.Contains(re.Detail, storedBefore)
-}
-
-// storedBefore is in the runner's refusal of a batch with a key whose
-// record its store holds and did not load.
-const storedBefore = "its share record is stored already"
-
-// StoredBefore reports whether err is the runner's refusal of a batch for
-// a key whose record its store holds from an earlier request and did not
-// load. The runner wrote nothing of this batch. The record loads at a
-// later start, so the key counts as maybe imported; a key the runner
-// loaded gets another refusal ("validator already loaded").
-func StoredBefore(err error) bool {
-	var re *backend.RefusedError
-	return OutcomeUnknown(err) && errors.As(err, &re) && strings.Contains(re.Detail, storedBefore)
-}
-
-// UnknownWhy is the reason a tool prints for an err that OutcomeUnknown
-// reports: no answer, or an answer that leaves the store open. what names
-// the shares of the request ("share", "shares").
-func UnknownWhy(err error, what string) string {
-	var re *backend.RefusedError
-	if errors.As(err, &re) {
-		return fmt.Sprintf("the runner's answer leaves open whether it stored the %s (%v)", what, err)
-	}
-	return fmt.Sprintf("no answer from the runner (%v)", err)
-}
 
 // ImportSealed sends an already sealed share (IMPORT_SHARE_SEALED).
 func (c *Client) ImportSealed(ctx context.Context, req *backend.SealedImportRequest) (backend.ValidatorKey, error) {

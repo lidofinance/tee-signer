@@ -189,18 +189,39 @@ Any t of the `shares.txt` files are the whole keys, so they never travel togethe
 3. `signer-admin assemble -out import.signed import.bin SIG...`
 4. On the dealer machine, copy only `OUT/shares/NAME/shares.txt` to removable media, nothing else of `OUT/shares`. Shares leave the dealer in plaintext only here, one signer's file at a time; signer-admin seals online only, to the runner's per-boot import key.
 5. On the machine that runs `import` for NAME (it needs the admin connection and the network), copy the file from the media into a new tmpfs folder (`mount -t tmpfs none DIR`), mode 0600, and run `signer-admin import -cluster cluster.json -signer NAME -order import.signed -shares DIR/shares.txt -commitments split.json`. `import` refuses a file whose shares are not the order's share index, before it sends anything, so a wrong NAME stops here. It also turns core dumps off; keep swap off on this machine too.
-   When a request leaves open whether the runner stored its shares, `import` prints `maybe imported` with each key of that request. That is the case when the runner gives no answer (a timeout, a closed connection), when it answers with a storage error, and when it answers that it stored the shares and could not load them. The runner may hold these shares and load them at a later start. In a batch import the shares after that request were not sent; one share per request (a runner without the batch message) goes on with the next share. Keep the shares file. Load these shares in no other signer and start no signer that held them. In a threshold cluster the other signers still take their own shares of the same keys: the rule is about this signer's shares file. Then:
+   When a request fails, `import` says what that request did and then what the runner holds. It never says that a key is not in the runner: a refusal is an answer to one request, and the runner can hold the key from an earlier one.
 
-   - Find why the load failed (the runner's log has `imported share blocked until a restart` or the reason of the refusal) and remove the cause.
-   - Restart the runner. The stored records load at a start. A record that still does not load stays in the store, the start log has the line `some stored shares did not load`, and the key list lacks the key: that key is not proven absent.
-   - Run the same `import` again with `-skip-loaded`: it reads the runner's key list, leaves out the keys the runner holds and sends the rest. The question is closed when this run ends without a `maybe imported` or `refused` line.
-   - A batch sent again while its records are stored and not loaded is answered `its share record is stored already`. `import` prints `was not written` and `maybe imported` for its keys: the runner wrote nothing, and sending again changes nothing. Go back to the first step.
-   - To give the keys to another signer instead, first check that the runner's store holds no record of them under `shares/`.
+   - `refused, this request stored nothing`, with the runner's reason: a wrong share, split or order, a missing role, `max_keys`, the image check, a key that is loaded already.
+   - `may be imported`: the answer leaves open whether the runner stored the shares. That is the case when the runner gives no answer (a timeout, a closed connection), when it answers with a storage error, that it stored the shares and could not load them, that its store holds records it did not load, or that another request is adding the same key (a first try that timed out can still run), and for any answer the tool does not know.
+   - Then `import` reads the runner's key list and prints `loaded in this runner` for each key of a failed or unsent request that the list holds, and `maybe imported ...: not in the runner's key list` for the others whose request left the result open. A stored record that is not loaded is not on the list.
 
-   Slow stores can outlast the default `-timeout` of 30s; a longer one makes this case rarer. Other refusals are reported as `refused` and `not imported`, as before: the runner sends them before it writes a share of the request. `share-import` reports the same case for its one share.
+   In a batch import the shares after a failed request were not sent; one share per request (a runner without the batch message) goes on with the next share. A shares file that names a key twice is refused before anything is sent.
+
+   For every share that did not end as imported and that the key list does not show:
+
+   - These shares belong to this signer only. Keep the shares file, give the shares to no other signer and start no other signer that holds them. In a threshold cluster the other signers still take their own shares of the same keys: the rule is about this signer's shares file.
+   - To finish here, remove the reason the runner gave (for a `maybe imported` share the runner's log has `imported share blocked until a restart` or the reason of the refusal), restart the runner if a share is `maybe imported`, and run the same `import` again with `-skip-loaded`: it leaves out the keys the runner holds and sends the rest. The import is done when it ends with no `maybe imported`, `refused` or `not sent` line.
+   - The stored records load at a start of the runner. A record that still does not load stays in the store, the start log has the line `some stored shares did not load`, and the key list lacks the key: that key is not proven absent.
+   - A batch sent again while its records are stored and not loaded is answered `its share record is stored already`. `import` prints `was not written`: the runner wrote nothing, and sending again changes nothing. Remove the reason and restart first.
+   - If the shares must go to another signer after all (the runner is full, or it was the wrong one), follow [Shares that must go to another signer](#shares-that-must-go-to-another-signer) first.
+
+   Slow stores can outlast the default `-timeout` of 30s; a longer one makes a lost answer rarer. `share-import` prints the same for its one share.
 6. Right after the import succeeds, delete the file: `umount DIR` for the tmpfs folder, and `shred -u` the copy on the media (shred overwrites in place, which works on a plain filesystem on a flash stick or a hard disk; an SSD or a journaling or copy-on-write filesystem may keep old blocks, so treat such media as still holding the share and keep or destroy it as a secret).
 
 After the last signer, delete `OUT` on the dealer machine (`umount` its tmpfs) and do not reboot into a hibernation image that was made while it existed.
+
+### Shares that must go to another signer
+
+A share that one runner may hold must not be loaded in another signer while the first one can still load it: the first runner loads a stored record at a later start, the two signers have separate mark logs, and nothing stops both from signing with the same share. The tools cannot check this. Before such a share goes to another signer, all of this holds:
+
+1. Stop the first runner and keep it from starting ([docs/upgrade.md](../docs/upgrade.md), the stop steps of each platform). A request that timed out can still write while the runner runs.
+2. A runner keeps its shares in its state store (`-state-dir`), and on Azure and GCP also in the state copy (`-state-store`, [durable-state.md](../slashing-log/docs/durable-state.md#the-state-copy), "The state copy"), which a start restores into the store. Neither may hold a record of the keys:
+   - Without a state copy (AWS, where the store is the state folder on the parent instance): list the names under `shares/` in the state store. A record is named `shares/` and the 96 hex digits of the key the runner lists the share under, without `0x`: the validator key, or for a dv_share key the share's own key. No such name for a key means the runner stored nothing of it.
+   - With a state copy: the copy is a log of sealed commits and chunks under `state/`, with no object per key, and a locked or versioned bucket keeps every object. An operator cannot check it for a key. The only way is to retire the signer: stop it for good, so that no runner starts on this store or this copy again, and remove what opens them where the platform allows it (the sealing key or its release).
+3. If a record of a key is there, the key stays with this runner: its mark log vouches for the stored records, and a start with a vouched record missing loads no key. Finish the import here, or move the whole signer as a new signer ([docs/upgrade.md](../docs/upgrade.md)). A record that never loads is handled as [protocol.md](../signer-protocol/docs/protocol.md), "Room", says.
+4. If the first runner ever had the key loaded, or that cannot be ruled out, it may have signed with it. Then import the share in the other signer only with the key's signing history: an EIP-3076 interchange exported from the validator client's slashing protection after the stop (`import -interchange FILE`).
+
+Start the first runner again only after step 2 or 3 is settled for every key.
 
 ## Charon shares (signing_mode = dv_share)
 
