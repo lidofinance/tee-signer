@@ -331,6 +331,13 @@ at one epoch, the last is the one in force, and the setup holds that one
   The signer policy fields come from the `policy` object of the same file,
   or from `FEE_RECIPIENT`, `GAS_LIMIT_MIN`, `GAS_LIMIT_MAX`,
   `MAX_EPOCHS_AHEAD` and `COMMIT_AHEAD`.
+- `build mainnet` does the same from `mainnet.source.json`: the values of
+  `configs/mainnet.yaml` in ethereum/consensus-specs at commit
+  `2c9db45badf116acf6b96fb256cdeb47c04a9b1a` (tag v1.7.0), which schedules
+  Gloas at epoch 505600 (2027-01-26 14:40:23 UTC) with fork version
+  `0x07000000`. The genesis time and genesis validators root come from the
+  genesis state in eth-clients/mainnet; pass that `genesis.ssz` to
+  `check-source mainnet` in place of the root's text file.
 - `check-source hoodi config.yaml genesis_validators_root.txt` compares the
   source file with the two files of the chain's repo, fetched by you, and
   fails on a difference or on a fork the source does not list. Run it again
