@@ -128,7 +128,7 @@
 //	    OUT/split.json for import-draft,
 //	    OUT/shares/NAME/shares.txt (mode 0600) for import -shares and
 //	    OUT/manifest.json (split.go). OUT must be a new folder on tmpfs;
-//	    swap must be off (or -allow-swap), core dumps are turned off.
+//	    swap must be off, on macOS encrypted (or -allow-swap), core dumps are turned off.
 //	signer-admin dv-split -lock cluster-lock.json -signers NAME=INDEX[,NAME=INDEX...] [-out split.json]
 //	    For dv_share signers: read a Charon cluster lock, interpolate each
 //	    validator's commitments from its public shares, check every public
