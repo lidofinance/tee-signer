@@ -291,5 +291,22 @@ grep -q "build overlay goes into non-prod builds only" "$T/out" && ok "overlay: 
 expect_fail "overlay: CHAIN=mainnet refuses it too" env CHAIN=mainnet SIGNER_BUILD_OVERLAY_DIR="$T/evil" bash -c '. "$1/scripts/common.sh"' _ "$ROOT"
 expect_ok "overlay: CHAIN=hoodi sources hooks.sh" env CHAIN=hoodi SIGNER_BUILD_OVERLAY_DIR="$T/evil" bash -c '. "$1/scripts/common.sh" && [ -e "$2/evil/ran" ]' _ "$ROOT" "$T"
 
+# ---- setup templates ----
+# The chain values in each cloud's setup.template.conf are the lines that
+# setup-tool chain-lines prints for mainnet.json: the template has each of
+# them, and no other line of those keys or of gloas_fork_epoch. The fee
+# recipient is the operator's, so the template leaves it open.
+setup_tool chain-lines "$MAINNET" | grep ' = ' | grep -v '^allowed_fee_recipients ' | sort >"$T/chain.lines"
+keys="$(cut -d' ' -f1 "$T/chain.lines" | sort -u | tr '\n' '|')gloas_fork_epoch"
+for cloud in aws azure gcp; do
+  grep -E "^(${keys//./\\.}) = " "$ROOT/platform-$cloud/deploy/setup.template.conf" | sort >"$T/template.lines"
+  if [ -s "$T/chain.lines" ] && cmp -s "$T/chain.lines" "$T/template.lines"; then
+    ok "platform-$cloud setup.template.conf has the chain lines of mainnet.json"
+  else
+    bad "platform-$cloud setup.template.conf differs from setup-tool chain-lines (< chain-lines, > template)"
+    diff "$T/chain.lines" "$T/template.lines" | sed 's/^/      /' || true
+  fi
+done
+
 echo "chain-test: $pass passed, $fail failed"
 [ "$fail" = 0 ]
