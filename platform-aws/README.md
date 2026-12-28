@@ -74,3 +74,30 @@ Suggested alerts:
 - `increase(signer_forwarder_connections_refused_total[5m]) > 0`: a bound was hit
 - `increase(signer_hostagent_requests_total{result="error"}[10m]) > 0`, `kind="creds"` above all
 - `changes(signer_forwarder_start_time_seconds[1h]) > 0` and the same for the host agent: a restart
+
+## Who owns the parent's metrics and exit file
+
+The parent is not trusted, and nothing here is a signer input. These are
+diagnostics, and the operator of the parent owns them.
+
+- Metrics. The endpoints above are off until the operator adds the flags
+  to `deploy/parent-run.sh`. The deploy scripts start no collector and
+  ship no alert rule. The operator runs the collector, keeps the alerts
+  above, and answers them. A parent without the flags has no parent-side
+  metrics at all: then only the checks from outside the parent show a
+  stopped enclave or a failing credential path (`tooling/health-exporter`
+  on the client's machine: `tee_signer_up`, `tee_signer_nts_quorum`).
+  Keep those in any case, because a parent can stop its own metrics.
+- `last-exit.txt`. The host agent writes the runner's last error line to
+  `STATE_DIR/last-exit.txt` (`-exit-file`), mode 0600, as the service
+  user. Each report replaces the file, so it holds one line: the newest.
+  The file does not keep two reports of the same moment apart. The host agent's log
+  (`/tmp/hostagent.log`, `runner exit report`) has every line, and the
+  service copies the file's line to the journal when it restarts the
+  set. Read the log or the journal for a history, and collect them off
+  the parent if the history matters: `/tmp` does not outlive a reboot.
+  The file needs no cleanup. Nothing reads it but the service and the
+  operator.
+- Neither is evidence. Whoever is root on the parent can stop the
+  endpoints, change a counter's source or rewrite the file. For what a
+  signer did, use its attested answers and its mark log.

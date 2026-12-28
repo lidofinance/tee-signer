@@ -6,6 +6,9 @@
 # Install: the files of platform-aws/deploy, the EIF and the parent tools in
 # /opt/signer-runner, the settings in /etc/signer-runner/parent.env
 # (parent.env.example). The settings hold file names and sizes, no secret.
+# root owns /opt/signer-runner and the files in it; the service user reads
+# and starts them (parent-service.sh check). That user has sudo, so this
+# keeps plain writes out, not the account.
 [Unit]
 Description=Signer runner: parent tools and Nitro enclave
 Wants=network-online.target nitro-enclaves-allocator.service
