@@ -24,8 +24,34 @@ func addSeeds(f *testing.F, dir, pattern string) {
 	}
 }
 
+// lowLockDaysSeed is a golden setup with the genesis values of no known
+// chain, which counts as a prod chain, and slashing_log_min_lock_days
+// below the least a new prod setup takes: the decoder reads it, ParseSetup
+// refuses it.
+func lowLockDaysSeed(f *testing.F) []byte {
+	paths, _ := filepath.Glob(filepath.Join(wireTestdata, "setup-*.bin"))
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			f.Fatal(err)
+		}
+		s, err := setupwire.DecodeSetup(b)
+		if err != nil {
+			f.Fatal(err)
+		}
+		s.Chain.GenesisForkVersion[3] ^= 0xff
+		s.SlashingLogMinLockDays = 1
+		if raw, err := s.Encode(); err == nil && s.CheckMinLockDays() != nil {
+			return raw
+		}
+	}
+	f.Fatal("no golden setup encodes with low lock days on a prod chain")
+	return nil
+}
+
 func FuzzFormatSetup(f *testing.F) {
 	addSeeds(f, wireTestdata, "setup-*.bin")
+	f.Add(lowLockDaysSeed(f))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fuzzcheck.Watch(t)
 		s, err := setupwire.DecodeSetup(b)
@@ -37,6 +63,15 @@ func FuzzFormatSetup(f *testing.F) {
 			t.Fatal(err)
 		}
 		p, err := ParseSetup("fuzz", text)
+		// ParseSetup reads a file to make a setup, so it also applies the
+		// lock days rule of a new setup, which the decoder of a stored
+		// setup does not: such a setup gets exactly that refusal.
+		if rule := s.CheckMinLockDays(); rule != nil {
+			if err == nil || err.Error() != "fuzz: "+rule.Error() {
+				t.Fatalf("a setup the lock days rule refuses (%v) reads back with: %v\n%s", rule, err, text)
+			}
+			return
+		}
 		if err != nil || !reflect.DeepEqual(p, s) {
 			t.Fatalf("human form does not read back: %v\n%s", err, text)
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lidofinance/tee-signer/governance/importorder"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
 )
 
@@ -104,7 +105,18 @@ func TestAttestProofChecksItsProof(t *testing.T) {
 	// complete one.
 	t.Run("a half-signed copy of an order", func(t *testing.T) {
 		pc := newProofCluster(t)
-		half := signedOrder(t, mustRead(t, pc.path("setups/s1.setup")), 1, pc.pks[:2], pc.keys, 0)
+		// The copy has the complete order's own body, with one signature
+		// less. An order signed again would get a not_after of its own
+		// second, and then it is another order, not a copy.
+		complete, err := importorder.Decode(mustRead(t, filepath.Join(pc.orders, "s1-0.signed")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		complete.Approvals = complete.Approvals[:1]
+		half, err := complete.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(pc.orders, "s1-0.partial"), half, 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -143,3 +143,26 @@ func TestConfigUpdate(t *testing.T) {
 		t.Fatal("an update above the cap was sent")
 	}
 }
+
+// An error from before the import request says the runner got nothing:
+// only the request itself can leave its outcome open.
+func TestOutcomeUnknownNeedsARequest(t *testing.T) {
+	rc, err := remote.New("tcp:127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := admin.Wrap(rc)
+	defer rc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// No verifier: ImportShareSealedWith fails before the request.
+	_, err = c.ImportShareSealedWith(ctx, backend.ImportShareRequest{Index: 1}, backend.Pubkey{}, nil, nil)
+	if err == nil || admin.OutcomeUnknown(err) || admin.OutcomeUnknown(nil) {
+		t.Fatalf("OutcomeUnknown(%v) = %t, OutcomeUnknown(nil) = %t; want false for both", err, admin.OutcomeUnknown(err), admin.OutcomeUnknown(nil))
+	}
+	// The request itself, without an answer.
+	_, err = c.ImportSealed(ctx, &backend.SealedImportRequest{})
+	if err == nil || !admin.OutcomeUnknown(err) {
+		t.Fatalf("OutcomeUnknown(%v) = false for a request without an answer", err)
+	}
+}

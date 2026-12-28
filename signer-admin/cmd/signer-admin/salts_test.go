@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
@@ -94,6 +95,21 @@ func TestDraftSaltsAndSlotTimes(t *testing.T) {
 // the slot times in force, at epoch 3238 if 1 s slots start at epoch 1454,
 // or at epoch 1677 if 8 s slots do.
 
+// freezeClock stops the tool's clock 1000 epochs after the genesis of fc's
+// setups, where genesisTime puts the start of a test. The epochs a draft
+// counts from the clock then do not move with the time the test takes.
+func freezeClock(t *testing.T, fc *fakeCluster) {
+	t.Helper()
+	s, err := setupwire.DecodeSetup(mustRead(t, filepath.Join(fc.dir, "setups", "s1.setup")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(int64(s.Chain.GenesisTime)+1000*secondsPerSlot*slotsPerEpoch, 0)
+	old := now
+	now = func() time.Time { return at }
+	t.Cleanup(func() { now = old })
+}
+
 // A slot time change pending, then a fork: draft counts epochs under the
 // pending slot times too, from the copy push kept.
 func TestDraftForkCountsPendingSlotTimes(t *testing.T) {
@@ -103,6 +119,7 @@ func TestDraftForkCountsPendingSlotTimes(t *testing.T) {
 	if out := mustTool(t, "push", "-cluster", fc.cluster, signed); count(out, `accepted: locked v1/[0-9a-f]{8} pending`) != 3 {
 		t.Fatalf("push:\n%s", out)
 	}
+	freezeClock(t, fc)
 	near := writeFile(t, fc.path("near.conf"), openText(2000))
 	wantIn(t, failTool(t, "draft", "-cluster", fc.cluster, "-group", "open", "-margin", "2h", "-out", fc.path("near.bin"), near),
 		"the fork rule refuses this update: it changes epoch 2000, and a signer may sign up to epoch 3241")
@@ -130,6 +147,7 @@ func TestDraftForkCountsPendingSlotTimesOfAnySigner(t *testing.T) {
 func TestDraftSlotTimesCountPendingFork(t *testing.T) {
 	fc := newFakeClusterAs(t, runnerchain.Mainnet, 3600)
 	mustTool(t, "pin", "-cluster", fc.cluster)
+	freezeClock(t, fc)
 	_, signed := fc.update(t, "fork", "open", openText(2000), "2h", 0, 1)
 	if out := mustTool(t, "push", "-cluster", fc.cluster, signed); count(out, `accepted: open v1/[0-9a-f]{8} pending`) != 3 {
 		t.Fatalf("push:\n%s", out)

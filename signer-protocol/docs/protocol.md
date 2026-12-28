@@ -604,7 +604,23 @@ setup` refuses it without. The human form carries the warning above the
 key; a GCP runner logs it at start and at every 1 of 1 import.
 `signer-admin import-draft` drafts a 1 of 1 order to a GCP signer only
 with `-allow-gcp-unsafe-single-key` and prints the WARNING line, and
-`show` of that order prints it to each approver before `sign`. A
+`show` of that order prints it to each approver before `sign`.
+On Azure the operator tools ask for the same acceptance, and the runner
+does not enforce it: a 1 of 1 signer puts
+the whole validator key under one cloud account, so the operator uses a
+threshold setup whose signers have separate administrators, or accepts
+it with a flag. The acceptance is in the tools only. The setup
+has no key for it and the runner applies no such rule, so a setup or an
+order made with the acceptance is the same bytes as one made without.
+`signer-admin setup`, `setup-tool encode` and `check`, the deploy steps
+of `platform-azure/deploy/deploy.sh`, and `signer-admin import-draft`,
+`assemble`, `import` and `share-import` refuse a single-mode Azure setup
+or a 1 of 1 order to its signer without `-allow-azure-unsafe-single-key`
+(`ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes` for the deploy steps) and print a
+WARNING line with it; `show` and `sign` print the line and need no flag
+(`signer-admin/singlekey`, `platform-azure/deploy/README.md`,
+"Single-node signer"). A dv_share signer holds one share, so the rule
+does not apply to it on either platform. A
 single-node signer is not a split, so the prod chain overlap rule
 (2t - n >= 2) does not apply to it; it applies to every real split.
 Tests: TestThresholdOn, TestSigningMode, TestSigningModeAcceptance,

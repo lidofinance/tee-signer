@@ -112,8 +112,9 @@ func TestSetupRefusesClusterWithoutOwnImage(t *testing.T) {
 	wantIn(t, mustTool(t, "setup", "-out", filepath.Join(dir, "setups"), file), "gsigner-1 setup_sha256", "gsigner-2 setup_sha256", "gsigner-3 setup_sha256")
 }
 
-// signer-admin setup makes a setup for a cluster of one Azure or Nitro
-// signer, and refuses a cluster in which no split passes the signers'
+// signer-admin setup makes a setup for a cluster of one Nitro signer, and
+// for one Azure signer with -allow-azure-unsafe-single-key
+// (TestSetupSingleAzureNeedsFlag), and refuses a cluster in which no split passes the signers'
 // threshold rule (setupwire.CheckThresholdOn): one GCP signer can only
 // hold keys 1 of 1, which a GCP signer refuses unless its setup accepts
 // the risk. The refusal comes when the setup is made, not at the first
@@ -146,7 +147,11 @@ func TestSetupSingleSignerOnEveryPlatform(t *testing.T) {
 			}
 			continue
 		}
-		wantIn(t, mustTool(t, "setup", "-out", filepath.Join(dir, "setups"), file), name+" setup_sha256", "signing_mode single")
+		args := []string{"setup"}
+		if strings.Contains(section, "platform = azure") {
+			args = append(args, azureSingleFlag)
+		}
+		wantIn(t, mustTool(t, append(args, "-out", filepath.Join(dir, "setups"), file)...), name+" setup_sha256", "signing_mode single")
 		// The same signer with signing_mode = threshold could hold no key.
 		thr := writeFile(t, filepath.Join(dir, "threshold.conf"), strings.Replace(shared, "signing_mode = single\n", "signing_mode = threshold\n", 1)+"\n[signer "+name+"]"+section)
 		wantIn(t, failTool(t, "setup", "-out", filepath.Join(dir, "thr"), thr), "signer "+name, "can hold no key", "signing_mode = threshold", "signing_mode = single")
@@ -178,7 +183,11 @@ func TestSetupAllowGCPSingleFlagScope(t *testing.T) {
 		one := writeFile(t, filepath.Join(dir, name+".conf"), shared+"\n[signer "+name+"]"+section)
 		wantIn(t, failTool(t, "setup", "-allow-gcp-unsafe-single-key", "-out", filepath.Join(dir, name), one),
 			"-allow-gcp-unsafe-single-key: signer "+name+" is on", "not on GCP")
-		mustTool(t, "setup", "-out", filepath.Join(dir, name), one)
+		args := []string{"setup"}
+		if name == "gsigner-1" {
+			args = append(args, azureSingleFlag)
+		}
+		mustTool(t, append(args, "-out", filepath.Join(dir, name), one)...)
 	}
 	// The key in a threshold file is refused too: the acceptance belongs
 	// to a single-mode setup.

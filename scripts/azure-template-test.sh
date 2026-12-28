@@ -107,6 +107,42 @@ p="$(dep SUBNET_ID_1="$SUBNET" bash "$DEPLOY" plan 2>&1)"
 grep -q 'group-deploy 1 .*runner alone, private IP in subnet signer' <<<"$p" && grep -q 'group-deploy 2 .*runner alone, no IP address' <<<"$p" &&
   ok "plan: each group's subnet or no IP address" || bad "plan: $p"
 
+# ---- single-node signer -----------------------------------------------------
+# store-role and group-deploy read the setup first (need_setup), so the
+# rule shows before any az command: a single-mode setup is refused unless
+# ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes, and that setting is refused with a
+# threshold setup. store-role stops at its gate here (rc 3, no CONFIRM).
+arch="$(uname -m)"
+case "$arch" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; esac
+TOOL="$work/build/$arch/bin/setup-tool"
+mkdir -p "$(dirname "$TOOL")"
+(cd "$ROOT/signer-admin" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$TOOL" ./cmd/setup-tool)
+"$TOOL" chain-lines "$ROOT/governance/chains/hoodi.json" >"$work/chain.lines"
+awk -F' = ' 'NR == FNR { if (NF > 1) drop[$1] = 1; next } !($1 in drop)' \
+  "$work/chain.lines" "$ROOT/governance/setuptext/testdata/setup-azure.conf" >"$work/threshold.conf"
+cat "$work/chain.lines" >>"$work/threshold.conf"
+sed -i -e 's|^sealing_key_release.maa_endpoint = .*|sealing_key_release.maa_endpoint = sharedneu.neu.attest.azure.net|' \
+  -e 's|^sealing_key_release.akv_endpoint = .*|sealing_key_release.akv_endpoint = signer-vault.vault.azure.net|' \
+  -e 's|^sealing_key_release.kid = .*|sealing_key_release.kid = signer-kek-1|' "$work/threshold.conf"
+sed 's|^signing_mode = threshold$|signing_mode = single|' "$work/threshold.conf" >"$work/single.conf"
+"$TOOL" encode "$work/threshold.conf" "$work/threshold.bin" >/dev/null
+"$TOOL" encode -allow-azure-unsafe-single-key "$work/single.conf" "$work/single.bin" >/dev/null 2>&1
+for step in store-role group-deploy; do
+  run_rc dep SETUP_FILE_1="$work/single.bin" bash "$DEPLOY" "$step" 1
+  [ "$rc" != 0 ] && [ "$rc" != 3 ] && grep -q 'signing_mode = single on azure needs -allow-azure-unsafe-single-key' <<<"$out" &&
+    grep -q 'ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes' <<<"$out" && ! grep -q '^step: ' <<<"$out" &&
+    ok "$step refuses a single-mode setup without ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes" || bad "$step, single-mode setup, no acceptance: rc $rc $out"
+  run_rc dep ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes SETUP_FILE_1="$work/threshold.bin" bash "$DEPLOY" "$step" 1
+  [ "$rc" != 0 ] && [ "$rc" != 3 ] && grep -q 'the acceptance is for a single-mode setup' <<<"$out" &&
+    ok "$step refuses ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes with a threshold setup" || bad "$step, threshold setup with the acceptance: rc $rc $out"
+done
+run_rc dep ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes SETUP_FILE_1="$work/single.bin" bash "$DEPLOY" store-role 1
+[ "$rc" = 3 ] && grep -q '^step: assign Storage Blob Data Contributor' <<<"$out" && grep -q 'WARNING signer-.*: 1 of 1 on Azure' <<<"$out" &&
+  ok "store-role takes a single-mode setup with ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes and prints the warning" || bad "store-role, single-mode setup with the acceptance: rc $rc $out"
+run_rc dep SETUP_FILE_1="$work/threshold.bin" bash "$DEPLOY" store-role 1
+[ "$rc" = 3 ] && grep -q '^step: assign Storage Blob Data Contributor' <<<"$out" && ! grep -q 'on Azure' <<<"$out" &&
+  ok "store-role takes a threshold setup without the setting" || bad "store-role, threshold setup: rc $rc $out"
+
 # ---- policy -----------------------------------------------------------------
 skip=""
 az confcom --help >/dev/null 2>&1 || skip="no az confcom"

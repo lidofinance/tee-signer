@@ -16,6 +16,7 @@ import (
 
 	"github.com/lidofinance/tee-signer/governance/setuptext"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
+	"github.com/lidofinance/tee-signer/signer-admin/internal/setupcheck"
 	cloud "github.com/lidofinance/tee-signer/signer-protocol"
 )
 
@@ -637,6 +638,7 @@ func writeDraft(c *cluster, states []*signerState, body *setupwire.UpdateBody, m
 	}
 	if body.IsRotation(&a.locked.Approvers) {
 		fprintf(out, "  rotation: approvals_needed of the active approvers sign, and every one of the %d new keys signs too\n", len(body.Locked.Approvers.Keys))
+		fprintf(out, "  %s\n", setupcheck.HolderNote(len(body.Locked.Approvers.Keys), body.Locked.Approvers.ApprovalsNeeded))
 	}
 	for _, n := range drop {
 		fprintf(out, "  drops the image %s runs (-drop-running-image): from the effective time its runner signs nothing until its host runs a listed image\n", n)

@@ -229,3 +229,67 @@ func TestDevVerifierOnLoopback(t *testing.T) {
 		t.Fatalf("fake runner holds %d keys, want 1", n)
 	}
 }
+
+// share-import never says that the runner does not hold the key: it says
+// what its request did (stored nothing, or maybe imported when the answer
+// leaves that open) and what the runner's key list shows after it.
+func TestRequestResult(t *testing.T) {
+	const (
+		noAnswer  = "share-import: maybe imported: no answer from the runner ("
+		open      = "share-import: maybe imported: the runner's answer leaves open whether it stored the share ("
+		nothing   = "share-import: refused, this request stored nothing: backend refused: "
+		loaded    = "The runner's key list holds the key: it is loaded in this runner."
+		unlisted  = "The runner's key list does not hold the key. A stored record can be missing from the list until a start of the runner loads it, so the key is not proven absent."
+		rule      = "Keep the share. This share belongs to this signer only: give it to no other signer and start no other signer that holds it."
+		finish    = "To finish here: remove the reason the runner gave, restart the runner if the result is maybe imported, and send the share again. It is done when the runner takes the share or its key list shows the key."
+		elsewhere = `If this share must go to another signer after all, follow "Shares that must go to another signer" in signer-admin/README.md first.`
+	)
+	for _, tc := range []struct {
+		name     string
+		fault    fakerunner.ImportFault
+		failKeys bool
+		why      string
+		loaded   bool
+	}{
+		{"no answer", fakerunner.ImportDrop, false, noAnswer, true},
+		{"an answer that does not decode", fakerunner.ImportGarbage, false, noAnswer, true},
+		{"store error", fakerunner.ImportStoreError, false, open, false},
+		{"stored, not loaded", fakerunner.ImportStoredNotLoaded, false, open, false},
+		{"another request is adding the key", fakerunner.ImportBusy, false, open, true},
+		{"a wrong order", fakerunner.ImportBadOrder, false, nothing + "FORBIDDEN: import order: expired", false},
+		{"a full runner that holds the key", fakerunner.ImportFull, false, nothing + "SC_ERR_NOMEM: this runner holds 1 keys, its setup's max_keys is 1", true},
+		{"a key loaded before", fakerunner.ImportOneLoaded, false, nothing + "SC_ERR_DUPLICATE: validator already loaded", true},
+		{"the key list cannot be read", fakerunner.ImportBadOrder, true, nothing + "FORBIDDEN: import order: expired", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fakerunner.Start(t, flagPathState())
+			r.FaultImport(1, tc.fault)
+			if tc.failKeys {
+				r.FailKeys()
+			}
+			cert, key := r.ClientFiles(t, t.TempDir())
+			out, err := tool(t, "-addr", r.Addr(), "-pubkey", testPubkey, "-share-file", shareFile(t),
+				"-tls-cert", cert, "-tls-key", key, "-verifier", "dev")
+			if err == nil || strings.Contains(out, "not imported") {
+				t.Fatalf("share-import passed, or claims that the runner does not hold the key: %v\n%s", err, out)
+			}
+			want := []string{tc.why}
+			switch {
+			case tc.failKeys:
+				want = append(want, "The runner's key list (PUBLIC_KEYS) could not be read (", rule)
+			case tc.loaded:
+				want = append(want, loaded)
+			default:
+				want = append(want, unlisted, rule, finish, elsewhere, "The other signers of a threshold cluster still take their own shares of the key.")
+			}
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Fatalf("output lacks %q:\n%s", w, out)
+				}
+			}
+			if strings.Contains(out, "no other signer until") || tc.loaded && strings.Contains(out, rule) || tc.failKeys && (strings.Contains(out, loaded) || strings.Contains(out, unlisted)) {
+				t.Fatalf("a rule for a loaded key, or a claim about a list that was not read:\n%s", out)
+			}
+		})
+	}
+}

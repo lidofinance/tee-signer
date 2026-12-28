@@ -164,6 +164,7 @@ func (c *Client) SealBatches(ctx context.Context, order []byte, reqs []backend.S
 
 // ImportBatch sends one batch of SealBatches (IMPORT_SHARES_SEALED) and
 // returns the keys the runner loaded. The runner takes all of it or none.
+// After an error, OutcomeUnknown says whether the runner may hold it.
 func (c *Client) ImportBatch(ctx context.Context, order []byte, batch []backend.SealedImportRequest) ([]backend.ValidatorKey, error) {
 	p, err := wireadmin.EncodeImportBatch(order, batch)
 	if err != nil {
@@ -171,10 +172,21 @@ func (c *Client) ImportBatch(ctx context.Context, order []byte, batch []backend.
 	}
 	b, err := c.RoundTrip(ctx, wireadmin.TypeImportBatch, p)
 	if err != nil {
-		return nil, err
+		return nil, &sentError{err}
 	}
-	return wire.DecodeKeys(b)
+	keys, err := wire.DecodeKeys(b)
+	if err != nil {
+		return nil, &sentError{err}
+	}
+	return keys, nil
 }
+
+// sentError is the error of an import request, as opposed to the steps
+// before it.
+type sentError struct{ err error }
+
+func (e *sentError) Error() string { return e.err.Error() }
+func (e *sentError) Unwrap() error { return e.err }
 
 // ImportSealed sends an already sealed share (IMPORT_SHARE_SEALED).
 func (c *Client) ImportSealed(ctx context.Context, req *backend.SealedImportRequest) (backend.ValidatorKey, error) {
@@ -184,7 +196,11 @@ func (c *Client) ImportSealed(ctx context.Context, req *backend.SealedImportRequ
 	}
 	b, err := c.RoundTrip(ctx, wireadmin.TypeImportSealed, p)
 	if err != nil {
-		return backend.ValidatorKey{}, err
+		return backend.ValidatorKey{}, &sentError{err}
 	}
-	return wire.DecodeKey(b)
+	k, err := wire.DecodeKey(b)
+	if err != nil {
+		return backend.ValidatorKey{}, &sentError{err}
+	}
+	return k, nil
 }

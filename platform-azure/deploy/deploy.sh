@@ -58,6 +58,10 @@
 # its settings), STDIO=enable|disable (default enable),
 # KEY_IMMUTABLE=true|false (default true; false only on a non-prod CHAIN),
 # KEY_SIZE (default 2048),
+# ALLOW_AZURE_UNSAFE_SINGLE_KEY=yes (store-role and group-deploy of a
+# single-node signer, signing_mode = single: without it the setup is
+# refused, see "Single-node signer" in README.md; refused with any other
+# setup),
 # DMVERITY_VHD (optional: the dmverity-vhd binary that hashes the image
 # layers for the policy check; default the one in the confcom extension;
 # either way its SHA-256 must be DMVERITY_VHD_SHA256 of common.sh),

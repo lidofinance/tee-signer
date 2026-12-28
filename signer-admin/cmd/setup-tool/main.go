@@ -4,7 +4,7 @@
 // is the operator's tool (cluster ids, n setups, pins); this
 // one covers one file at a time.
 //
-//	setup-tool encode HUMAN OUT
+//	setup-tool encode [-allow-azure-unsafe-single-key] HUMAN OUT
 //	    Read a human setup file ("key = value"), write the binary setup to
 //	    OUT (mode 0644) and print its setup_sha256. A file without salts
 //	    gets fresh random ones: the policy salts of this signer alone (a
@@ -20,8 +20,18 @@
 //	    with another root, a prod chain other than mainnet, mainnet's
 //	    values with other times. A prod chain setup with
 //	    slashing_log_min_lock_days below 7 is refused
-//	    (setupwire.CheckMinLockDays).
-//	setup-tool check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] FILE
+//	    (setupwire.CheckMinLockDays). A single-mode Azure setup (one
+//	    signer that holds whole keys) is refused without
+//	    -allow-azure-unsafe-single-key, by encode and by check, and gets
+//	    a WARNING on stderr with it (signer-admin/singlekey); the flag
+//	    changes nothing in the setup, and show needs none.
+//	    encode prints each allowed_client_ca root with its dates on
+//	    stderr. A runner takes a root only between them, and no update
+//	    changes the roots of a setup: when the roots do not cover the
+//	    next 730 days without a gap, by this machine's clock, encode
+//	    prints a WARNING on stderr; check does when they cover less than
+//	    180 days. Both pass.
+//	setup-tool check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] [-allow-azure-unsafe-single-key] FILE
 //	    Decode FILE strictly and print setup_sha256, platform, signer,
 //	    signing_mode, policy_root and platform_commitment. Refuse a setup
 //	    whose allowed_image_measurements lists no image of its platform
@@ -64,9 +74,12 @@ import (
 	"github.com/lidofinance/tee-signer/governance/setuptext"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	"github.com/lidofinance/tee-signer/platform/setup"
+	"github.com/lidofinance/tee-signer/signer-admin/internal/setupcheck"
+	"github.com/lidofinance/tee-signer/signer-admin/singlekey"
 )
 
-// now is the clock of check -chain; a test sets it.
+// now is the clock of check -chain and of the client root warning; a test
+// sets it.
 var now = time.Now
 
 func main() {
@@ -77,7 +90,7 @@ func main() {
 }
 
 func usage() error {
-	return errors.New("usage: setup-tool encode HUMAN OUT | check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] FILE | show FILE | chain-lines CHAIN_JSON")
+	return errors.New("usage: setup-tool encode [-allow-azure-unsafe-single-key] HUMAN OUT | check [-platform P] [-chain CHAIN_JSON [-has-fork-update]] [-allow-azure-unsafe-single-key] FILE | show FILE | chain-lines CHAIN_JSON")
 }
 
 func run(args []string) error {
@@ -86,10 +99,15 @@ func run(args []string) error {
 	}
 	switch cmd, rest := args[0], args[1:]; cmd {
 	case "encode":
-		if len(rest) != 2 {
+		fs := flag.NewFlagSet("encode", flag.ContinueOnError)
+		allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, singlekey.AzureFlagUsage)
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if fs.NArg() != 2 {
 			return usage()
 		}
-		return encode(rest[0], rest[1])
+		return encode(fs.Arg(0), fs.Arg(1), *allowAzureSingle)
 	case "check":
 		return check(rest)
 	case "show":
@@ -124,7 +142,7 @@ func run(args []string) error {
 	return usage()
 }
 
-func encode(human, out string) error {
+func encode(human, out string, allowAzureSingle bool) error {
 	text, err := os.ReadFile(human)
 	if err != nil {
 		return err
@@ -140,6 +158,11 @@ func encode(human, out string) error {
 	}
 	if err := setupwire.CheckSingleKeyProd(&s.Platform, &s.Chain); err != nil {
 		return err
+	}
+	// A single-mode Azure setup is made only on the operator's acceptance
+	// (package singlekey). The setup itself carries none.
+	if err := singlekey.CheckSetup(s, allowAzureSingle); err != nil {
+		return fmt.Errorf("%s: %w", human, err)
 	}
 	// A new setup takes no change delay below the chain's floor; the
 	// decoder does not check it, so a stored setup from before the floor
@@ -173,13 +196,37 @@ func encode(human, out string) error {
 	}
 	fmt.Printf("setup_sha256 %x\n", h)
 	warnSingleKey(s)
+	return warnClientRoots(s, setupcheck.NewSetupRootDays, true)
+}
+
+// warnClientRoots warns on stderr when the client roots of s do not cover
+// the next days days (setupcheck.ExpiryWarning): past them the runner takes
+// no client, and no update changes the roots of a setup. With list it
+// prints each root and its dates first. The setup passes either way.
+func warnClientRoots(s *setupwire.Setup, days int, list bool) error {
+	roots, err := setupcheck.ClientRoots(s)
+	if err != nil {
+		return err
+	}
+	for _, r := range roots {
+		if list {
+			fmt.Fprintf(os.Stderr, "setup-tool: %s\n", r)
+		}
+	}
+	if w := setupcheck.ExpiryWarning(roots, now(), days); w != "" {
+		fmt.Fprintf(os.Stderr, "setup-tool: WARNING: %s\n", w)
+	}
 	return nil
 }
 
 // warnSingleKey prints the single-key warning for a setup that accepts a
 // key held alone on GCP, so the operator sees it when the setup is made and
-// when it is checked, not only in the file.
+// when it is checked, not only in the file. A single-mode Azure setup,
+// which passed here on the operator's flag, gets its own.
 func warnSingleKey(s *setupwire.Setup) {
+	if singlekey.OnAzure(s) {
+		fmt.Fprintf(os.Stderr, "setup-tool: %s\n", singlekey.WarningLine(s.SignerName))
+	}
 	if s.Platform.SealingKeyRelease.UnsafeSingleKeyAccepted {
 		fmt.Fprintf(os.Stderr, "setup-tool: WARNING: the setup accepts a key held alone on GCP (sealing_key_release.unsafe_single_key_accepted): %s\n", setupwire.UnsafeSingleKeyWarning)
 	}
@@ -214,6 +261,7 @@ func check(args []string) error {
 	platform := fs.String("platform", "", "refuse a setup for another platform (nitro, azure, gcp, dev)")
 	chain := fs.String("chain", "", "refuse a setup of another chain than this runner chain.json")
 	hasForkUpdate := fs.Bool("has-fork-update", false, "with -chain: the running signer already took the open update with the forks the setup lacks")
+	allowAzureSingle := fs.Bool(singlekey.AzureFlag, false, singlekey.AzureFlagUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -235,6 +283,13 @@ func check(args []string) error {
 		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	if err := s.CheckOwnImageListed(); err != nil {
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+	}
+	// The deploy scripts run check before they deploy, so this is where a
+	// single-mode Azure setup made by another tool stops without the
+	// operator's acceptance (package singlekey). A signer that already
+	// runs 1 of 1 on Azure passes with the flag; its setup needs no change.
+	if err := singlekey.CheckSetup(s, *allowAzureSingle); err != nil {
 		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	// The deploy scripts check the setup of a running signer at every
@@ -271,5 +326,5 @@ func check(args []string) error {
 	pc, _ := s.PlatformCommitment()
 	fmt.Printf("setup_sha256 %x\nplatform %s\nsigner %s\nsigning_mode %s\npolicy_root %x\nplatform_commitment %x\n", h, s.Platform.Platform, s.SignerName, s.SigningMode, pr, pc)
 	warnSingleKey(s)
-	return nil
+	return warnClientRoots(s, setupcheck.RunningRootDays, false)
 }

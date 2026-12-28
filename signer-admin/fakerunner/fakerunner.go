@@ -19,6 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -67,6 +68,175 @@ type Runner struct {
 	// countKeys: the state reports the number of keys as imported_keys
 	// (SetKeys).
 	countKeys bool
+	// imports counts the import requests that carry shares; faults gives
+	// the fault of some of them (FaultImport).
+	imports int
+	faults  map[int]ImportFault
+	// stored are the keys of records stored and not loaded (Restart).
+	stored []cloud.ValidatorKey
+	// failKeys: PUBLIC_KEYS is answered with an error (FailKeys).
+	failKeys bool
+}
+
+// ImportFault is how the runner treats one import request (FaultImport).
+// The answers carry the statuses and texts of the runner.
+type ImportFault int
+
+const (
+	// ImportDrop keeps the keys and closes the connection without an
+	// answer, as a runner that stops after it stored the shares.
+	ImportDrop ImportFault = iota + 1
+	// ImportStoreError keeps no key and answers PLATFORM "store share",
+	// as a runner whose share write failed.
+	ImportStoreError
+	// ImportStoredNotLoaded stores the records and loads no key, as a
+	// runner whose core refused the load after the write. The answer to
+	// IMPORT_SHARE_SEALED is the core's own (SC_ERR_NOMEM "add
+	// validator"); the one to a batch starts with "the batch is stored".
+	// Restart loads the keys.
+	ImportStoredNotLoaded
+	// ImportRefuse keeps no key and answers DUPLICATE "validator already
+	// loaded", as a runner that refused before it wrote anything.
+	ImportRefuse
+	// ImportStoredAlready keeps no key and answers as a runner that
+	// refused a batch, before any write, for a key whose record its store
+	// holds and did not load.
+	ImportStoredAlready
+	// ImportGarbage keeps the keys and answers OK with a body that does
+	// not decode.
+	ImportGarbage
+	// ImportBusy keeps the keys and answers as a runner on which another
+	// request is adding the same key at that moment.
+	ImportBusy
+	// ImportNoKeyLoaded keeps no key and answers as a runner whose start
+	// loaded none of the share records its store lists.
+	ImportNoKeyLoaded
+	// ImportFull keeps the keys, as loaded by an earlier request, and
+	// answers as a runner at its max_keys does for a key it holds.
+	ImportFull
+	// ImportOneLoaded keeps the first key, as loaded by an earlier
+	// request, and refuses the request for it.
+	ImportOneLoaded
+	// ImportBadOrder keeps no key and answers as a runner that refuses
+	// the import order.
+	ImportBadOrder
+)
+
+// FailKeys makes the runner answer PUBLIC_KEYS with an error.
+func (r *Runner) FailKeys() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failKeys = true
+}
+
+// FaultImport makes the runner treat its n-th import request that carries
+// shares (IMPORT_SHARE_SEALED, or IMPORT_SHARES_SEALED with shares; the
+// first is 1) as f says.
+func (r *Runner) FaultImport(n int, f ImportFault) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.faults == nil {
+		r.faults = map[int]ImportFault{}
+	}
+	r.faults[n] = f
+}
+
+// Restart loads the keys whose records the runner stored and did not load
+// (ImportStoredNotLoaded), as its next start does.
+func (r *Runner) Restart() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keys, r.stored = append(r.keys, r.stored...), nil
+}
+
+// nextFault counts one import request with shares and returns its fault.
+func (r *Runner) nextFault() ImportFault {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.imports++
+	return r.faults[r.imports]
+}
+
+// finishImport applies fault f to an import request whose shares opened
+// as keys and returns the answer, nil for none. batch: the request is an
+// IMPORT_SHARES_SEALED.
+func (r *Runner) finishImport(f ImportFault, keys []cloud.ValidatorKey, batch bool) []byte {
+	// The core's refusal of a load with its table full, as the runner
+	// passes it on: status SC_ERR_NOMEM, detail "add validator".
+	const coreErr = "add validator"
+	pk := keys[0].Pubkey.String()[:18]
+	switch f {
+	case ImportStoreError:
+		if batch {
+			return wire.EncodeError(cloud.Refused(cloud.StatusPlatform, "store shares: %d of %d records did not land, the batch is not stored: shares/%s: write failed",
+				len(keys), len(keys), keys[0].Pubkey.String()[2:]))
+		}
+		return wire.EncodeError(cloud.Refused(cloud.StatusPlatform, "store share: write failed"))
+	case ImportStoredNotLoaded:
+		r.mu.Lock()
+		r.stored = append(r.stored, keys...)
+		r.mu.Unlock()
+		if batch {
+			return wire.EncodeError(cloud.Refused(cloud.StatusNoMem, "the batch is stored, %d of its %d keys did not load: %s: %v",
+				len(keys), len(keys), pk, cloud.Refused(cloud.StatusNoMem, coreErr)))
+		}
+		return wire.EncodeError(cloud.Refused(cloud.StatusNoMem, coreErr))
+	case ImportRefuse:
+		if batch {
+			return wire.EncodeError(cloud.Refused(cloud.StatusDuplicate, "share 0, validator %s: validator already loaded", pk))
+		}
+		return wire.EncodeError(cloud.Refused(cloud.StatusDuplicate, "validator already loaded"))
+	case ImportNoKeyLoaded:
+		return wire.EncodeError(cloud.Refused(cloud.StatusNotReady, "no key loaded: the mark log vouches for a share set that is not empty, and the store lists no share record. "+
+			"Put the records back and restart, or import the shares again"))
+	case ImportBadOrder:
+		if batch {
+			return wire.EncodeError(cloud.Refused(cloud.StatusForbidden, "share 0, validator %s: import order: expired at 1798230000 (now 1798233600)", pk))
+		}
+		return wire.EncodeError(cloud.Refused(cloud.StatusForbidden, "import order: expired at 1798230000 (now 1798233600)"))
+	case ImportFull, ImportOneLoaded:
+		n := len(keys)
+		if f == ImportOneLoaded {
+			n = 1
+		}
+		r.mu.Lock()
+		r.keys = append(r.keys, keys[:n]...)
+		held := len(r.keys)
+		r.mu.Unlock()
+		detail := "validator already loaded"
+		if f == ImportFull {
+			detail = fmt.Sprintf("this runner holds %d keys, its setup's max_keys is %d", held, held)
+		}
+		if batch {
+			detail = fmt.Sprintf("share 0, validator %s: %s", pk, detail)
+		}
+		code := cloud.StatusDuplicate
+		if f == ImportFull {
+			code = cloud.StatusNoMem
+		}
+		return wire.EncodeError(&cloud.RefusedError{Code: code, Detail: detail})
+	case ImportStoredAlready:
+		return wire.EncodeError(cloud.Refused(cloud.StatusDuplicate, "validator %s: its share record is stored already; a batch adds keys only, import it with IMPORT_SHARE_SEALED", pk))
+	}
+	r.mu.Lock()
+	r.keys = append(r.keys, keys...)
+	if r.afterImport != nil && !batch {
+		r.state = *r.afterImport
+	}
+	r.mu.Unlock()
+	switch {
+	case f == ImportBusy && batch:
+		return wire.EncodeError(cloud.Refused(cloud.StatusDuplicate, "validator %s: another request or share of the batch is adding it", pk))
+	case f == ImportBusy:
+		return wire.EncodeError(cloud.Refused(cloud.StatusDuplicate, "another request is adding this validator"))
+	case f == ImportDrop:
+		return nil
+	case f == ImportGarbage:
+		return wire.EncodeOK([]byte{0xff})
+	case batch:
+		return wire.EncodeOK(wire.EncodeKeys(keys))
+	}
+	return wire.EncodeOK(wire.AppendKey(nil, keys[0]))
 }
 
 // SetKeys gives the runner these keys, as if imported, and makes its setup
@@ -302,7 +472,12 @@ func (r *Runner) serve(c net.Conn) {
 			body, _ := wire.EncodeHealth(h)
 			answer = wire.EncodeOK(body)
 		case wire.TypePublicKeys:
-			answer = wire.EncodeOK(wire.EncodeKeys(r.Keys()))
+			r.mu.Lock()
+			fail := r.failKeys
+			r.mu.Unlock()
+			if answer = wire.EncodeOK(wire.EncodeKeys(r.Keys())); fail {
+				answer = wire.EncodeError(cloud.Refused(cloud.StatusInternal, "key list"))
+			}
 		case wireadmin.TypeImportSealed:
 			answer = r.importSealed(f.Payload)
 		case wireadmin.TypeImportBatch:
@@ -314,6 +489,9 @@ func (r *Runner) serve(c net.Conn) {
 		default:
 			// A type the runner does not serve, as the admin role probe sends.
 			answer = wire.EncodeError(cloud.Refused(cloud.StatusForbidden, "message type 0x%02x not served", uint8(f.Type)))
+		}
+		if answer == nil {
+			return // ImportDrop: no answer, the connection closes
 		}
 		if err := wire.WriteFrame(c, wire.Frame{Type: f.Type | wire.ResponseFlag, ID: f.ID, Payload: answer}); err != nil {
 			return
@@ -401,6 +579,10 @@ func (r *Runner) importBatch(p []byte) []byte {
 	if err != nil {
 		return wire.EncodeError(cloud.Refused(cloud.StatusDecode, "%v", err))
 	}
+	var fault ImportFault
+	if len(reqs) > 0 {
+		fault = r.nextFault()
+	}
 	keys := make([]cloud.ValidatorKey, 0, len(reqs))
 	for i := range reqs {
 		secret, err := r.importer.Open(&reqs[i])
@@ -410,10 +592,10 @@ func (r *Runner) importBatch(p []byte) []byte {
 		}
 		keys = append(keys, cloud.ValidatorKey{Pubkey: reqs[i].Pubkey, SharePubkey: reqs[i].SharePubkey, Index: reqs[i].Index})
 	}
-	r.mu.Lock()
-	r.keys = append(r.keys, keys...)
-	r.mu.Unlock()
-	return wire.EncodeOK(wire.EncodeKeys(keys))
+	if len(keys) == 0 {
+		return wire.EncodeOK(wire.EncodeKeys(nil))
+	}
+	return r.finishImport(fault, keys, true)
 }
 
 // importSealed opens the share and keeps its key. It does not check the
@@ -429,11 +611,5 @@ func (r *Runner) importSealed(p []byte) []byte {
 		return wire.EncodeError(cloud.Refused(cloud.StatusBadKey, "%v", err))
 	}
 	k := cloud.ValidatorKey{Pubkey: req.Pubkey, SharePubkey: req.SharePubkey, Index: req.Index}
-	r.mu.Lock()
-	r.keys = append(r.keys, k)
-	if r.afterImport != nil {
-		r.state = *r.afterImport
-	}
-	r.mu.Unlock()
-	return wire.EncodeOK(wire.AppendKey(nil, k))
+	return r.finishImport(r.nextFault(), []cloud.ValidatorKey{k}, false)
 }
