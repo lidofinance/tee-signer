@@ -215,11 +215,20 @@ Errors use Web3Signer's JSON shape, `{"code":<status>,"message":"..."}`:
 |---|---|
 | 400 | Malformed body, unknown or unsupported `type`, a `signingRoot`/`signing_root` that differs from the root computed from the data, or a `fork_info` that disagrees with the pinned chain (another `genesis_validators_root`, a fork not in the schedule, or a fork version the schedule does not give for the message's epoch); the gateway log names the reason |
 | 404 | The identifier is not a key the signers hold |
-| 413 | Body over 10 MiB |
+| 413 | Body over 24 MiB |
 | 412 | Gateway policy refused, or signers refused (slashing protection or its floor, their policy, another domain) and the threshold was out of reach before `signers.timeout` |
 | 500 | Too few signers answered with a partial signature that verifies, before `signers.timeout` |
 
 A 412 means the signers refused the request, for example because another client already signed that duty. Lighthouse logs it as `CRIT Failed to sign ...`. It is not a gateway error.
+
+The 24 MiB are for payload envelopes. A body of another type may have 10 MiB. A larger one gets 400.
+
+- Gossip carries envelopes of at most 10 MiB of SSZ. With 8192 deposit requests in it, such an envelope is about 21.3 MiB as JSON. Gloas has no limit for the number of deposit requests. The gas limit keeps it far below what 24 MiB hold.
+- At mainnet's gas limit of 200M the largest envelope is about 12.6 MiB in Gloas and 13.2 MiB in Heze.
+- Typical envelopes are far smaller. 152 of them on Hoodi on 2026-12-30 had a median of 21 kB and a maximum of 53 kB.
+- An envelope with more items in a list than the consensus specs allow gets 400 before the items are decoded.
+
+One envelope of 21.3 MiB raised the peak memory of the process by 50 MB in one measurement and by 125 MB in another. In the second one the test client ran in the same process. Measured the second way, four at once took 400 MB and eight took 940 MB.
 
 Update the gateway with or before the runners: a gateway from before the signers' floor statuses (`FLOOR`, 1008, and `FLOOR_UNPROVEN`, 1009) answers a floor refusal with HTTP 500, not 412.
 

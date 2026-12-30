@@ -30,7 +30,12 @@ const (
 	contentTypeText = "text/plain; charset=utf-8"
 )
 
-const maxBodyBytes = 10 << 20
+// maxBodyBytes is the largest request body the server reads. The largest
+// request is EXECUTION_PAYLOAD_ENVELOPE, with a whole payload as JSON.
+// Gossip drops an envelope over 10 MiB of SSZ (MAX_PAYLOAD_SIZE). With 8192
+// deposit requests that is about 21.3 MiB as JSON (TestLargestEnvelope).
+// signing.MaxOtherBodyBytes holds for the other types.
+const maxBodyBytes = 24 << 20
 
 // Verifier checks a signature over a signing root.
 type Verifier func(pubkey phase0.BLSPubKey, root phase0.Root, sig phase0.BLSSignature) error

@@ -292,6 +292,10 @@ type forkInfo struct {
 	gvr  phase0.Root
 }
 
+// MaxOtherBodyBytes is the largest body of a type other than
+// EXECUTION_PAYLOAD_ENVELOPE, the only one with a whole payload.
+const MaxOtherBodyBytes = 10 << 20
+
 // Parse validates body and builds the Job. All errors are *BadRequestError.
 func Parse(body []byte, chain Chain) (*Job, error) {
 	var req requestJSON
@@ -300,6 +304,9 @@ func Parse(body []byte, chain Chain) (*Job, error) {
 	}
 	if req.Type == "" {
 		return nil, badRequest("missing type")
+	}
+	if req.Type != TypeExecutionPayloadEnvelope && len(body) > MaxOtherBodyBytes {
+		return nil, badRequest("%s: body of %d bytes, at most %d", req.Type, len(body), MaxOtherBodyBytes)
 	}
 	if chain.SlotsPerEpoch == 0 || chain.Hasher == nil {
 		return nil, errors.New("chain is not configured")

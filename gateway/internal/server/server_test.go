@@ -300,6 +300,11 @@ func TestBodyTooLarge(t *testing.T) {
 	if code, _, got := post(t, srv, pubHex, "", body); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("got %d %s, want 413", code, got)
 	}
+	// Only an envelope may be larger than signing.MaxOtherBodyBytes.
+	body = attestationBody(411400) + strings.Repeat(" ", signing.MaxOtherBodyBytes)
+	if code, _, got := post(t, srv, pubHex, "", body); code != http.StatusBadRequest {
+		t.Fatalf("got %d %s, want 400", code, got)
+	}
 }
 
 // The identifier may come without 0x and in upper case (Web3Signer normalises it).
