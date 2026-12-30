@@ -221,7 +221,7 @@ Errors use Web3Signer's JSON shape, `{"code":<status>,"message":"..."}`:
 
 A 412 means the signers refused the request, for example because another client already signed that duty. Lighthouse logs it as `CRIT Failed to sign ...`. It is not a gateway error.
 
-The 24 MiB are for payload envelopes. A body of another type may have 10 MiB. A larger one gets 400.
+The 24 MiB are for payload envelopes. A body of another type may have 10 MiB and 32768 JSON values. A larger one gets 400.
 
 - Gossip carries envelopes of at most 10 MiB of SSZ. With 8192 deposit requests in it, such an envelope is about 21.3 MiB as JSON. Gloas has no limit for the number of deposit requests. The gas limit keeps it far below what 24 MiB hold.
 - At mainnet's gas limit of 200M the largest envelope is about 12.6 MiB in Gloas and 13.2 MiB in Heze.

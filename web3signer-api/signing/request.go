@@ -296,6 +296,29 @@ type forkInfo struct {
 // EXECUTION_PAYLOAD_ENVELOPE, the only one with a whole payload.
 const MaxOtherBodyBytes = 10 << 20
 
+// maxOtherValues is the most JSON values in a body of a type other than
+// EXECUTION_PAYLOAD_ENVELOPE. The largest is an ALTAIR block with every list
+// at its limit in the consensus specs (TestLargestOldBlocks).
+const maxOtherValues = 1 << 15
+
+// countValues counts the values in the valid JSON b: one, and one more for
+// each comma outside a string.
+func countValues(b []byte) int {
+	n, inString := 1, false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '"':
+			inString = !inString
+		case inString && b[i] == '\\':
+			i++
+		case !inString && b[i] == ',':
+			n++
+		}
+	}
+
+	return n
+}
+
 // Parse validates body and builds the Job. All errors are *BadRequestError.
 func Parse(body []byte, chain Chain) (*Job, error) {
 	var req requestJSON
@@ -307,6 +330,9 @@ func Parse(body []byte, chain Chain) (*Job, error) {
 	}
 	if req.Type != TypeExecutionPayloadEnvelope && len(body) > MaxOtherBodyBytes {
 		return nil, badRequest("%s: body of %d bytes, at most %d", req.Type, len(body), MaxOtherBodyBytes)
+	}
+	if n := countValues(body); req.Type != TypeExecutionPayloadEnvelope && n > maxOtherValues {
+		return nil, badRequest("%s: %d JSON values, at most %d", req.Type, n, maxOtherValues)
 	}
 	if chain.SlotsPerEpoch == 0 || chain.Hasher == nil {
 		return nil, errors.New("chain is not configured")

@@ -249,6 +249,10 @@ var envelopeLimits = struct {
 	transactions, withdrawals, deposits, withdrawalRequests, consolidations, builderDeposits, builderExits, pqRegistrations itemCount
 }{1 << 20, 16, (10 << 20) / 192, 16, 2, 64, 16, 1024}
 
+// maxEnvelopeValues is the most JSON values in an envelope beside its
+// transactions: 5 for each deposit request, and those of all other fields.
+var maxEnvelopeValues = 5*int(envelopeLimits.deposits) + maxOtherValues
+
 // itemCount counts the items of a JSON array without decoding them. A key
 // that comes twice keeps the higher count.
 type itemCount int
@@ -327,6 +331,9 @@ func checkEnvelopeLists(data json.RawMessage) error {
 		if c.got > c.limit {
 			return badRequest("execution_payload_envelope: %d items in %s, at most %d", c.got, c.name, c.limit)
 		}
+	}
+	if n := countValues(data) - int(p.Transactions); n > maxEnvelopeValues {
+		return badRequest("execution_payload_envelope: %d JSON values, at most %d", n, maxEnvelopeValues)
 	}
 
 	return nil
