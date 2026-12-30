@@ -590,6 +590,213 @@ its measurements.
   whose step 2 check passed. With a checkout without the fork a redeploy
   works as before.
 
+## Heze, the fork after Gloas
+
+Heze follows Gloas. Validators still sign with BLS keys under the same
+domain types. Three things change for a cluster:
+
+- The fork version is new. Every signer and every gateway needs the fork.
+- Validator clients name the fork `HEZE` in their requests. The gateways
+  v0.1.0 and v0.1.1 refuse that name.
+- The execution requests of a self-built payload have two more lists.
+  Only a gateway with Heze support hashes them.
+
+The runner image stays. v0.1.0 and v0.1.1 sign every duty at Heze once
+they hold the fork. No new image, key or share import is needed. The
+tools of v0.1.0 make the update.
+
+> **Open values.** Mainnet has no Heze epoch yet. consensus-specs v1.7.4
+> has fork version `0x08000000` and no epoch. The core developers named
+> 2027-01-27 as a tentative date. Write the published epoch wherever this
+> section says HEZE_EPOCH. Do not draft an update with a guess.
+
+GATEWAY_RELEASE is the first gateway release whose notes name Heze.
+
+### Dates for Heze
+
+| What | Latest time | How it is computed |
+| --- | --- | --- |
+| Step 1, gateway GATEWAY_RELEASE runs | 40 min before Heze | works before Gloas too |
+| Step 2, open update drafted, `max_sign_epochs_ahead_of_clock` 1 | fork - 22 min 48 s | fork - 2 epochs - 10 min |
+| Step 2, the same with 2 | fork - 29 min 12 s | fork - 3 epochs - 10 min |
+| Step 2, the same with 16 | fork - 1 h 58 min 48 s | fork - 17 epochs - 10 min |
+| Step 3, gateway started again with the Heze line | 40 min before Heze | requests for its first epoch come early |
+
+Print the mainnet times, with your epoch and your
+`max_sign_epochs_ahead_of_clock` (GNU `date`):
+
+```sh
+E=HEZE_EPOCH
+A=2
+date -u -d @$((1606824023 + E * 384))
+date -u -d @$((1606824023 + (E - A - 1) * 384 - 600))
+```
+
+The first line is the fork. The second is the latest draft.
+
+### One update or two
+
+Send the Gloas update now. Do not wait for the Heze epoch.
+
+- Two updates: Gloas first, then Heze. The runner takes the Heze update
+  before Gloas and between the two forks. Its latest time counts from
+  Heze only.
+- One update with both forks: possible while the Gloas update is not yet
+  sent. Its latest time is the one of Gloas: 2027-01-26 14:17:35 UTC for
+  the value 1, 14:11:11 for 2, 12:41:35 for 16. Add the Heze line after
+  the two Gloas lines. The diff then has three lines.
+
+If the Heze epoch moves after you sent it, send another open update with
+the new epoch. The latest time counts from the earlier of the two epochs.
+
+### 1. Update the gateway
+
+Install GATEWAY_RELEASE with the `gateway.yml` you have, and start it.
+It signs the duties before Heze as v0.1.1 does. Do this days ahead.
+
+### 2. The Heze update on the signers
+
+Follow "2. The open update on the signers" above with these changes.
+
+1. Wait until `status` shows no `pending=open:`. A new open update
+   replaces a pending one.
+2. Write `open-heze.conf` from the update in force, and add one line:
+
+   ```sh
+   signer-admin show updates/open-vN-HASH.signed | sed -n '/^# open:/,/^# salts:/p' | grep ' = ' > open-heze.conf
+   echo 'fork_schedule = HEZE_EPOCH 0x08000000' >> open-heze.conf
+   ```
+
+   A signer at `open=v0` has no such update. Its setup file holds the
+   values. If it was made with the Gloas line, use this in place of the
+   first command:
+
+   ```sh
+   setup-tool show SETUP | sed -n '/^# open:/,/^# salts:/p' | grep ' = ' > open-heze.conf
+   ```
+
+   Check that the file has `fork_schedule = 505600 0x07000000` and
+   `gloas_fork_epoch = 505600`. Leave `gloas_fork_epoch` as it is. The
+   setup has no key for the Heze epoch.
+3. Draft, show, sign, assemble and push as for Gloas. The diff must be
+   exactly this line, and nothing with a `-`:
+
+   ```
+   + fork_schedule = HEZE_EPOCH 0x08000000
+   ```
+
+4. After the effective time, `status` shows the same `open=vN/HASH` on
+   every signer. The `show` command of the Gloas step 5 prints the Heze
+   line after the Gloas line. If a signer came back without the Gloas
+   line (step 4 below), `status` over the whole `cluster.json` prints
+   `DIFFERS:open` and ends with an error.
+
+A new signer needs the Heze line too. `setup-tool chain-lines` prints it
+once `governance/chains/mainnet.json` of your checkout has the fork. A
+signer made from an older checkout needs the open update, before the same
+latest time. After that time only a setup with the Heze line works. See
+"5. New setups and redeploys" above.
+
+### 3. The Heze line in the gateway
+
+Add one line to `chain.forks` in `gateway.yml`:
+
+```yaml
+chain:
+  forks:
+    # the lines you have, up to Gloas
+    - {epoch: 505600, version: "0x07000000"}      # Gloas
+    - {epoch: HEZE_EPOCH, version: "0x08000000"}  # Heze
+  gloas_fork_epoch: 505600
+```
+
+Leave `gloas_fork_epoch` as it is. Do not set `heze_fork_epoch`: it is
+for test networks that start Gloas and Heze at one epoch. Start the
+gateway again.
+
+### 4. If a Heze step was missed
+
+What each request gets from the Heze epoch on:
+
+| Duty | Gateway v0.1.0 or v0.1.1, with the Heze line | Gateway GATEWAY_RELEASE without the Heze line | Signers without the Heze line |
+| --- | --- | --- | --- |
+| Block | 400 | 400 | `DOMAIN_MISMATCH` |
+| Payload envelope | 400 | 400 | `DOMAIN_MISMATCH` |
+| Aggregate | 400 for Lodestar, Prysm, Nimbus; signs for Lighthouse, Teku, Grandine | 400 | `DOMAIN_MISMATCH` |
+| PTC vote, proposer preferences | 400 for Lodestar, Prysm, Teku; signs for Lighthouse, Grandine, Nimbus | 400 | `DOMAIN_MISMATCH` |
+| Attestation, RANDAO, selection proofs, sync committee duties | signs | 400 | `DOMAIN_MISMATCH` |
+| Builder request authentication | 400 for Lodestar, Prysm, Teku; signs for the others | signs | signs |
+| Validator registration | signs | signs | signs |
+
+A gateway v0.1.0 or v0.1.1 without the Heze line answers as
+GATEWAY_RELEASE without it, with one difference: builder request
+authentication gets 400 for Lodestar, Prysm and Teku.
+
+The preferences for a proposal in the first Heze epoch fail one epoch
+earlier:
+
+- Any gateway without the Heze line answers 400. The clients name the
+  fork of the proposal in these requests.
+- v0.1.0 and v0.1.1 with the Heze line answer 400 to Lodestar, Prysm and
+  Teku.
+- Signers without the Heze line refuse with `DOMAIN_MISMATCH`.
+
+Nothing slashable follows from a missed step. The duties are missed.
+
+- Old gateway: install GATEWAY_RELEASE. This works also after the fork.
+- Gateway without the line: add it and start the gateway again. This
+  works also after the fork.
+- Signer without the line, before the time of step 2: push the update.
+- Signer without the line, after that time: it signs nothing but
+  registrations, exits and builder request authentication. It must move
+  as a new signer ("4. If something was missed" above).
+
+A threshold cluster signs while t signers have the update.
+
+A signer that missed the Gloas update can still come back at Heze without
+a new setup. Before the time of step 2 it takes an update without the
+Gloas line:
+
+```
++ fork_schedule = HEZE_EPOCH 0x08000000
++ gloas_fork_epoch = HEZE_EPOCH
+```
+
+It misses the duties between the two forks and signs all of them from
+Heze on. Its gateway needs both fork lines as above.
+
+When other signers of the same `cluster.json` have the Gloas line, name
+only the signers that missed it, in `draft` and in `push`:
+
+```sh
+signer-admin draft -cluster cluster.json -signers NAME -group open -out update.bin open-heze.conf
+signer-admin push -cluster cluster.json -signers NAME update.signed
+```
+
+From then on these signers have their own chain of updates. Draft, sign
+and push every later open or locked update twice: once with `-signers`
+for them, and once with `-signers` for the others. `status` over the
+whole `cluster.json` prints `DIFFERS:open` and ends with an error. Use
+`-signers` there too. This ends when they move to a new setup.
+
+The table rests on the request forms the clients had at the end of
+December 2026. The tests of this repo check the columns for
+GATEWAY_RELEASE and for the signers. The column for v0.1.0 and v0.1.1 is
+from a run of the same test on the source of these two releases. No test
+in the repo repeats it.
+
+Nimbus did not yet ask a remote signer for a Heze envelope. Without it a
+payload that Nimbus builds itself is not revealed. Check the release
+notes of your client.
+
+### 5. Test networks
+
+Hoodi and Sepolia have no published Heze epoch and version yet. The steps
+are the same. Take both values from the network's `metadata/config.yaml`
+([Hoodi](https://github.com/eth-clients/hoodi/blob/main/metadata/config.yaml)).
+For the times above use the network's genesis time: 1742213400 for Hoodi.
+On Hoodi, Gloas is in force since epoch 143616, and Heze needs one update.
+
 ## A new image withdraws a time server
 
 A new image's NTS catalog may withdraw an entry, or drop an alt host's

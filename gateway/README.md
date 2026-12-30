@@ -252,6 +252,16 @@ The gateway pins its chain: `chain.genesis_validators_root` and the fork schedul
 
 The Gloas types need `chain.gloas_fork_epoch`; without it, or for an epoch before it, policy refuses them (412). For `PROPOSER_PREFERENCES` the domain uses the fork version of the proposal epoch (`validator.md`), so preferences for the first Gloas epoch, signed while `fork_info` still names Fulu, get the Gloas version; `fork_info` must still name the chain. For an envelope the gateway hashes the whole payload, builds the summary the signers take and checks that the summary gives the same root. `BUILDER_REQUEST_AUTH` authenticates a validator's requests to an external builder. It never reaches the chain and is not slashable. Its slot must be at or past `chain.gloas_fork_epoch`, and the gateway hashes it as go-eth2-client v0.30.3 does (a plain container as in builder-specs, data as `ByteList[4096]`). The gateway passes any data on; each signer decides which data it signs.
 
+Heze is the fork after Gloas (consensus-specs v1.7.4). It adds no domain. The gateway needs one more line in `chain.forks` for it, and no other key. It takes the first fork after `chain.gloas_fork_epoch` with another version as Heze.
+
+- Clients name `BLOCK_V2` and the versioned objects `HEZE` from the fork on. The gateway takes `HEZE` wherever it takes `GLOAS`. It still takes `GLOAS` for PTC votes, proposer preferences and builder authentication, as Lighthouse, Grandine and Nimbus send them.
+- The payload envelope changes. Its execution requests have two more lists, the PQ registration requests of EIP-8483. A list the body leaves out counts as empty.
+- The slot of an envelope decides its form. An envelope with the name of the other fork gets 400. One without a name takes the form of its slot.
+- A test network can start Gloas and Heze at one epoch. It needs `chain.heze_fork_epoch`. Without that key a `HEZE` envelope gets 400 there, and one without a name is hashed in the Gloas form, which the chain refuses.
+- A fork after Heze keeps the Heze envelope until the gateway knows that fork.
+
+The gateways v0.1.0 and v0.1.1 do not know Heze. They answer 400 to every block from the fork on. The steps for operators are in [docs/upgrade.md](../docs/upgrade.md#heze-the-fork-after-gloas), "Heze, the fork after Gloas".
+
 ## Request priority
 
 Each connection to a signer carries one request at a time. When every connection to a signer is busy, a request waits for one in the line of its class, urgent or normal. Each line is first in, first out, and each signer has its own two lines.
@@ -329,6 +339,7 @@ Both are refused with 412 and a message naming the rule, before any signer is co
 | `chain.genesis_validators_root` | required | the chain's genesis validators root |
 | `chain.forks` | none | the fork schedule after genesis: `{epoch, version}` in epoch order |
 | `chain.gloas_fork_epoch` | absent | `GLOAS_FORK_EPOCH`, the epoch of one entry of `forks`; absent: the Gloas types are refused |
+| `chain.heze_fork_epoch` | absent | `HEZE_FORK_EPOCH`, needed only when Heze shares the Gloas epoch; absent: Heze is the first fork after `gloas_fork_epoch` with another version. It must be `gloas_fork_epoch` with two versions at that epoch in `forks`, or the epoch the default rule finds; any other value is a load error |
 | `chain.slots_per_epoch`, `chain.seconds_per_slot` | preset, 12 | overrides |
 | `coalesce.enabled`, `coalesce.cache_slots` | `true`, 2 | see [Coalescing](#coalescing) |
 | `signers.client_cert`, `signers.client_key` | required | PEM files of the gateway's client certificate (signing role, followed by its intermediate) and its key |
@@ -438,6 +449,8 @@ chain:
 ```
 
 A gateway reads `gateway.yml` at its start only, so add the Gloas line and `gloas_fork_epoch` and start it again before epoch 505600. Both can go in at any time before the fork: until that epoch they change no domain. Without them the gateway answers 400 to every request whose `fork_info` names the Gloas version, which is every duty for a slot from the fork epoch on; the reason is in its log, not in the answer. Both lines are needed. The gateway does not start with `gloas_fork_epoch` alone. It does start with the fork line alone: blocks and attestations then sign after the fork, but envelopes, PTC votes and proposer preferences get 412 ("Gloas is not in the configured chain (chain.gloas_fork_epoch)"), and aggregates hash in the old form, which the signers refuse. The steps for signers and gateway are in [docs/upgrade.md](../docs/upgrade.md#a-chain-schedules-a-fork), "A chain schedules a fork".
+
+Mainnet has no Heze epoch yet. Once it is published, Heze needs its own line after the Gloas line.
 
 A local dev runner takes `attestation: {verifier: dev}`; a dev runner of a non-prod build also needs `allow_chain_build` with its chain.
 
@@ -555,6 +568,6 @@ internal/coalesce    one call to the signers for identical non-slashable request
 tools/specvectors    converts Web3Signer's OpenAPI examples to test vectors
 ```
 
-`web3signer-api/signing/testdata/web3signer-26.9.0-sign-examples.json` holds the request examples from Web3Signer's OpenAPI spec (Consensys, Apache-2.0), converted to JSON.
+`web3signer-api/signing/testdata/web3signer-26.9.0-sign-examples.json` holds the request examples from Web3Signer's OpenAPI spec (Consensys, Apache-2.0), converted to JSON. `consensus-specs-v1.7.4-heze-envelopes.json` in the same folder holds the Heze envelope cases of ethereum/consensus-specs v1.7.4 (CC0 1.0), converted to JSON.
 
 BLS: the gateway uses the signers' own code on blst, the copy vendored in `signer-core/third_party/blst` (v0.3.17). It checks signatures with `signer-core/core` (`Verify`: the proof-of-possession ciphersuite, a key at infinity and points outside their subgroup refused) and combines partial signatures and share keys with `signer-core/threshold`. `cmd/blsverify` calls blst's Go bindings from the same copy (`go.mod` replaces `github.com/supranational/blst` with it). Request types come from `github.com/attestantio/go-eth2-client v0.30.3` (see `go.mod`).

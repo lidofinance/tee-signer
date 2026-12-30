@@ -45,28 +45,12 @@ func run(cfgPath string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	genesisFork, err := cfg.GenesisForkVersion()
+	chain, err := newChain(cfg)
 	if err != nil {
 		return err
 	}
-	hasher, err := eth2.NewHasher(cfg.Chain.Preset)
-	if err != nil {
-		return err
-	}
-	gvr, sched, err := cfg.Schedule()
-	if err != nil {
-		return err
-	}
-	pin := &signing.Pin{GenesisValidatorsRoot: gvr}
-	for _, f := range sched {
-		pin.Forks = append(pin.Forks, signing.ForkEpoch{Epoch: f.Epoch, Version: f.Version})
-	}
-	chain := signing.Chain{Hasher: hasher, SlotsPerEpoch: hasher.SlotsPerEpoch(), GenesisForkVersion: genesisFork, Pin: pin,
-		GloasForkEpoch: cfg.GloasEpoch()}
-	if cfg.Chain.SlotsPerEpoch != 0 {
-		chain.SlotsPerEpoch = cfg.Chain.SlotsPerEpoch
-	}
-	log.Info("chain", "preset", hasher.Preset(), "slots_per_epoch", chain.SlotsPerEpoch, "genesis_fork_version", cfg.Chain.GenesisForkVersion,
+	pin := chain.Pin
+	log.Info("chain", "preset", chain.Hasher.Preset(), "slots_per_epoch", chain.SlotsPerEpoch, "genesis_fork_version", cfg.Chain.GenesisForkVersion,
 		"genesis_validators_root", cfg.Chain.GenesisValidatorsRoot, "forks", len(pin.Forks)-1,
 		"last_fork_version", fmt.Sprintf("%#x", pin.Forks[len(pin.Forks)-1].Version))
 	pol, err := policy.New(cfg.Policy.FeeRecipientAllowlist)
@@ -309,4 +293,32 @@ func warnAccess(log *slog.Logger, field, access, addrField, addr, what string) {
 		log.Warn(field+": unsafe_plain_http, plain HTTP without authentication: any host that reaches "+addrField+" "+what,
 			addrField, addr)
 	}
+}
+
+// newChain is the signing chain of cfg: its preset, pinned schedule and
+// fork epochs.
+func newChain(cfg *config.Config) (signing.Chain, error) {
+	genesisFork, err := cfg.GenesisForkVersion()
+	if err != nil {
+		return signing.Chain{}, err
+	}
+	hasher, err := eth2.NewHasher(cfg.Chain.Preset)
+	if err != nil {
+		return signing.Chain{}, err
+	}
+	gvr, sched, err := cfg.Schedule()
+	if err != nil {
+		return signing.Chain{}, err
+	}
+	pin := &signing.Pin{GenesisValidatorsRoot: gvr}
+	for _, f := range sched {
+		pin.Forks = append(pin.Forks, signing.ForkEpoch{Epoch: f.Epoch, Version: f.Version})
+	}
+	chain := signing.Chain{Hasher: hasher, SlotsPerEpoch: hasher.SlotsPerEpoch(), GenesisForkVersion: genesisFork, Pin: pin,
+		GloasForkEpoch: cfg.GloasEpoch(), HezeForkEpoch: cfg.HezeEpoch()}
+	if cfg.Chain.SlotsPerEpoch != 0 {
+		chain.SlotsPerEpoch = cfg.Chain.SlotsPerEpoch
+	}
+
+	return chain, nil
 }

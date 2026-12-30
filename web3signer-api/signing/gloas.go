@@ -106,10 +106,19 @@ func gloasRefusal(chain Chain, epoch phase0.Epoch) string {
 	return ""
 }
 
-// gloasData unmarshals the {"version":"GLOAS","data":...} object of name,
-// or the bare data object when it has no "version" key. Grandine
-// 3.0.0-rc.1 sends the bare object (serde flatten of SigningMessage, with
-// no version tag).
+// gloasForm reports whether version (upper case) names a fork whose
+// attestations, PTC votes and proposer preferences are the Gloas
+// containers: Gloas, and Heze (consensus-specs v1.7.4 specs/heze changes
+// none of them).
+func gloasForm(version string) bool {
+	return version == "GLOAS" || version == "HEZE"
+}
+
+// gloasData unmarshals the {"version":"GLOAS","data":...} object of name
+// (HEZE from the Heze fork on; Lighthouse keeps GLOAS there for PTC votes,
+// preferences and builder auth), or the bare data object when it has no
+// "version" key. Grandine 3.0.0-rc.1 sends the bare object (serde flatten
+// of SigningMessage, with no version tag).
 func gloasData(name string, raw json.RawMessage, v any) error {
 	var w struct {
 		Version *string         `json:"version"`
@@ -121,8 +130,8 @@ func gloasData(name string, raw json.RawMessage, v any) error {
 	if w.Version == nil {
 		return unmarshalField(name, raw, v)
 	}
-	if !strings.EqualFold(*w.Version, "GLOAS") {
-		return badRequest("%s.version must be GLOAS, got %q", name, *w.Version)
+	if !gloasForm(strings.ToUpper(*w.Version)) {
+		return badRequest("%s.version must be GLOAS or HEZE, got %q", name, *w.Version)
 	}
 
 	return unmarshalField(name+".data", w.Data, v)
@@ -232,7 +241,102 @@ func buildBuilderRequestAuth(req *requestJSON, chain Chain) (*Job, error) {
 	return finish(&Job{Type: req.Type, Method: MethodTyped, Domain: domain, ObjectRoot: objectRoot, Typed: auth})
 }
 
+// The limits of the lists in an envelope (consensus-specs v1.7.4, mainnet
+// preset, which has the higher ones). Gloas has no limit for deposits. The
+// one here is the number of deposit requests (192 bytes each) in 10 MiB of
+// SSZ, the most that gossip carries (MAX_PAYLOAD_SIZE).
+var envelopeLimits = struct {
+	transactions, withdrawals, deposits, withdrawalRequests, consolidations, builderDeposits, builderExits, pqRegistrations itemCount
+}{1 << 20, 16, (10 << 20) / 192, 16, 2, 64, 16, 1024}
+
+// itemCount counts the items of a JSON array without decoding them. A key
+// that comes twice keeps the higher count.
+type itemCount int
+
+// UnmarshalJSON gets valid JSON from the decoder.
+func (c *itemCount) UnmarshalJSON(b []byte) error {
+	n, depth, inString, empty := itemCount(1), 0, false, true
+	for i := 0; i < len(b); i++ {
+		switch ch := b[i]; {
+		case inString:
+			if ch == '\\' {
+				i++
+			} else if ch == '"' {
+				inString = false
+			}
+		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
+		case ch == ']' || ch == '}':
+			depth--
+		default:
+			empty = empty && depth == 0
+			switch ch {
+			case '"':
+				inString = true
+			case '[', '{':
+				depth++
+			case ',':
+				if depth == 1 {
+					n++
+				}
+			}
+		}
+	}
+	if !empty {
+		*c = max(*c, n)
+	}
+
+	return nil
+}
+
+// checkEnvelopeLists refuses an envelope with a list over its limit. It
+// runs before anything decodes the lists.
+func checkEnvelopeLists(data json.RawMessage) error {
+	var w struct {
+		Payload struct {
+			Transactions itemCount `json:"transactions"`
+			Withdrawals  itemCount `json:"withdrawals"`
+		} `json:"payload"`
+		Requests struct {
+			Deposits        itemCount `json:"deposits"`
+			Withdrawals     itemCount `json:"withdrawals"`
+			Consolidations  itemCount `json:"consolidations"`
+			BuilderDeposits itemCount `json:"builder_deposits"`
+			BuilderExits    itemCount `json:"builder_exits"`
+			ValidatorPQ     itemCount `json:"validator_pq_registrations"`
+			BuilderPQ       itemCount `json:"builder_pq_registrations"`
+		} `json:"execution_requests"`
+	}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return badRequest("execution_payload_envelope: %v", err)
+	}
+	p, r, l := &w.Payload, &w.Requests, &envelopeLimits
+	for _, c := range []struct {
+		name       string
+		got, limit itemCount
+	}{
+		{"payload.transactions", p.Transactions, l.transactions},
+		{"payload.withdrawals", p.Withdrawals, l.withdrawals},
+		{"execution_requests.deposits", r.Deposits, l.deposits},
+		{"execution_requests.withdrawals", r.Withdrawals, l.withdrawalRequests},
+		{"execution_requests.consolidations", r.Consolidations, l.consolidations},
+		{"execution_requests.builder_deposits", r.BuilderDeposits, l.builderDeposits},
+		{"execution_requests.builder_exits", r.BuilderExits, l.builderExits},
+		{"execution_requests.validator_pq_registrations", r.ValidatorPQ, l.pqRegistrations},
+		{"execution_requests.builder_pq_registrations", r.BuilderPQ, l.pqRegistrations},
+	} {
+		if c.got > c.limit {
+			return badRequest("execution_payload_envelope: %d items in %s, at most %d", c.got, c.name, c.limit)
+		}
+	}
+
+	return nil
+}
+
 func buildPayloadEnvelope(req *requestJSON, chain Chain) (*Job, error) {
+	version, data := versionedParts(req.ExecutionPayloadEnvelope)
+	if err := checkEnvelopeLists(data); err != nil {
+		return nil, err
+	}
 	env := &gloas.ExecutionPayloadEnvelope{}
 	if err := gloasData("execution_payload_envelope", req.ExecutionPayloadEnvelope, env); err != nil {
 		return nil, err
@@ -248,11 +352,27 @@ func buildPayloadEnvelope(req *requestJSON, chain Chain) (*Job, error) {
 	if env.BuilderIndex != gloas.BuilderIndexSelfBuild {
 		return refused(req, "envelope of a builder: validator keys sign only self-built envelopes"), nil
 	}
-	objectRoot, err := chain.Hasher.Root(env)
+	heze, err := envelopeHeze(chain, version, phase0.Slot(env.Payload.SlotNumber))
+	if err != nil {
+		return nil, err
+	}
+	// At Heze the execution requests hash as the Heze container.
+	var requests any = env.ExecutionRequests
+	var whole any = env
+	if heze {
+		r, err := hezeRequests(data, env)
+		if err != nil {
+			return nil, err
+		}
+		requests = r
+		whole = &hezeEnvelope{Payload: env.Payload, ExecutionRequests: r, BuilderIndex: env.BuilderIndex,
+			BeaconBlockRoot: env.BeaconBlockRoot, ParentBeaconBlockRoot: env.ParentBeaconBlockRoot}
+	}
+	objectRoot, err := chain.Hasher.Root(whole)
 	if err != nil {
 		return nil, badRequest("execution payload envelope root: %v", err)
 	}
-	summary, err := envelopeSummary(chain.Hasher, env)
+	summary, err := envelopeSummary(chain.Hasher, env, requests)
 	if err != nil {
 		return nil, badRequest("execution payload envelope: %v", err)
 	}
@@ -269,7 +389,9 @@ func buildPayloadEnvelope(req *requestJSON, chain Chain) (*Job, error) {
 	return finish(&Job{Type: req.Type, Method: MethodTyped, Domain: domain, ObjectRoot: objectRoot, Typed: summary})
 }
 
-func envelopeSummary(h *eth2.Hasher, env *gloas.ExecutionPayloadEnvelope) (*PayloadEnvelope, error) {
+// envelopeSummary is the summary of env whose execution requests root is
+// the root of requests (env's own, or their Heze form).
+func envelopeSummary(h *eth2.Hasher, env *gloas.ExecutionPayloadEnvelope, requests any) (*PayloadEnvelope, error) {
 	p := env.Payload
 	if p.BaseFeePerGas == nil {
 		return nil, badRequest("payload.base_fee_per_gas missing")
@@ -293,7 +415,7 @@ func envelopeSummary(h *eth2.Hasher, env *gloas.ExecutionPayloadEnvelope) (*Payl
 		{&q.TransactionsRoot, &transactionsField{V: p.Transactions}},
 		{&q.WithdrawalsRoot, &withdrawalsField{V: p.Withdrawals}},
 		{&q.BlockAccessListRoot, &blockAccessListField{V: p.BlockAccessList}},
-		{&s.ExecutionRequestsRoot, env.ExecutionRequests},
+		{&s.ExecutionRequestsRoot, requests},
 	} {
 		var r phase0.Root
 		if r, err = h.Root(f.v); err != nil {
