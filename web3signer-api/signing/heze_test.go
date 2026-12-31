@@ -488,14 +488,22 @@ func TestHezeEnvelopeEdges(t *testing.T) {
 
 // CheckHezeForkEpoch takes a heze_fork_epoch only where the schedule can
 // have Heze: the epoch the default rule finds, or the Gloas epoch when two
-// versions sit there.
+// versions sit there. With two versions there it must be set.
 func TestCheckHezeForkEpoch(t *testing.T) {
 	v := func(b byte) phase0.Version { return phase0.Version{b, 0, 0, 0} }
+	const unset = FarFutureEpoch - 1
 	for name, c := range map[string]struct {
 		forks       []ForkEpoch
 		gloas, heze phase0.Epoch
 		ok          bool
 	}{
+		"unset, one version at the Gloas epoch":         {[]ForkEpoch{{10, v(7)}, {20, v(8)}}, 10, unset, true},
+		"unset, the Gloas version twice at its epoch":   {[]ForkEpoch{{10, v(7)}, {10, v(7)}}, 10, unset, true},
+		"unset, two versions at the Gloas epoch":        {[]ForkEpoch{{10, v(7)}, {10, v(8)}}, 10, unset, false},
+		"unset, two versions there and a later fork":    {[]ForkEpoch{{0, v(6)}, {0, v(7)}, {20, v(8)}}, 0, unset, false},
+		"set to the later fork, two versions at Gloas":  {[]ForkEpoch{{0, v(6)}, {0, v(7)}, {20, v(8)}}, 0, 20, true},
+		"no Heze, Fulu at the Gloas epoch":              {[]ForkEpoch{{0, v(6)}, {0, v(7)}}, 0, FarFutureEpoch, true},
+		"no Heze, but a later fork":                     {[]ForkEpoch{{0, v(6)}, {0, v(7)}, {20, v(8)}}, 0, FarFutureEpoch, false},
 		"the rule's Heze":                               {[]ForkEpoch{{10, v(7)}, {20, v(8)}}, 10, 20, true},
 		"Heze at the Gloas epoch":                       {[]ForkEpoch{{0, v(7)}, {0, v(8)}}, 0, 0, true},
 		"Heze at the Gloas epoch, a later fork":         {[]ForkEpoch{{0, v(7)}, {0, v(8)}, {50, v(9)}}, 0, 0, true},
@@ -506,7 +514,11 @@ func TestCheckHezeForkEpoch(t *testing.T) {
 		"before Gloas":                                  {[]ForkEpoch{{0, v(6)}, {10, v(7)}, {20, v(8)}}, 10, 0, false},
 		"Heze at the Gloas epoch, a later fork's epoch": {[]ForkEpoch{{0, v(7)}, {0, v(8)}, {50, v(9)}}, 0, 50, true},
 	} {
-		if err := CheckHezeForkEpoch(c.forks, c.gloas, c.heze); (err == nil) != c.ok {
+		heze := &c.heze
+		if c.heze == unset {
+			heze = nil
+		}
+		if err := CheckHezeForkEpoch(c.forks, c.gloas, heze); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

@@ -146,8 +146,8 @@ required for Nitro on a prod chain.
 
 A setup holds the fork schedule it was made with. When the chain
 schedules a fork later, every running signer gets it by an open update
-and every gateway by its config. No new image, key or share import is
-needed.
+and every gateway by its config. No new runner image, key or share import
+is needed. The gateway itself needs a newer release before Gloas (step 3).
 
 Mainnet: Gloas starts at epoch 505600 (2027-01-26 14:40:23 UTC) with fork
 version `0x07000000`. Hoodi got Gloas the same way at epoch 143616. The
@@ -454,6 +454,10 @@ before that time only. Signers that have it answer `known`.
 
 ### 3. The gateway
 
+Install the gateway release of "Heze, the fork after Gloas" below, step 1,
+before Gloas too. v0.1.0 and v0.1.1 refuse a payload envelope over 10 MiB,
+which Gloas allows.
+
 In `gateway.yml`, under `chain`, add the fork as the last line of `forks`
 and set `gloas_fork_epoch`. Both are needed:
 
@@ -616,7 +620,7 @@ GATEWAY_RELEASE is the first gateway release whose notes name Heze.
 
 | What | Latest time | How it is computed |
 | --- | --- | --- |
-| Step 1, gateway GATEWAY_RELEASE runs | 40 min before Heze | works before Gloas too |
+| Step 1, gateway GATEWAY_RELEASE runs | 2027-01-26 14:00 UTC, 40 min before Gloas | v0.1.0 and v0.1.1 answer 413 to a payload envelope over 10 MiB, possible from Gloas on |
 | Step 2, open update drafted, `max_sign_epochs_ahead_of_clock` 1 | fork - 22 min 48 s | fork - 2 epochs - 10 min |
 | Step 2, the same with 2 | fork - 29 min 12 s | fork - 3 epochs - 10 min |
 | Step 2, the same with 16 | fork - 1 h 58 min 48 s | fork - 17 epochs - 10 min |
@@ -652,7 +656,15 @@ the new epoch. The latest time counts from the earlier of the two epochs.
 ### 1. Update the gateway
 
 Install GATEWAY_RELEASE with the `gateway.yml` you have, and start it.
-It signs the duties before Heze as v0.1.1 does. Do this days ahead.
+It signs the duties before Heze as v0.1.1 does. A test network with two or
+more fork versions at its Gloas epoch needs `chain.heze_fork_epoch` first.
+Without it the gateway does not start, and the error says what to set.
+Mainnet and Hoodi do not need it. Do this step days before Gloas,
+not only before Heze. From Gloas on a proposer that builds its own block
+sends the whole payload to the gateway. v0.1.0 and v0.1.1 take at most
+10 MiB. They answer 413 to a larger envelope, and the proposal loses its
+payload. GATEWAY_RELEASE takes 24 MiB. The Heze updates of the signers and
+of `gateway.yml` (steps 2 and 3) can follow later.
 
 ### 2. The Heze update on the signers
 
@@ -711,8 +723,8 @@ chain:
 ```
 
 Leave `gloas_fork_epoch` as it is. Do not set `heze_fork_epoch`: it is
-for test networks that start Gloas and Heze at one epoch. Start the
-gateway again.
+for test networks with two or more fork versions at the Gloas epoch. Start
+the gateway again.
 
 ### 4. If a Heze step was missed
 
@@ -796,6 +808,7 @@ are the same. Take both values from the network's `metadata/config.yaml`
 ([Hoodi](https://github.com/eth-clients/hoodi/blob/main/metadata/config.yaml)).
 For the times above use the network's genesis time: 1742213400 for Hoodi.
 On Hoodi, Gloas is in force since epoch 143616, and Heze needs one update.
+Do step 1, the gateway update, there now.
 
 ## A new image withdraws a time server
 

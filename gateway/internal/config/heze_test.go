@@ -18,11 +18,9 @@ func TestHezeForkEpochConfig(t *testing.T) {
 	if h := c.HezeEpoch(); h == nil || *h != 0 {
 		t.Fatalf("heze_fork_epoch %v", h)
 	}
-	if c, err := load(t, "chain:\n"+root+forks+"  gloas_fork_epoch: 0\n"); err != nil || c.HezeEpoch() != nil {
-		t.Fatalf("absent heze_fork_epoch: %v %v", c, err)
-	}
 	for name, extra := range map[string]string{
 		"not a fork epoch": "  gloas_fork_epoch: 0\n  heze_fork_epoch: 7\n",
+		"absent":           "  gloas_fork_epoch: 0\n",
 		"before Gloas":     "  gloas_fork_epoch: 50\n  heze_fork_epoch: 0\n",
 		"without Gloas":    "  heze_fork_epoch: 0\n",
 	} {
@@ -47,5 +45,39 @@ func TestHezeForkEpochContradicted(t *testing.T) {
 	c, err := load(t, "chain:\n"+root+sched+"  heze_fork_epoch: 20\n")
 	if err != nil || c.HezeEpoch() == nil || *c.HezeEpoch() != 20 {
 		t.Fatalf("heze_fork_epoch of the rule's Heze: %v", err)
+	}
+}
+
+// Two fork versions at the Gloas epoch need heze_fork_epoch. The error says
+// what to set, and a config with that value loads.
+func TestHezeForkEpochNeeded(t *testing.T) {
+	root := "  genesis_validators_root: \"0x" + strings.Repeat("00", 32) + "\"\n"
+	shared := "  forks:\n    - {epoch: 0, version: \"0x60000000\"}\n    - {epoch: 0, version: \"0x70000000\"}\n"
+	later := "    - {epoch: 20, version: \"0x80000000\"}\n"
+	for name, c := range map[string]struct {
+		forks string
+		says  []string
+	}{
+		"no later fork": {shared, []string{"0", "18446744073709551615"}},
+		"a later fork":  {shared + later, []string{"0", "20"}},
+	} {
+		chain := "chain:\n" + root + c.forks + "  gloas_fork_epoch: 0\n"
+		_, err := load(t, chain)
+		if err == nil {
+			t.Fatalf("%s: loads without heze_fork_epoch", name)
+		}
+		for _, epoch := range c.says {
+			if !strings.Contains(err.Error(), epoch+" if ") {
+				t.Errorf("%s: %q does not offer %s", name, err, epoch)
+			}
+			if _, err := load(t, chain+"  heze_fork_epoch: "+epoch+"\n"); err != nil {
+				t.Errorf("%s: heze_fork_epoch %s: %v", name, epoch, err)
+			}
+		}
+	}
+	// One version at the Gloas epoch, as on mainnet, needs no key.
+	single := "  forks:\n    - {epoch: 10, version: \"0x70000000\"}\n" + later + "  gloas_fork_epoch: 10\n"
+	if c, err := load(t, "chain:\n"+root+single); err != nil || c.HezeEpoch() != nil {
+		t.Errorf("one version at the Gloas epoch: %v", err)
 	}
 }

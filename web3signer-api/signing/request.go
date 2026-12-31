@@ -244,8 +244,17 @@ type BadRequestError struct{ msg string }
 
 func (e *BadRequestError) Error() string { return e.msg }
 
+// maxErrorBytes is the most of a bad request's message that is kept. Messages
+// quote the request, and the gateway logs them.
+const maxErrorBytes = 512
+
 func badRequest(format string, args ...any) error {
-	return &BadRequestError{msg: fmt.Sprintf(format, args...)}
+	msg := fmt.Sprintf(format, args...)
+	if len(msg) > maxErrorBytes {
+		msg = strings.ToValidUTF8(msg[:maxErrorBytes], "") + "..."
+	}
+
+	return &BadRequestError{msg: msg}
 }
 
 // IsBadRequest reports whether err is a *BadRequestError.
@@ -329,10 +338,10 @@ func Parse(body []byte, chain Chain) (*Job, error) {
 		return nil, badRequest("missing type")
 	}
 	if req.Type != TypeExecutionPayloadEnvelope && len(body) > MaxOtherBodyBytes {
-		return nil, badRequest("%s: body of %d bytes, at most %d", req.Type, len(body), MaxOtherBodyBytes)
+		return nil, badRequest("body of %d bytes, at most %d for type %q", len(body), MaxOtherBodyBytes, req.Type)
 	}
 	if n := countValues(body); req.Type != TypeExecutionPayloadEnvelope && n > maxOtherValues {
-		return nil, badRequest("%s: %d JSON values, at most %d", req.Type, n, maxOtherValues)
+		return nil, badRequest("%d JSON values, at most %d for type %q", n, maxOtherValues, req.Type)
 	}
 	if chain.SlotsPerEpoch == 0 || chain.Hasher == nil {
 		return nil, errors.New("chain is not configured")

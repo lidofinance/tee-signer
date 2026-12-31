@@ -217,6 +217,7 @@ Errors use Web3Signer's JSON shape, `{"code":<status>,"message":"..."}`:
 | 404 | The identifier is not a key the signers hold |
 | 413 | Body over 24 MiB |
 | 412 | Gateway policy refused, or signers refused (slashing protection or its floor, their policy, another domain) and the threshold was out of reach before `signers.timeout` |
+| 503 | A body over 1 MiB waited 4 s for its turn to be decoded |
 | 500 | Too few signers answered with a partial signature that verifies, before `signers.timeout` |
 
 A 412 means the signers refused the request, for example because another client already signed that duty. Lighthouse logs it as `CRIT Failed to sign ...`. It is not a gateway error.
@@ -228,7 +229,7 @@ The 24 MiB are for payload envelopes. A body of another type may have 10 MiB and
 - Typical envelopes are far smaller. 152 of them on Hoodi on 2026-12-30 had a median of 21 kB and a maximum of 53 kB.
 - An envelope with more items in a list than the consensus specs allow gets 400 before the items are decoded.
 
-One envelope of 21.3 MiB raised the peak memory of the process by 50 MB in one measurement and by 125 MB in another. In the second one the test client ran in the same process. Measured the second way, four at once took 400 MB and eight took 940 MB.
+Plan 1 GiB of memory for the gateway. It decodes at most two bodies over 1 MiB at once. Another one waits up to 4 s. Smaller requests, attestations among them, never wait. In a test with envelopes of 21.7 MiB, one raised the memory of the process by 190 MiB, four at once by 500 MiB and eight at once by 880 MiB. So 1 GiB is for up to eight such bodies at once. Bodies that wait take memory too.
 
 Update the gateway with or before the runners: a gateway from before the signers' floor statuses (`FLOOR`, 1008, and `FLOOR_UNPROVEN`, 1009) answers a floor refusal with HTTP 500, not 412.
 
@@ -266,10 +267,10 @@ Heze is the fork after Gloas (consensus-specs v1.7.4). It adds no domain. The ga
 - Clients name `BLOCK_V2` and the versioned objects `HEZE` from the fork on. The gateway takes `HEZE` wherever it takes `GLOAS`. It still takes `GLOAS` for PTC votes, proposer preferences and builder authentication, as Lighthouse, Grandine and Nimbus send them.
 - The payload envelope changes. Its execution requests have two more lists, the PQ registration requests of EIP-8483. A list the body leaves out counts as empty.
 - The slot of an envelope decides its form. An envelope with the name of the other fork gets 400. One without a name takes the form of its slot.
-- A test network can start Gloas and Heze at one epoch. It needs `chain.heze_fork_epoch`. Without that key a `HEZE` envelope gets 400 there, and one without a name is hashed in the Gloas form, which the chain refuses.
+- A test network can start several forks at the Gloas epoch. The schedule then does not say whether Heze is one of them, and the gateway does not start without `chain.heze_fork_epoch`. Set it to the Gloas epoch if Heze starts there, to the epoch of a later Heze, or to 18446744073709551615 (`FAR_FUTURE_EPOCH`) if the chain has no Heze.
 - A fork after Heze keeps the Heze envelope until the gateway knows that fork.
 
-The gateways v0.1.0 and v0.1.1 do not know Heze. They answer 400 to every block from the fork on. The steps for operators are in [docs/upgrade.md](../docs/upgrade.md#heze-the-fork-after-gloas), "Heze, the fork after Gloas".
+The gateways v0.1.0 and v0.1.1 do not know Heze. They answer 400 to every block from the fork on. They also answer 413 to a payload envelope over 10 MiB, which Gloas allows, so update them before Gloas. The steps for operators are in [docs/upgrade.md](../docs/upgrade.md#heze-the-fork-after-gloas), "Heze, the fork after Gloas".
 
 ## Request priority
 
@@ -348,7 +349,7 @@ Both are refused with 412 and a message naming the rule, before any signer is co
 | `chain.genesis_validators_root` | required | the chain's genesis validators root |
 | `chain.forks` | none | the fork schedule after genesis: `{epoch, version}` in epoch order |
 | `chain.gloas_fork_epoch` | absent | `GLOAS_FORK_EPOCH`, the epoch of one entry of `forks`; absent: the Gloas types are refused |
-| `chain.heze_fork_epoch` | absent | `HEZE_FORK_EPOCH`, needed only when Heze shares the Gloas epoch; absent: Heze is the first fork after `gloas_fork_epoch` with another version. It must be `gloas_fork_epoch` with two versions at that epoch in `forks`, or the epoch the default rule finds; any other value is a load error |
+| `chain.heze_fork_epoch` | absent | `HEZE_FORK_EPOCH`, needed when `forks` has two or more versions at the Gloas epoch, and a load error without it there; otherwise absent: Heze is the first fork after `gloas_fork_epoch` with another version. It must be `gloas_fork_epoch` with two versions at that epoch, the epoch the default rule finds, or 18446744073709551615 when that rule finds none (no Heze); any other value is a load error |
 | `chain.slots_per_epoch`, `chain.seconds_per_slot` | preset, 12 | overrides |
 | `coalesce.enabled`, `coalesce.cache_slots` | `true`, 2 | see [Coalescing](#coalescing) |
 | `signers.client_cert`, `signers.client_key` | required | PEM files of the gateway's client certificate (signing role, followed by its intermediate) and its key |

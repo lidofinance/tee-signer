@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,28 +98,46 @@ func scheduleHeze(forks []ForkEpoch, gloas phase0.Epoch) (phase0.Epoch, bool) {
 	return 0, false
 }
 
+// FarFutureEpoch is FAR_FUTURE_EPOCH of the consensus specs, the epoch of a
+// fork that is not scheduled.
+const FarFutureEpoch = phase0.Epoch(math.MaxUint64)
+
 // CheckHezeForkEpoch reports whether heze is a Heze epoch the schedule
 // forks (the forks after genesis) allows with Gloas at gloas: the epoch
 // scheduleHeze finds, or the Gloas epoch itself when entries with two
-// versions sit there. Any other epoch would make an envelope hash with the
-// wrong container.
-func CheckHezeForkEpoch(forks []ForkEpoch, gloas, heze phase0.Epoch) error {
+// versions sit there. FarFutureEpoch says that the chain has no Heze. Any
+// other epoch would make an envelope hash with the wrong container. A nil
+// heze is an error when two versions sit at the Gloas epoch: Heze can be one
+// of them, or they are Gloas and forks before it.
+func CheckHezeForkEpoch(forks []ForkEpoch, gloas phase0.Epoch, heze *phase0.Epoch) error {
+	var versions []phase0.Version
+	for _, f := range forks {
+		if f.Epoch == gloas && !slices.Contains(versions, f.Version) {
+			versions = append(versions, f.Version)
+		}
+	}
+	later, ok := scheduleHeze(forks, gloas)
 	switch {
-	case heze < gloas:
-		return fmt.Errorf("epoch %d is before the Gloas fork epoch %d", heze, gloas)
-	case heze == gloas:
-		var versions []phase0.Version
-		for _, f := range forks {
-			if f.Epoch == gloas && !slices.Contains(versions, f.Version) {
-				versions = append(versions, f.Version)
-			}
+	case heze == nil && len(versions) > 1:
+		other := fmt.Sprintf("%d if the chain has no Heze", FarFutureEpoch)
+		if ok {
+			other = fmt.Sprintf("%d if Heze starts there", later)
 		}
+
+		return fmt.Errorf("must be set, because %d fork versions start at the Gloas fork epoch %d: set %d if Heze is one of them, or %s",
+			len(versions), gloas, gloas, other)
+	case heze == nil:
+		return nil
+	case *heze < gloas:
+		return fmt.Errorf("epoch %d is before the Gloas fork epoch %d", *heze, gloas)
+	case *heze == gloas:
 		if len(versions) < 2 {
-			return fmt.Errorf("epoch %d is the Gloas fork epoch, but the schedule has no second fork version there", heze)
+			return fmt.Errorf("epoch %d is the Gloas fork epoch, but the schedule has no second fork version there", *heze)
 		}
+	case *heze == FarFutureEpoch && !ok:
 	default:
-		if e, ok := scheduleHeze(forks, gloas); !ok || e != heze {
-			return fmt.Errorf("epoch %d is not the first fork after Gloas with another version in the schedule", heze)
+		if !ok || later != *heze {
+			return fmt.Errorf("epoch %d is not the first fork after Gloas with another version in the schedule", *heze)
 		}
 	}
 
@@ -175,15 +194,42 @@ type pqRequestJSON struct {
 	SweepThreshold  json.RawMessage `json:"sweep_threshold"`
 }
 
+// pqLists is the PQ registration requests of an execution_requests object.
+type pqLists struct{ validator, builder []pqRequestJSON }
+
+// UnmarshalJSON reads the object as go-eth2-client reads the other lists of
+// execution_requests: only the exact key counts, and of a key that comes
+// twice the last one. go-eth2-client refuses an object whose list has a key
+// in another letter case, because the list is then missing. These two lists
+// may be missing, so such a key is an error here.
+func (l *pqLists) UnmarshalJSON(b []byte) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	*l = pqLists{}
+	for name, list := range map[string]*[]pqRequestJSON{"validator_pq_registrations": &l.validator, "builder_pq_registrations": &l.builder} {
+		for k := range m {
+			if k != name && strings.EqualFold(k, name) {
+				return fmt.Errorf("execution_requests: key %q must be %q", k, name)
+			}
+		}
+		if raw, ok := m[name]; ok {
+			if err := json.Unmarshal(raw, list); err != nil {
+				return fmt.Errorf("execution_requests.%s: %w", name, err)
+			}
+		}
+	}
+
+	return nil
+}
+
 // hezeRequests is env's execution requests with the PQ registration
 // requests of data, the envelope's JSON object. A list the body leaves out
 // is empty (early Heze builds of Prysm send the Gloas fields only).
 func hezeRequests(data json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*hezeExecutionRequests, error) {
 	var w struct {
-		ExecutionRequests struct {
-			Validator []pqRequestJSON `json:"validator_pq_registrations"`
-			Builder   []pqRequestJSON `json:"builder_pq_registrations"`
-		} `json:"execution_requests"`
+		ExecutionRequests pqLists `json:"execution_requests"`
 	}
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, badRequest("execution_payload_envelope: %v", err)
@@ -191,7 +237,7 @@ func hezeRequests(data json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*h
 	r := env.ExecutionRequests
 	out := &hezeExecutionRequests{Deposits: r.Deposits, Withdrawals: r.Withdrawals, Consolidations: r.Consolidations,
 		BuilderDeposits: r.BuilderDeposits, BuilderExits: r.BuilderExits}
-	for i, j := range w.ExecutionRequests.Validator {
+	for i, j := range w.ExecutionRequests.validator {
 		name := fmt.Sprintf("execution_requests.validator_pq_registrations[%d]", i)
 		v := &ValidatorPQRegistrationRequest{}
 		if err := fixedHex(name+".source_address", j.SourceAddress, v.SourceAddress[:]); err != nil {
@@ -211,7 +257,7 @@ func hezeRequests(data json.RawMessage, env *gloas.ExecutionPayloadEnvelope) (*h
 		v.SweepThreshold = uint16(n)
 		out.ValidatorPQRegistrations = append(out.ValidatorPQRegistrations, v)
 	}
-	for i, j := range w.ExecutionRequests.Builder {
+	for i, j := range w.ExecutionRequests.builder {
 		name := fmt.Sprintf("execution_requests.builder_pq_registrations[%d]", i)
 		b := &BuilderPQRegistrationRequest{}
 		if err := fixedHex(name+".source_address", j.SourceAddress, b.SourceAddress[:]); err != nil {
