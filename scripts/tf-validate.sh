@@ -18,7 +18,7 @@ validate() { # validate SRC DIR
     plug=(-v "$TF_PLUGIN_DIR:/plugins:ro")
   fi
   tf() {
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TF_IN_AUTOMATION=1 "${plug[@]}" \
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TF_IN_AUTOMATION=1 ${plug[@]+"${plug[@]}"} \
       -v "$dir:/w" -w /w "$TERRAFORM_IMAGE" "$@"
   }
   if [ ! -d "$dir/.terraform/providers" ]; then
