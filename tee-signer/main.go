@@ -291,6 +291,9 @@ func run() (err error) {
 	// Config updates (setupstate.go): the core starts with the config in
 	// force by the log's state and the clock, not the setup's first values.
 	var updates *server.Updates
+	// noClock: why this start loads no share, the clock having no time on
+	// the time values in force (startclock.go); empty normally.
+	var noClock string
 	if boot.setup != nil && claimed.log != nil {
 		if updates, err = newConfigUpdates(boot.setup, claimed.log, plat, *platformName, log); err != nil {
 			return err
@@ -301,7 +304,12 @@ func run() (err error) {
 		// StartConfig may have switched the clock to other time values;
 		// the shares load only once it has time on them.
 		if err := updates.WaitClock(ctx, startClockWait(), time.Second); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			if noClock, err = startWithoutClock(plat.Clock, err, log); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -342,6 +350,7 @@ func run() (err error) {
 			go claimed.log.RefreshLoop(ctx, markRefreshEvery)
 		}
 		srv.KeyReleaseHash, srv.KeyLock, srv.KeyLockWhy = rule.Hash, rule.Lock, rule.Why
+		srv.NoClockAtStart = noClock
 	}
 	applyPlainImport(srv)
 	if *sealedImport {
@@ -384,7 +393,7 @@ func run() (err error) {
 		}
 		h, _ := srv.Image.Status(updates)
 		imageState = h.State
-		if load {
+		if loadShares, _ := startLoads(load, markOn, noClock); loadShares {
 			if srv.SealingKeyUnproven {
 				if err := srv.ProveSealingKey(claimed.shares); err != nil {
 					return err
@@ -407,7 +416,7 @@ func run() (err error) {
 	if err != nil {
 		log.Error("some stored shares did not load", "err", err)
 	}
-	if markOn {
+	if _, raise := startLoads(false, markOn, noClock); raise {
 		go raiseMarks(ctx, signer, plat.Clock, *markRaiseSlot, log)
 	}
 	if copyStore != nil {
@@ -423,7 +432,7 @@ func run() (err error) {
 		"setup", boot.setup != nil,
 		"restart_mode", mode.String(), "floor_margin", margin,
 		"clock", plat.Clock.Source(), "clock_trusted", plat.Clock.Trusted(),
-		"record", hooks.MarkLogStatus(), "state_copy", copyStore.status(), "shares_loaded", n, "plaintext_import", plainImportStatus(), "sealed_import", *sealedImport,
+		"record", hooks.MarkLogStatus(), "state_copy", copyStore.status(), "shares_loaded", n, "start_without_clock", noClock != "", "plaintext_import", plainImportStatus(), "sealed_import", *sealedImport,
 		"tls_key_sha256", fmt.Sprintf("%x", srv.TLSKeyHash), "revoked_client_certs", srv.Revoked.Len(), "image_check", imageState,
 		"max_conns", *maxConns, "max_handshakes", *maxHandshakes, "max_inflight_mib", *maxInflight, "idle_timeout", idleTimeout.String())
 	if !plat.Clock.Trusted() && mode.Floor && !mode.Persist {
@@ -447,12 +456,28 @@ func run() (err error) {
 	for _, l := range listeners {
 		go func(l net.Listener) { errc <- srv.Serve(ctx, l) }(l)
 	}
+	// A start without clock time exits once the clock has time again
+	// (startclock.go), with an error so the supervisor starts it again.
+	back := make(chan error, 1)
+	if noClock != "" {
+		go func() {
+			if clockBack(ctx, plat.Clock, time.Second) {
+				back <- errors.New("config: the clock has time on the time values in force again; the runner exits so that its restart loads the shares")
+				stop()
+			}
+		}()
+	}
 	var errs []error
 	for range listeners {
 		if err := <-errc; err != nil {
 			errs = append(errs, err)
 			stop()
 		}
+	}
+	select {
+	case err := <-back:
+		errs = append(errs, err)
+	default:
 	}
 	log.Info("runner stopped")
 	return errors.Join(errs...)

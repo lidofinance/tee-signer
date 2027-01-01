@@ -67,6 +67,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"flag"
@@ -196,6 +197,52 @@ type ntsSettings struct {
 	// serversFrom names where they come from, for errors.
 	confirmed   []string
 	serversFrom string
+	// cloud is the cloud the image runs on, as the coarse catalog names
+	// owners (cloudOf); "" off the clouds.
+	cloud string
+}
+
+// cloudOf is the cloud of platform name, as the coarse catalog names
+// owners; "" for the dev platform.
+func cloudOf(name string) string {
+	switch name {
+	case "nitro":
+		return "aws"
+	case "gcp":
+		return "google"
+	case "azure":
+		return "azure"
+	}
+	return ""
+}
+
+// coarseIndependent is the Independent of the coarse source u on an image
+// of cloud (clock.HTTPSDate): whether an answer came from a party the
+// cloud does not control. A host the catalog gives to that cloud never
+// does, nor a URL outside the catalog. Another host does when every chain
+// its answer verified to ends at a root outside the cloud's pinned set
+// (cloudroots), so the cloud could not have issued its certificate: on
+// GCP, www.cloudflare.com under ISRG or SSL.com, not under Google Trust
+// Services. Off the clouds (dev) every answer counts. nil: never.
+func coarseIndependent(cloud string, u coarseURL) func(*tls.ConnectionState) bool {
+	if cloud == "" {
+		return func(*tls.ConnectionState) bool { return true }
+	}
+	p, err := cloudRootSet(cloud)
+	if err != nil || !u.ok || u.entry.Owner == cloud {
+		return nil
+	}
+	return func(cs *tls.ConnectionState) bool {
+		if cs == nil || len(cs.VerifiedChains) == 0 {
+			return false
+		}
+		for _, chain := range cs.VerifiedChains {
+			if len(chain) == 0 || cloudroots.Contains(p, chain[len(chain)-1]) {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // ntsFlagSettings are the values of the flags (and their variables), with
@@ -297,6 +344,7 @@ func ntsSwitch(name string, f platformFunc) platformFunc {
 		if err != nil {
 			return nil, err
 		}
+		s.cloud = cloudOf(name)
 		if !ntsOn() {
 			return f(o)
 		}
@@ -468,7 +516,7 @@ func newNTSClockWith(client *http.Client, dial nts.DialFunc, region string, s nt
 		if err != nil {
 			return nil, nil, err
 		}
-		q.Sources = append(q.Sources, &clock.HTTPSDate{URL: u.url, Client: c})
+		q.Sources = append(q.Sources, &clock.HTTPSDate{URL: u.url, Client: c, Independent: coarseIndependent(s.cloud, u)})
 	}
 	// The coarse clock ages its reading on CLOCK_MONOTONIC_RAW, the NTS
 	// clock's local time, so the coarse check compares two times aged on

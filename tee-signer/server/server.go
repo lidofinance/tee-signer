@@ -108,6 +108,13 @@ type Server struct {
 	// seals no share. Set before Serve and changed only by
 	// ProveSealingKey, also before Serve.
 	SealingKeyUnproven bool
+	// NoClockAtStart, if set, is why the start loaded no share: the clock
+	// had no time on the time values in force, and its coarse clock
+	// answered (main, startWithoutClock). The runner then serves so that
+	// the approvers can send the config update that undoes those values,
+	// and refuses SIGN and every import, local clients too, until a
+	// restart. Set before Serve.
+	NoClockAtStart string
 
 	started   time.Time
 	startOnce sync.Once
@@ -884,7 +891,8 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 			}
 			return
 		}
-		if err := s.stillValid(cl, f.Type); err != nil {
+		fcl, err := s.stillValid(cl, f.Type)
+		if err != nil {
 			if f.Type == wireadmin.TypeImportShare || f.Type == wireadmin.TypeImportSealed || f.Type == wireadmin.TypeImportBatch {
 				clear(f.Payload)
 			}
@@ -894,7 +902,7 @@ func (s *Server) handleConn(ctx context.Context, c net.Conn) {
 			_ = wire.WriteFrame(c, wire.Frame{Type: f.Type | wire.ResponseFlag, ID: f.ID, Payload: wire.EncodeError(err)})
 			return
 		}
-		payload, ok := s.answer(ctx, f, cl)
+		payload, ok := s.answer(ctx, f, fcl)
 		if !ok {
 			return
 		}
@@ -923,6 +931,11 @@ func (s *Server) dispatch(ctx context.Context, f wire.Frame) ([]byte, error) {
 		err := s.panicRefusal()
 		if err == nil {
 			err = s.lostRefusal()
+		}
+		if err == nil && s.NoClockAtStart != "" && f.Type != wireadmin.TypeConfigUpdate {
+			// A start without clock time loaded no share: config
+			// updates only, the one that undoes the time values first.
+			err = backend.Refused(backend.StatusClock, "%s", s.NoClockAtStart)
 		}
 		if err != nil {
 			if f.Type == wireadmin.TypeImportShare {

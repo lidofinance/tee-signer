@@ -288,12 +288,12 @@ func TestRevocationBodyUnreadableAtStart(t *testing.T) {
 		cl := &client{role: attls.RoleSigning, notAfter: time.Unix(1<<40, 0),
 			revocable: attls.CertHashes([][]*x509.Certificate{{newTestCA(t, nil, nil, nil).cert}})}
 		for _, typ := range []wire.MsgType{wire.TypePublicKeys, wire.TypeSign} {
-			if err := e.srv.stillValid(cl, typ); refusedWith(err) != backend.StatusForbidden || !strings.Contains(err.Error(), "unknown") {
+			if _, err := e.srv.stillValid(cl, typ); refusedWith(err) != backend.StatusForbidden || !strings.Contains(err.Error(), "unknown") {
 				t.Fatalf("pending %v: %v while the set is incomplete: %v", pendingAtStart, typ, err)
 			}
 		}
 		for _, typ := range []wire.MsgType{wire.TypeHealth, wire.TypeIdentity, wire.TypeAttest, wireadmin.TypeConfigUpdate} {
-			if err := e.srv.stillValid(cl, typ); err != nil {
+			if _, err := e.srv.stillValid(cl, typ); err != nil {
 				t.Fatalf("pending %v: %v while the set is incomplete: %v", pendingAtStart, typ, err)
 			}
 		}
@@ -301,7 +301,7 @@ func TestRevocationBodyUnreadableAtStart(t *testing.T) {
 		if r.Incomplete() || r.Len() != n {
 			t.Fatalf("pending %v: body back: incomplete %v, %d entries", pendingAtStart, r.Incomplete(), r.Len())
 		}
-		if err := e.srv.stillValid(cl, wire.TypePublicKeys); err != nil {
+		if _, err := e.srv.stillValid(cl, wire.TypePublicKeys); err != nil {
 			t.Fatalf("pending %v: PUBLIC_KEYS with the set complete: %v", pendingAtStart, err)
 		}
 	}

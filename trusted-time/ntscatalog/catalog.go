@@ -222,7 +222,11 @@ type Coarse struct {
 	// CloudRoots names a cloud's pinned set in platform/cloudroots: one of
 	// CloudRootSets, or "" for none.
 	CloudRoots string
-	Note       string
+	// Owner runs the host: a cloud ("aws", "google", "azure"), or another
+	// operator. An image does not count the hosts of its own cloud as
+	// coarse sources independent of that cloud.
+	Owner string
+	Note  string
 }
 
 // CloudRootSets are the values of Coarse.CloudRoots.
@@ -297,6 +301,7 @@ func Parse(b []byte) (Catalog, error) {
 			URL        string   `json:"url"`
 			Roots      []string `json:"roots"`
 			CloudRoots string   `json:"cloud_roots"`
+			Owner      string   `json:"owner"`
 			Note       string   `json:"note"`
 		} `json:"coarse"`
 	}
@@ -322,7 +327,7 @@ func Parse(b []byte) (Catalog, error) {
 		c.NTS = append(c.NTS, e)
 	}
 	for _, r := range raw.Coarse {
-		c.Coarse = append(c.Coarse, Coarse{ID: r.ID, URL: r.URL, Roots: r.Roots, CloudRoots: r.CloudRoots, Note: r.Note})
+		c.Coarse = append(c.Coarse, Coarse{ID: r.ID, URL: r.URL, Roots: r.Roots, CloudRoots: r.CloudRoots, Owner: r.Owner, Note: r.Note})
 	}
 	if err := c.Check(); err != nil {
 		return Catalog{}, err
@@ -334,7 +339,7 @@ func Parse(b []byte) (Catalog, error) {
 // each entry of "nts" and "coarse".
 var formatKeys = map[string][]string{
 	"":           {"nts", "coarse"},
-	"coarse[]":   {"id", "url", "roots", "cloud_roots", "note"},
+	"coarse[]":   {"id", "url", "roots", "cloud_roots", "owner", "note"},
 	"nts[]":      {"id", "host", "operator", "roots", "ntp_nets", "ntp_names", "plain_ntp_host", "nitro_port", "status", "terms", "terms_url", "regions", "alt", "default", "note"},
 	"nts[]alt[]": {"host", "roots", "nitro_port", "note"},
 }
@@ -752,6 +757,9 @@ func (c *Catalog) checkCoarse() error {
 		}
 		if err := checkRoots(e.Roots); err != nil {
 			return fmt.Errorf("ntscatalog: coarse %s: %w", e.ID, err)
+		}
+		if !validID(e.Owner) {
+			return fmt.Errorf("ntscatalog: coarse %s: owner %q: 1 to %d of a-z, 0-9, '.' and '-'", e.ID, e.Owner, MaxLabel)
 		}
 	}
 	return nil
