@@ -88,6 +88,10 @@ type Chain struct {
 	// scheduled and every Gloas-only type is refused. From this epoch on,
 	// aggregates hash as Gloas aggregates.
 	GloasForkEpoch *phase0.Epoch
+	// HezeForkEpoch is the chain's HEZE_FORK_EPOCH, for a schedule where
+	// Heze shares the Gloas epoch. Nil: Heze is the first fork of the pin
+	// after the Gloas fork epoch with another version (hezeForkEpoch).
+	HezeForkEpoch *phase0.Epoch
 }
 
 // gloasAt reports whether epoch is at or past the configured Gloas fork.
@@ -240,8 +244,17 @@ type BadRequestError struct{ msg string }
 
 func (e *BadRequestError) Error() string { return e.msg }
 
+// maxErrorBytes is the most of a bad request's message that is kept. Messages
+// quote the request, and the gateway logs them.
+const maxErrorBytes = 512
+
 func badRequest(format string, args ...any) error {
-	return &BadRequestError{msg: fmt.Sprintf(format, args...)}
+	msg := fmt.Sprintf(format, args...)
+	if len(msg) > maxErrorBytes {
+		msg = strings.ToValidUTF8(msg[:maxErrorBytes], "") + "..."
+	}
+
+	return &BadRequestError{msg: msg}
 }
 
 // IsBadRequest reports whether err is a *BadRequestError.
@@ -288,6 +301,33 @@ type forkInfo struct {
 	gvr  phase0.Root
 }
 
+// MaxOtherBodyBytes is the largest body of a type other than
+// EXECUTION_PAYLOAD_ENVELOPE, the only one with a whole payload.
+const MaxOtherBodyBytes = 10 << 20
+
+// maxOtherValues is the most JSON values in a body of a type other than
+// EXECUTION_PAYLOAD_ENVELOPE. The largest is an ALTAIR block with every list
+// at its limit in the consensus specs (TestLargestOldBlocks).
+const maxOtherValues = 1 << 15
+
+// countValues counts the values in the valid JSON b: one, and one more for
+// each comma outside a string.
+func countValues(b []byte) int {
+	n, inString := 1, false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '"':
+			inString = !inString
+		case inString && b[i] == '\\':
+			i++
+		case !inString && b[i] == ',':
+			n++
+		}
+	}
+
+	return n
+}
+
 // Parse validates body and builds the Job. All errors are *BadRequestError.
 func Parse(body []byte, chain Chain) (*Job, error) {
 	var req requestJSON
@@ -296,6 +336,12 @@ func Parse(body []byte, chain Chain) (*Job, error) {
 	}
 	if req.Type == "" {
 		return nil, badRequest("missing type")
+	}
+	if req.Type != TypeExecutionPayloadEnvelope && len(body) > MaxOtherBodyBytes {
+		return nil, badRequest("body of %d bytes, at most %d for type %q", len(body), MaxOtherBodyBytes, req.Type)
+	}
+	if n := countValues(body); req.Type != TypeExecutionPayloadEnvelope && n > maxOtherValues {
+		return nil, badRequest("%d JSON values, at most %d for type %q", n, maxOtherValues, req.Type)
 	}
 	if chain.SlotsPerEpoch == 0 || chain.Hasher == nil {
 		return nil, errors.New("chain is not configured")
@@ -478,7 +524,7 @@ func buildBlockV2(req *requestJSON, chain Chain) (*Job, error) {
 			Slot: block.Slot, ProposerIndex: block.ProposerIndex,
 			ParentRoot: block.ParentRoot, StateRoot: block.StateRoot, BodyRoot: bodyRoot,
 		}
-	case "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS":
+	case "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS", "HEZE":
 		if err := unmarshalField("beacon_block.block_header", br.BlockHeader, header); err != nil {
 			return nil, err
 		}
@@ -591,7 +637,7 @@ func buildAggregateAndProof(req *requestJSON, chain Chain) (*Job, error) {
 		slot = ap.Aggregate.Data.Slot
 		objectRoot, err = chain.Hasher.Root(ap)
 		typed = ap
-	case "ELECTRA", "FULU", "GLOAS":
+	case "ELECTRA", "FULU", "GLOAS", "HEZE":
 		ap := &electra.AggregateAndProof{}
 		if err := unmarshalField("aggregate_and_proof", raw, ap); err != nil {
 			return nil, err
@@ -601,14 +647,15 @@ func buildAggregateAndProof(req *requestJSON, chain Chain) (*Job, error) {
 		}
 		slot = ap.Aggregate.Data.Slot
 		// Gloas hashes the same bytes as a progressive Attestation
-		// (consensus-specs specs/gloas/beacon-chain.md "Attestation"). The
-		// aggregate's epoch decides; a version that disagrees is an error.
+		// (consensus-specs specs/gloas/beacon-chain.md "Attestation"), and
+		// Heze keeps it. The aggregate's epoch decides; a version that
+		// disagrees is an error.
 		isGloas := chain.gloasAt(eth2.EpochAtSlot(slot, chain.SlotsPerEpoch))
 		switch {
-		case version == "GLOAS" && !isGloas:
-			return nil, badRequest("aggregate_and_proof version GLOAS for slot %d, before the configured Gloas fork", slot)
+		case gloasForm(version) && !isGloas:
+			return nil, badRequest("aggregate_and_proof version %s for slot %d, before the configured Gloas fork", version, slot)
 		case isGloas && v.Version != "":
-			if version != "GLOAS" {
+			if !gloasForm(version) {
 				return nil, badRequest("aggregate_and_proof version %s for slot %d, after the Gloas fork", version, slot)
 			}
 		}

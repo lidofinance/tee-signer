@@ -30,7 +30,30 @@ const (
 	contentTypeText = "text/plain; charset=utf-8"
 )
 
-const maxBodyBytes = 10 << 20
+// maxBodyBytes is the largest request body the server reads. The largest
+// request is EXECUTION_PAYLOAD_ENVELOPE, with a whole payload as JSON.
+// Gossip drops an envelope over 10 MiB of SSZ (MAX_PAYLOAD_SIZE). With 8192
+// deposit requests that is about 21.3 MiB as JSON (TestLargestEnvelope).
+// signing.MaxOtherBodyBytes holds for the other types.
+const maxBodyBytes = 24 << 20
+
+// Decoding a body can take many times its size in memory, so at most
+// maxLargeParses bodies over largeBodyBytes are decoded at once. Another one
+// waits up to largeParseWait, a third of a slot, and then gets 503. Smaller
+// bodies never wait. Only payload envelopes and full PHASE0 and ALTAIR
+// blocks can be over largeBodyBytes.
+const (
+	largeBodyBytes = 1 << 20
+	maxLargeParses = 2
+	largeParseWait = 4 * time.Second
+)
+
+// errBusy means that a large body waited largeParseWait for its turn.
+var errBusy = errors.New("too many large requests at once")
+
+// maxIdentifierLog is the most of a request's identifier that is logged: a
+// public key as 0x hex.
+const maxIdentifierLog = 98
 
 // Verifier checks a signature over a signing root.
 type Verifier func(pubkey phase0.BLSPubKey, root phase0.Root, sig phase0.BLSSignature) error
@@ -46,6 +69,9 @@ type Server struct {
 	// shared is nil unless WithCoalescing turned it on.
 	shared *coalesce.Group[signed]
 	m      *metrics.Gateway
+	// largeParses holds one item for each large body being decoded.
+	largeParses chan struct{}
+	parseWait   time.Duration
 }
 
 // signed is the outcome of one call to the signers: the signature, which
@@ -67,7 +93,8 @@ func New(signer backend.Signer, pol *policy.Policy, chain signing.Chain, log *sl
 		signTimeout = 15 * time.Second
 	}
 
-	return &Server{signer: signer, policy: pol, chain: chain, log: log, signTimeout: signTimeout, m: metrics.New()}
+	return &Server{signer: signer, policy: pol, chain: chain, log: log, signTimeout: signTimeout, m: metrics.New(),
+		largeParses: make(chan struct{}, maxLargeParses), parseWait: largeParseWait}
 }
 
 // WithMetrics counts the sign requests in m (metrics.Gateway.Requests).
@@ -128,7 +155,7 @@ func (s *Server) publicKeys(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	identifier := r.PathValue("identifier")
-	log := s.log.With("identifier", identifier)
+	log := s.log.With("identifier", identifier[:min(len(identifier), maxIdentifierLog)])
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
@@ -141,12 +168,16 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Same order as Web3Signer: body (400), then key (404), then refusals (412).
-	job, err := signing.Parse(body, s.chain)
+	job, err := s.parse(r.Context(), body)
 	if err != nil {
-		if signing.IsBadRequest(err) {
+		switch {
+		case signing.IsBadRequest(err):
 			log.Info("bad request", "err", err.Error())
 			writeError(w, http.StatusBadRequest, "Bad Request")
-		} else {
+		case errors.Is(err, errBusy), errors.Is(err, context.Canceled):
+			log.Warn("large request not parsed", "bytes", len(body), "err", err.Error())
+			writeError(w, http.StatusServiceUnavailable, "Service Unavailable")
+		default:
 			log.Error("parse failed", "err", err.Error())
 			writeError(w, http.StatusInternalServerError, "Internal Server Error")
 		}
@@ -234,6 +265,24 @@ func (s *Server) sign(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentTypeText)
 	_, _ = io.WriteString(w, signature)
+}
+
+// parse is signing.Parse of body. A large body first waits for its turn.
+func (s *Server) parse(ctx context.Context, body []byte) (*signing.Job, error) {
+	if len(body) > largeBodyBytes {
+		wait := time.NewTimer(s.parseWait)
+		defer wait.Stop()
+		select {
+		case s.largeParses <- struct{}{}:
+			defer func() { <-s.largeParses }()
+		case <-wait.C:
+			return nil, errBusy
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	return signing.Parse(body, s.chain)
 }
 
 // signerOutcomes is the log group with the outcome at each signer, when

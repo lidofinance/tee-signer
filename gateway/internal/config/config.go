@@ -22,6 +22,7 @@ import (
 	"github.com/lidofinance/tee-signer/governance/runnerchain"
 	"github.com/lidofinance/tee-signer/governance/setupwire"
 	proto "github.com/lidofinance/tee-signer/signer-protocol"
+	"github.com/lidofinance/tee-signer/web3signer-api/signing"
 )
 
 // Fork is one entry of chain.forks: the fork version from epoch on.
@@ -118,6 +119,13 @@ type Config struct {
 		// GloasForkEpoch is the chain's GLOAS_FORK_EPOCH, the epoch of one of
 		// forks. Absent: the Gloas types are refused.
 		GloasForkEpoch *uint64 `yaml:"gloas_fork_epoch"`
+		// HezeForkEpoch is the chain's HEZE_FORK_EPOCH. Only a chain with
+		// two or more fork versions at the Gloas epoch needs it. It must be
+		// GloasForkEpoch with two versions there, the epoch the default rule
+		// finds, or signing.FarFutureEpoch when that rule finds none
+		// (signing.CheckHezeForkEpoch). Absent: Heze is the first fork after
+		// the Gloas epoch with another version.
+		HezeForkEpoch *uint64 `yaml:"heze_fork_epoch"`
 		// SecondsPerSlot is the chain's SECONDS_PER_SLOT (default 12). Only
 		// the coalescing below uses it, to turn slots into time.
 		SecondsPerSlot uint64 `yaml:"seconds_per_slot"`
@@ -574,6 +582,20 @@ func (c *Config) Schedule() (phase0.Root, []ScheduleEntry, error) {
 			return gvr, nil, fmt.Errorf("chain.gloas_fork_epoch %d is not the epoch of a fork in chain.forks", *g)
 		}
 	}
+	if g := c.Chain.GloasForkEpoch; g == nil {
+		if c.Chain.HezeForkEpoch != nil {
+			return gvr, nil, errors.New("chain.heze_fork_epoch needs chain.gloas_fork_epoch")
+		}
+	} else {
+		// The same rule as in the signing chain. The two cannot differ.
+		forks := make([]signing.ForkEpoch, 0, len(sched)-1)
+		for _, f := range sched[1:] {
+			forks = append(forks, signing.ForkEpoch{Epoch: f.Epoch, Version: f.Version})
+		}
+		if err := signing.CheckHezeForkEpoch(forks, phase0.Epoch(*g), c.HezeEpoch()); err != nil {
+			return gvr, nil, fmt.Errorf("chain.heze_fork_epoch: %w", err)
+		}
+	}
 
 	return gvr, sched, nil
 }
@@ -582,6 +604,16 @@ func (c *Config) Schedule() (phase0.Root, []ScheduleEntry, error) {
 // coalesce.cache_slots times chain.seconds_per_slot.
 func (c *Config) CoalesceKeep() time.Duration {
 	return time.Duration(*c.Coalesce.CacheSlots*c.Chain.SecondsPerSlot) * time.Second
+}
+
+// HezeEpoch is chain.heze_fork_epoch, nil when absent.
+func (c *Config) HezeEpoch() *phase0.Epoch {
+	if c.Chain.HezeForkEpoch == nil {
+		return nil
+	}
+	e := phase0.Epoch(*c.Chain.HezeForkEpoch)
+
+	return &e
 }
 
 // GloasEpoch is chain.gloas_fork_epoch, nil when absent.
