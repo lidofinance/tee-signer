@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "One signer: the runner alone in one confidential container group, listening on port 7100. The runner does the attestation and the key release itself, in process. Its command holds only the flags that are the same for every signer; the signer's values come in its setup (signerSetup, base64 of the binary setup, into SIGNER_SETUP). deploy.sh render fills the capitalised placeholders between two at signs per signer; do not deploy this file as it is. signerSetup has no default on purpose: az confcom turns such a parameter into a wildcard rule, so its value stays out of the CCE policy hash. subnetId and the two logWorkspace parameters are optional and only set group properties, which are not in the CCE policy. Without subnetId the group has no IP address, as before."
+    "description": "One signer: the runner alone in one confidential container group, listening on port 7100. The runner does the attestation and the key release itself, in process. Its command holds only the flags that are the same for every signer; the signer's values come in its setup (signerSetup, base64 of the binary setup, into SIGNER_SETUP). deploy.sh render fills the capitalised placeholders between two at signs per signer; do not deploy this file as it is. signerSetup has no default on purpose: az confcom turns such a parameter into a wildcard rule, so its value stays out of the CCE policy hash. subnetId and the two logWorkspace parameters are optional and only set group properties, which are not in the CCE policy. Without subnetId the group has no IP address, as before. GOTRACEBACK=none: an unrecovered panic prints no stack trace (a fatal signal or fatal runtime error still prints every goroutine, at any GOTRACEBACK). confcom makes it the exact env rule GOTRACEBACK=none, so the host cannot set another value; confcom marks env rules as not required, so the host can drop it, which gives Go's default."
   },
   "parameters": {
     "name": { "type": "string", "defaultValue": "@GROUP_NAME@" },
@@ -55,7 +55,8 @@
               ],
               "ports": [ { "port": 7100, "protocol": "TCP" } ],
               "environmentVariables": [
-                { "name": "SIGNER_SETUP", "value": "[parameters('signerSetup')]" }
+                { "name": "SIGNER_SETUP", "value": "[parameters('signerSetup')]" },
+                { "name": "GOTRACEBACK", "value": "none" }
               ],
               "resources": { "requests": { "cpu": 1, "memoryInGB": 1 } }
             }

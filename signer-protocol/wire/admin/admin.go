@@ -47,8 +47,9 @@ const importLen = 48 + 32 + 8 + 1 + 24
 
 // EncodeImport: pubkey[48] secret[32] index:u64 flags:u8 block_slot:u64
 // source_epoch:u64 target_epoch:u64. flags bit 0: has block, bit 1: has
-// attestation (interchange maxima present).
-func EncodeImport(req backend.ImportShareRequest) []byte {
+// attestation (interchange maxima present). req is a pointer so that no
+// call frame holds a copy of the secret.
+func EncodeImport(req *backend.ImportShareRequest) []byte {
 	p := make([]byte, 0, importLen)
 	p = append(p, req.Pubkey[:]...)
 	p = append(p, req.Secret[:]...)

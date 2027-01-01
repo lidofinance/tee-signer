@@ -23,7 +23,7 @@ import (
 func TestE2EDurableStateDev(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	logDir := t.TempDir()
 	addr := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
 	r := newRunner(t, "durable", c, addr, "-mark-store", "file:"+logDir, "-mark-signer", "s1", "-state-store", "file:"+logDir)
@@ -52,7 +52,7 @@ func TestE2EDurableStateDev(t *testing.T) {
 func TestE2EDurableStateGCP(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	const image = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	g := fakeGoogle(t, image)
 	srv := wormfake.New(wormfake.GCS, "signer-marks")
@@ -67,7 +67,7 @@ func TestE2EDurableStateGCP(t *testing.T) {
 		"-platform-opt", "test_google_url="+g.URL)
 	load := func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
+		if _, err := adminOf(cl).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
 			t.Fatal(err)
 		}
 	}

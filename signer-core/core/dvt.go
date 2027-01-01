@@ -32,9 +32,8 @@ import (
 // (StatusBadKey) and nothing loads. The steps after the C call are those
 // of AddValidator in core.go; a change to one belongs in both, and
 // TestAddValidatorGroupMatchesAddValidator fails when they part.
-func (s *Signer) AddValidatorGroup(pubkey backend.Pubkey, secret [32]byte, index uint64,
+func (s *Signer) AddValidatorGroup(pubkey backend.Pubkey, secret *[32]byte, index uint64,
 	interchange *backend.Watermark, group backend.Pubkey) (backend.ValidatorKey, error) {
-	defer clear(secret[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.s == nil {
@@ -46,7 +45,7 @@ func (s *Signer) AddValidatorGroup(pubkey backend.Pubkey, secret [32]byte, index
 		C.memset(unsafe.Pointer(sec), 0, 32)
 		C.free(unsafe.Pointer(sec))
 	}()
-	*sec = secret
+	*sec = *secret
 	var share [48]byte
 	rc := C.sc_signer_add_validator_group(s.s, u8(pubkey[:]), (*C.uint8_t)(unsafe.Pointer(sec)), C.uint64_t(index), u8(group[:]), u8(share[:]))
 	what := "add validator"

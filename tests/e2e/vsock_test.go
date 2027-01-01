@@ -53,8 +53,8 @@ func TestE2EVsock(t *testing.T) {
 	cl := client(t, addr)
 	waitReady(t, cl)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	pk, _ := core.PubkeyOf(&sk)
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e := c.stableEpoch(t)

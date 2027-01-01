@@ -38,7 +38,8 @@ done
 echo "sha256:$(printf '1%.0s' {1..64})" >"$B/azure/runner.digest"
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
 # oci_tar FILE REDIRECT: a GCP OCI archive whose image config has the
-# label log_redirect REDIRECT; prints the manifest digest (as in
+# label log_redirect REDIRECT and GOTRACEBACK=none in its Env; prints the
+# manifest digest (as in
 # release/release-test.sh).
 oci_tar() {
   python3 -I - "$1" "$2" <<'PYEOF'
@@ -50,7 +51,7 @@ def add(obj):
     d = hashlib.sha256(data).hexdigest()
     blobs[d] = data
     return "sha256:" + d
-cfg = add({"config": {"Labels": {"tee.launch_policy.log_redirect": redirect}}})
+cfg = add({"config": {"Env": ["GOTRACEBACK=none"], "Labels": {"tee.launch_policy.log_redirect": redirect}}})
 man = add({"schemaVersion": 2, "config": {"digest": cfg}, "layers": []})
 index = json.dumps({"schemaVersion": 2, "manifests": [{"digest": man}]}).encode()
 with tarfile.open(out, "w") as t:
@@ -63,13 +64,13 @@ PYEOF
 }
 # fake_variant test|prod: the GCP archive and the one Azure policy of that
 # variant, as release/image-variant.py reads them (test: log_redirect
-# always, allow_stdio_access true).
+# always, allow_stdio_access true; both: GOTRACEBACK=none).
 fake_variant() {
   local redirect=always stdio=true
   [ "$1" = test ] || redirect=never stdio=false
   oci_tar "$B/gcp/runner.oci.tar" "$redirect" >"$B/gcp/runner.digest"
   mkdir -p "$B/azure/signer-1"
-  echo 'containers := [{"allow_stdio_access":'"$stdio"'}]' >"$B/azure/signer-1/policy.rego"
+  echo 'containers := [{"allow_stdio_access":'"$stdio"',"env_rules":[{"pattern":"GOTRACEBACK=none"}]}]' >"$B/azure/signer-1/policy.rego"
   sha "$B/azure/signer-1/policy.rego" >"$B/azure/policy.sha256"
 }
 fake_variant test

@@ -32,14 +32,14 @@ type dvShare struct {
 func newDVShare(t *testing.T) *dvShare {
 	t.Helper()
 	gsk, gpk := newKey(t)
-	shares, commitments, err := software.SplitWithCommitments(gsk, 3, 4)
+	shares, commitments, err := software.SplitWithCommitments(&gsk, 3, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := &dvShare{groupSk: gsk, group: gpk, commitments: commitments, index: 2, sk: shares[1].Secret,
 		otherSk: shares[2].Secret, otherIndex: 3}
-	d.pk, _ = core.PubkeyOf(d.sk)
-	d.otherPk, _ = core.PubkeyOf(d.otherSk)
+	d.pk, _ = core.PubkeyOf(&d.sk)
+	d.otherPk, _ = core.PubkeyOf(&d.otherSk)
 	return d
 }
 
@@ -57,7 +57,7 @@ func (e *tgtEnv) proofBy(sk [32]byte, pk backend.Pubkey, sel backend.Message) ba
 		e.t.Fatal(err)
 	}
 	defer g.Close()
-	if _, err := g.AddValidator(pk, sk, 9, nil); err != nil {
+	if _, err := g.AddValidator(pk, &sk, 9, nil); err != nil {
 		e.t.Fatal(err)
 	}
 	d, _ := cfg.MessageDomain(sel)

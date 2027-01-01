@@ -33,6 +33,19 @@ func TestSealOpen(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
+	// OpenInto writes the share into the caller's array, and leaves it
+	// zero when the open fails.
+	into := [32]byte{0xee}
+	if err := k.OpenInto(&into, &req); err != nil || into != secret {
+		t.Fatalf("open into: %v", err)
+	}
+	bad := req
+	bad.Index++
+	into = [32]byte{0xee}
+	if err := k.OpenInto(&into, &bad); err == nil || into != ([32]byte{}) {
+		t.Fatalf("open into a changed header: %v, left %x", err, into[:4])
+	}
+
 	// Any header change breaks the associated data.
 	for name, mutate := range map[string]func(r *backend.SealedImportRequest){
 		"index":        func(r *backend.SealedImportRequest) { r.Index = 10 },

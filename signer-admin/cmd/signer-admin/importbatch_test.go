@@ -33,7 +33,7 @@ func TestImportBatchOrOneByOne(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				pk, err := core.PubkeyOf(sk)
+				pk, err := core.PubkeyOf(&sk)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -60,9 +60,9 @@ func TestReview4F2HostileVotePinsSourceBound(t *testing.T) {
 			cfg := software.DevConfig(genesis, 12, 32)
 			cfg.DeviceMark = true
 			ska, _ := software.NewSecret()
-			pka, _ := core.PubkeyOf(ska)
+			pka, _ := core.PubkeyOf(&ska)
 			skb, _ := software.NewSecret()
-			pkb, _ := core.PubkeyOf(skb)
+			pkb, _ := core.PubkeyOf(&skb)
 			start := func() *core.Signer {
 				s, err := core.NewSigner(cfg, 4, 0, h)
 				if err != nil {

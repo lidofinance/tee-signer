@@ -122,13 +122,13 @@ func (s *Server) checkGroupKey(pk backend.Pubkey, group *backend.Pubkey) error {
 }
 
 // addValidator loads a key into the core, with its group key if it has one.
-// It takes the secret by pointer so that it makes no copy of its own; the
-// core binding clears the copy it gets.
+// It takes the secret by pointer so that it makes no copy of its own, and
+// passes the pointer on to the core binding.
 func (s *Server) addValidator(pk backend.Pubkey, secret *[32]byte, index uint64, imp *backend.Watermark, group *backend.Pubkey) (backend.ValidatorKey, error) {
 	if group != nil {
-		return s.Signer.AddValidatorGroup(pk, *secret, index, imp, *group)
+		return s.Signer.AddValidatorGroup(pk, secret, index, imp, *group)
 	}
-	return s.Signer.AddValidator(pk, *secret, index, imp)
+	return s.Signer.AddValidator(pk, secret, index, imp)
 }
 
 // claimGroups takes the group key groups[i] of each dv_share key pks[i]

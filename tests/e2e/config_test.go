@@ -189,7 +189,7 @@ func TestE2EConfigUpdate(t *testing.T) {
 	waitReady(t, cl)
 
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	req := &backend.SealedImportRequest{Pubkey: pk, SharePubkey: pk, Index: 3,
 		Order: importOrder(t, s, hash, pk, 1, 1, 1, []backend.Pubkey{pk}), T: 1, N: 1, ShareIndex: 1, Commitments: []backend.Pubkey{pk}}
 	if req.Sealed, err = sealedimport.Seal(devIdentity(t, cl), req, &sk); err != nil {

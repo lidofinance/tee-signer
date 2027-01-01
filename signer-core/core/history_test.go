@@ -43,7 +43,7 @@ func TestSSIHISTORY02FailedImportLeavesNoSignableKey(t *testing.T) {
 	}
 	t.Cleanup(s.Close)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	history := backend.Watermark{HasAttestation: true, SourceEpoch: 15, TargetEpoch: 18}
 	h.failStores = 1
 	if _, err := addAtGenesis(h.MemHooks, s, pk, sk, 7, &history); err == nil {

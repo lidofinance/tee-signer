@@ -57,7 +57,7 @@ func TestExitDVShareKeyRefused(t *testing.T) {
 	f := newDVFake(t, "ci-test")
 	share := f.c.sharePub(t, 0, 2)
 	sk, _ := software.NewSecret()
-	other, _ := core.PubkeyOf(sk)
+	other, _ := core.PubkeyOf(&sk)
 	for _, c := range []struct {
 		pk   cloud.Pubkey
 		want []string

@@ -17,7 +17,7 @@ func TestKeyCount(t *testing.T) {
 		t.Fatalf("KeyCount %d after one key, want 1", n)
 	}
 	sk, _ := software.NewSecret()
-	pk2, _ := core.PubkeyOf(sk)
+	pk2, _ := core.PubkeyOf(&sk)
 	if _, err := addAtGenesis(hooks, s, pk2, sk, 8, nil); err != nil {
 		t.Fatal(err)
 	}

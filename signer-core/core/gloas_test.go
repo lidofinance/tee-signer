@@ -36,7 +36,7 @@ func gloasSigner(t *testing.T, hooks *software.MemHooks) (*core.Signer, backend.
 	}
 	t.Cleanup(s.Close)
 	sk := [32]byte{0x11, 0x22, 0x33}
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}

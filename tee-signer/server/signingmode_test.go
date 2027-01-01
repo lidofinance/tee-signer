@@ -93,7 +93,7 @@ func TestSingleModeRefusesAnotherKey(t *testing.T) {
 	}
 	// The whole key of the validator loads.
 	own, _ := newKey(t)
-	ownPk, _ := core.PubkeyOf(own)
+	ownPk, _ := core.PubkeyOf(&own)
 	if _, err := single.srv.addShare(ownPk, &own, 1, nil, "sealed"); err != nil {
 		t.Fatalf("single mode, the validator's own key: %v", err)
 	}
@@ -148,7 +148,7 @@ func pubkeyOfScalar(t *testing.T, x *big.Int) backend.Pubkey {
 	t.Helper()
 	var sk [32]byte
 	new(big.Int).Mod(x, curveOrder).FillBytes(sk[:])
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		t.Fatal(err)
 	}

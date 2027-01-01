@@ -28,7 +28,7 @@ func newDVEnv(t *testing.T) *tgtEnv {
 // under an order the approvers signed for the group key.
 func (e *tgtEnv) dvRequest(d *dvShare, sk [32]byte, index uint8) backend.SealedImportRequest {
 	e.t.Helper()
-	sp, _ := core.PubkeyOf(sk)
+	sp, _ := core.PubkeyOf(&sk)
 	order := e.importOrder([]byte{1, 2}, d.group, func(b *importorder.Body) {
 		b.T, b.N, b.ShareIndex = 3, 4, index
 		b.Validators[0].CommitmentsHash = importorder.CommitmentsHash(d.commitments)
@@ -280,7 +280,7 @@ func TestDVShareAdmissionConcurrent(t *testing.T) {
 	e := newDVEnv(t)
 	gsk, group := newKey(t)
 	const n = 8
-	shares, err := software.Split(gsk, 3, n)
+	shares, err := software.Split(&gsk, 3, n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestDVShareAdmissionConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			sec := shares[i].Secret
-			pk, err := core.PubkeyOf(sec)
+			pk, err := core.PubkeyOf(&sec)
 			if err != nil {
 				return
 			}
@@ -419,11 +419,11 @@ func dvSplitUnder(t *testing.T, gsk [32]byte) ([32]byte, []backend.Pubkey) {
 	s.Mod(s, blsOrder)
 	var sk [32]byte
 	s.FillBytes(sk[:])
-	gpk, err := core.PubkeyOf(gsk)
+	gpk, err := core.PubkeyOf(&gsk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	apk, err := core.PubkeyOf(a)
+	apk, err := core.PubkeyOf(&a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func dvSplitUnder(t *testing.T, gsk [32]byte) ([32]byte, []backend.Pubkey) {
 // its group key, commitments[0].
 func (e *tgtEnv) dvReq(sk [32]byte, commitments []backend.Pubkey, index uint64) backend.SealedImportRequest {
 	e.t.Helper()
-	pk, err := core.PubkeyOf(sk)
+	pk, err := core.PubkeyOf(&sk)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestDVShareValidatorKeyNextToShareRefused(t *testing.T) {
 						// Share 1 of a made-up split whose group key is the held share's key.
 						usk, uc := dvSplitUnder(t, ssk)
 						req = e.dvReq(usk, uc, 3)
-						pk, _ = core.PubkeyOf(usk)
+						pk, _ = core.PubkeyOf(&usk)
 					}
 					e.wantNeverBoth(when, send(req), pk)
 				}
@@ -553,14 +553,14 @@ func TestDVShareValidatorKeyNextToShareInOneBatch(t *testing.T) {
 			e := newDVEnv(t)
 			gsk, group := newKey(t)
 			ssk, comm := dvSplitUnder(t, gsk)
-			spk, _ := core.PubkeyOf(ssk)
+			spk, _ := core.PubkeyOf(&ssk)
 			if what == "a share and its group key" {
 				_, gc := dvSplitOf(t, gsk)
 				e.wantNeverBoth(what, e.sendBatch(e.dvReq(ssk, comm, 1), e.dvReq(gsk, gc, 2)), spk, group)
 				return
 			}
 			usk, uc := dvSplitUnder(t, ssk)
-			upk, _ := core.PubkeyOf(usk)
+			upk, _ := core.PubkeyOf(&usk)
 			e.wantNeverBoth(what, e.sendBatch(e.dvReq(ssk, comm, 1), e.dvReq(usk, uc, 3)), spk, upk)
 		})
 	}
@@ -572,7 +572,7 @@ func TestDVShareValidatorKeyNextToShareAtStart(t *testing.T) {
 	e := newDVEnv(t)
 	gsk, group := newKey(t)
 	ssk, comm := dvSplitUnder(t, gsk)
-	spk, _ := core.PubkeyOf(ssk)
+	spk, _ := core.PubkeyOf(&ssk)
 	_, gc := dvSplitOf(t, gsk)
 	for _, r := range []shareRecord{
 		{Pubkey: spk, Secret: ssk[:], Index: 1, GroupPubkey: &comm[0]},

@@ -49,7 +49,7 @@ func waitExit(t *testing.T, r *runner, within time.Duration) (exited bool) {
 func TestE2EMarkLog(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	sign := func(cl backend.Backend, m backend.Message) error {
 		_, err := cl.Sign(ctx, c.req(pk, m))
 		return err
@@ -65,7 +65,7 @@ func TestE2EMarkLog(t *testing.T) {
 		r.start()
 		cl := client(t, addr)
 		waitReady(t, cl)
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 			t.Fatal(err)
 		}
 		// A fresh runner refuses everything up to clock epoch + 2 (its
@@ -146,7 +146,7 @@ func TestE2EMarkLog(t *testing.T) {
 func TestE2EMarkLogClone(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	logDir := t.TempDir()
 	flags := []string{"-mark-store", "file:" + logDir, "-mark-signer", "node-1"}
 	addrA := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
@@ -155,7 +155,7 @@ func TestE2EMarkLogClone(t *testing.T) {
 	a.start()
 	ca := client(t, addrA)
 	waitReady(t, ca)
-	if _, err := adminOf(ca).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(ca).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e0 := c.stableEpoch(t) + 3
@@ -202,14 +202,14 @@ func TestE2EMarkLogClone(t *testing.T) {
 func TestE2EMarkLogOutage(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	logDir := t.TempDir()
 	addr := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
 	r := newRunner(t, "outage", c, addr, "-mark-store", "file:"+logDir, "-mark-signer", "s")
 	r.start()
 	cl := client(t, addr)
 	waitReady(t, cl)
-	if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+	if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 		t.Fatal(err)
 	}
 	e0 := c.stableEpoch(t) + 3

@@ -137,7 +137,7 @@ func TestSharesBoundToSetupAndLog(t *testing.T) {
 	setupA, setupB := [32]byte{0xa}, [32]byte{0xb}
 	log1, log2 := [32]byte{1}, [32]byte{2}
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := shareServer(t, store, setupA, log1).addShare(pk, &sk, 7, nil, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestSharesBoundToSetupAndLog(t *testing.T) {
 		t.Fatal("loaded shares before the mark log had a log_id, or did not latch why not")
 	}
 	sk2, _ := software.NewSecret()
-	pk2, _ := core.PubkeyOf(sk2)
+	pk2, _ := core.PubkeyOf(&sk2)
 	if _, err := unclaimed.addShare(pk2, &sk2, 8, nil, "test"); err == nil {
 		t.Fatal("stored a share before the mark log had a log_id")
 	}
@@ -184,7 +184,7 @@ func TestOnlyTheFirstListLoads(t *testing.T) {
 	store := &shareStore{m: map[string][]byte{}}
 	setup, logID := [32]byte{0xa}, [32]byte{1}
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := shareServer(t, store, setup, logID).addShare(pk, &sk, 7, nil, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -206,9 +206,9 @@ func TestOnlyTheFirstListLoads(t *testing.T) {
 func TestDuplicateShareRefused(t *testing.T) {
 	store := &shareStore{m: map[string][]byte{}}
 	sk, _ := software.NewSecret()
-	pk1, _ := core.PubkeyOf(sk)
+	pk1, _ := core.PubkeyOf(&sk)
 	other, _ := software.NewSecret()
-	pk2, _ := core.PubkeyOf(other)
+	pk2, _ := core.PubkeyOf(&other)
 	s := shareServer(t, store, [32]byte{}, [32]byte{})
 	if _, err := s.addShare(pk1, &sk, 7, nil, "test"); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestDuplicateShareRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	sk3, _ := software.NewSecret()
-	pk3, _ := core.PubkeyOf(sk3)
+	pk3, _ := core.PubkeyOf(&sk3)
 	if _, err := shareServer(t, store, [32]byte{}, [32]byte{}).addShare(pk3, &sk3, 9, nil, "test"); err != nil {
 		t.Fatal(err)
 	}

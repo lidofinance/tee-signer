@@ -212,7 +212,7 @@ func surroundControl(t *testing.T, c chain, sk [32]byte, pk backend.Pubkey, s0 u
 		defer r.stop()
 		cl := client(t, addr)
 		waitReady(t, cl)
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7, Interchange: interchange}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7, Interchange: interchange}); err != nil {
 			t.Fatal(err)
 		}
 		start := c.stableEpoch(t)
@@ -238,7 +238,7 @@ func surroundControl(t *testing.T, c chain, sk [32]byte, pk backend.Pubkey, s0 u
 func plainImport(t *testing.T, sk [32]byte, pk backend.Pubkey) func(*remote.Client) {
 	return func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShare(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
+		if _, err := adminOf(cl).ImportShare(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +250,7 @@ func plainImport(t *testing.T, sk [32]byte, pk backend.Pubkey) func(*remote.Clie
 func TestE2EMarkLogLostState(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	logDir := t.TempDir()
 	flags := []string{"-mark-store", "file:" + logDir, "-mark-signer", "s1"}
 	addr := fmt.Sprintf("tcp:127.0.0.1:%d", freePort(t))
@@ -333,7 +333,7 @@ func lastLine(text, prefix string) string {
 func TestE2EMarkLogLostStateS3(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	srv := wormfake.New(wormfake.S3, "signer-marks")
 	t.Cleanup(srv.Close)
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
@@ -469,7 +469,7 @@ func acceptAny(context.Context, []byte, *backend.Identity) error { return nil }
 func TestE2EMarkLogLostStateGCP(t *testing.T) {
 	c := newChain(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	const image = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	g := fakeGoogle(t, image)
 	srv := wormfake.New(wormfake.GCS, "signer-marks")
@@ -487,7 +487,7 @@ func TestE2EMarkLogLostStateGCP(t *testing.T) {
 	r, addr := gcp("gcp", fakeLauncher(t, image), "sealing")
 	load := func(cl *remote.Client) {
 		t.Helper()
-		if _, err := adminOf(cl).ImportShareSealed(ctx, backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
+		if _, err := adminOf(cl).ImportShareSealed(ctx, &backend.ImportShareRequest{Pubkey: pk, Secret: sk, Index: 7}, pk, acceptAny); err != nil {
 			t.Fatal(err)
 		}
 	}

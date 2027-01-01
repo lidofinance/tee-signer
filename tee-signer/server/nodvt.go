@@ -82,7 +82,7 @@ func (s *Server) addValidator(pk backend.Pubkey, secret *[32]byte, index uint64,
 	if err := s.checkGroupKey(pk, group); err != nil {
 		return backend.ValidatorKey{}, err
 	}
-	return s.Signer.AddValidator(pk, *secret, index, imp)
+	return s.Signer.AddValidator(pk, secret, index, imp)
 }
 
 // claimGroups takes nothing; it refuses a group key as checkGroupKey does.

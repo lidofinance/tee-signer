@@ -29,7 +29,7 @@ func TestKeyOrigin(t *testing.T) {
 	}
 	for i := range 4 {
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		if _, err := s.addShare(pk, &sk, uint64(7+i), nil, "sealed"); err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestKeyOrigin(t *testing.T) {
 	flag.State = constState(backend.SetupState{SetupHash: backend.Root{0xf}})
 	flag.KeyReleaseHash = [32]byte{0x77}
 	fsk, _ := software.NewSecret()
-	fpk, _ := core.PubkeyOf(fsk)
+	fpk, _ := core.PubkeyOf(&fsk)
 	if _, err := flag.addShare(fpk, &fsk, 8, nil, "sealed"); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestShareRecordRefusesUnknownFields(t *testing.T) {
 		s := shareServer(t, store, setup, logID)
 		s.State = constState(backend.SetupState{SetupHash: setup})
 		sk, _ := software.NewSecret()
-		pk, _ := core.PubkeyOf(sk)
+		pk, _ := core.PubkeyOf(&sk)
 		own, _ := json.Marshal(shareRecord{Pubkey: pk, Secret: sk[:], Index: 7})
 		plain := fmt.Sprintf("%s%s}%s", own[:len(own)-1], c.extra, c.trail)
 		blob, err := s.Platform.Sealer.Seal([]byte(plain), s.shareAAD(pk))

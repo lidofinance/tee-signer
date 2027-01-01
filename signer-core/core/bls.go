@@ -3,6 +3,8 @@ package core
 /*
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include "signer_core.h"
 
 */
@@ -10,6 +12,7 @@ import "C"
 
 import (
 	"fmt"
+	"unsafe"
 
 	"github.com/lidofinance/tee-signer/signer-protocol"
 )
@@ -21,12 +24,18 @@ func Verify(pubkey backend.Pubkey, signingRoot backend.Root, sig backend.Signatu
 }
 
 // PubkeyOf returns the public key of a secret scalar (big endian). It
-// clears its own copy of secret, which cgo moves to the heap; the caller
-// clears the one it passed.
-func PubkeyOf(secret [32]byte) (backend.Pubkey, error) {
-	defer clear(secret[:])
+// takes the secret by pointer, so no Go frame holds a copy: a traceback
+// prints the first bytes of an array argument. The core reads a copy in C
+// memory, which PubkeyOf clears and frees; the caller clears *secret.
+func PubkeyOf(secret *[32]byte) (backend.Pubkey, error) {
+	sec := (*[32]byte)(C.malloc(32))
+	defer func() {
+		C.memset(unsafe.Pointer(sec), 0, 32)
+		C.free(unsafe.Pointer(sec))
+	}()
+	*sec = *secret
 	var pk backend.Pubkey
-	if rc := C.sc_bls_pubkey(u8(secret[:]), u8(pk[:])); rc != C.SC_OK {
+	if rc := C.sc_bls_pubkey((*C.uint8_t)(unsafe.Pointer(sec)), u8(pk[:])); rc != C.SC_OK {
 		return pk, fmt.Errorf("core: %v", backend.Status(rc))
 	}
 	return pk, nil

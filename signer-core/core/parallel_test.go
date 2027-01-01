@@ -114,7 +114,7 @@ func TestParallelSigningOneKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk2, err := core.PubkeyOf(sk2)
+	pk2, err := core.PubkeyOf(&sk2)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -538,7 +538,7 @@ func checkShareIndex(sharesPath string, shares []share, split *splitFile, o *imp
 		if !ok {
 			continue // reported in the import loop, as before
 		}
-		sp, err := core.PubkeyOf(s.secret)
+		sp, err := core.PubkeyOf(&s.secret)
 		if err != nil {
 			continue // reported in the import loop
 		}
@@ -842,7 +842,7 @@ func cmdImport(args []string, out io.Writer) error {
 			skipped++
 			continue
 		}
-		sp, err := core.PubkeyOf(s.secret)
+		sp, err := core.PubkeyOf(&s.secret)
 		if err != nil || s.sharePub != (cloud.Pubkey{}) && sp != s.sharePub {
 			failed = true
 			fprintf(out, "%s %s: the share is not a valid BLS secret key of its share pubkey\n", name, s.pubkey)
@@ -882,7 +882,7 @@ func cmdImport(args []string, out io.Writer) error {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), *cf.timeout)
-		k, err := ac.ImportShareSealedWith(ctx, req, sp, cl.Verify, extra)
+		k, err := ac.ImportShareSealedWith(ctx, &req, sp, cl.Verify, extra)
 		cancel()
 		if err != nil {
 			failed = true

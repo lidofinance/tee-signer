@@ -49,7 +49,7 @@ func (e *tgtEnv) batchPayload(sks [][32]byte, pks []backend.Pubkey, corrupt func
 	id := e.sealTo()
 	reqs := make([]backend.SealedImportRequest, len(pks))
 	for i, pk := range pks {
-		sp, err := core.PubkeyOf(sks[i])
+		sp, err := core.PubkeyOf(&sks[i])
 		if err != nil {
 			e.t.Fatal(err)
 		}

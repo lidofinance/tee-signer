@@ -89,35 +89,47 @@ func SealAAD(id *backend.Identity, aad []byte, secret *[32]byte) ([]byte, error)
 	return append(out, ct...), nil
 }
 
-// Open decrypts the share in req. The caller still checks that the share's
-// public key equals req.SharePubkey.
+// Open decrypts the share in req and returns it. The returned array is a
+// copy the caller cannot clear (the result slots of the call); the runner
+// uses OpenInto. The caller still checks that the share's public key
+// equals req.SharePubkey.
 func (k *Key) Open(req *backend.SealedImportRequest) ([32]byte, error) {
-	return k.OpenAAD(req.Sealed, wireadmin.SealedHeader(req))
+	var secret [32]byte
+	err := k.OpenInto(&secret, req)
+	return secret, err
 }
 
-// OpenAAD decrypts a share that SealAAD sealed with aad.
-func (k *Key) OpenAAD(sealed, aad []byte) ([32]byte, error) {
-	var secret [32]byte
+// OpenInto decrypts the share in req into *dst, which the caller clears
+// after use. On an error *dst is zero. The caller still checks that the
+// share's public key equals req.SharePubkey.
+func (k *Key) OpenInto(dst *[32]byte, req *backend.SealedImportRequest) error {
+	return k.OpenAADInto(dst, req.Sealed, wireadmin.SealedHeader(req))
+}
+
+// OpenAADInto decrypts into *dst a share that SealAAD sealed with aad. On
+// an error *dst is zero.
+func (k *Key) OpenAADInto(dst *[32]byte, sealed, aad []byte) error {
+	clear(dst[:])
 	b := sealed
 	if len(b) < 2 {
-		return secret, errors.New("sealedimport: short sealed share")
+		return errors.New("sealedimport: short sealed share")
 	}
 	n := int(binary.BigEndian.Uint16(b))
 	if len(b) < 2+n {
-		return secret, errors.New("sealedimport: short sealed share")
+		return errors.New("sealedimport: short sealed share")
 	}
 	r, err := hpke.NewRecipient(b[2:2+n], k.priv, kdf, aead, []byte(info))
 	if err != nil {
-		return secret, fmt.Errorf("sealedimport: %w", err)
+		return fmt.Errorf("sealedimport: %w", err)
 	}
 	plain, err := r.Open(aad, b[2+n:])
 	if err != nil {
-		return secret, errors.New("sealedimport: open failed (sealed for another runner, or header changed)")
+		return errors.New("sealedimport: open failed (sealed for another runner, or header changed)")
 	}
 	defer clear(plain)
-	if len(plain) != len(secret) {
-		return secret, errors.New("sealedimport: share is not 32 bytes")
+	if len(plain) != len(dst) {
+		return errors.New("sealedimport: share is not 32 bytes")
 	}
-	copy(secret[:], plain)
-	return secret, nil
+	copy(dst[:], plain)
+	return nil
 }

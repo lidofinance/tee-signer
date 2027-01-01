@@ -156,7 +156,7 @@ func TestExitAdminOnly(t *testing.T) {
 	signCA := newTestCA(t, root, clientAuth, nil)
 	s := roleServer(t)
 	sk, _ := software.NewSecret()
-	pk, _ := core.PubkeyOf(sk)
+	pk, _ := core.PubkeyOf(&sk)
 	if _, err := s.addShare(pk, &sk, 5, nil, "test"); err != nil {
 		t.Fatal(err)
 	}
