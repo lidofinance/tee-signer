@@ -157,7 +157,7 @@ steps below are for mainnet Gloas and work with the tools of v0.1.0.
 
 | What | Latest time (UTC) | How it is computed |
 | --- | --- | --- |
-| Step 1, locked update drafted, `change_delay_seconds` 2592000 (30 days, the most) | 2026-12-27 13:50 | in force by 2027-01-26 14:00, less the delay, less 10 min |
+| Step 1, locked update drafted, `change_delay_seconds` 2592000 (30 days, the most) | 2026-12-27 13:50, past | in force by 2027-01-26 14:00, less the delay, less 10 min |
 | Step 1, the same with 604800 (7 days) | 2027-01-19 13:50 | as above |
 | Step 1, the same with 172800 (48 hours, the default and the least on mainnet) | 2027-01-24 13:50 | as above |
 | Step 2, open update drafted, `max_sign_epochs_ahead_of_clock` 2 | 2027-01-26 14:11:11 | fork - 3 epochs - 10 min |
@@ -165,7 +165,9 @@ steps below are for mainnet Gloas and work with the tools of v0.1.0.
 
 The 10 minutes are the default `draft -margin`. An epoch is 6 minutes 24
 seconds. Step 1 is only a check for most operators, so do it now. Nothing
-changes before the fork epoch, so do steps 2 and 3 days ahead.
+changes before the fork epoch, so do steps 2 and 3 days ahead. With a
+delay of 30 days a locked update is too late now. Set the validator client
+or the beacon node to a listed address, and to a gas limit in the range.
 
 For another `max_sign_epochs_ahead_of_clock` (1 to 16) the open update
 must be drafted before fork - (value + 1) epochs - 10 minutes: 14:17:35
@@ -318,7 +320,8 @@ It prints every allowed address and `body_sha256`, which begins with the
 HASH that `status` prints for every signer.
 
 A wrong locked update that is still pending is replaced by a new one:
-correct `locked.conf` and run the same commands again from `draft`.
+correct `locked.conf`, remove `locked.bin*` and `locked.signed`, and run the
+same commands again from `draft`.
 `draft` gives it the next version and prints
 `supersedes the pending locked version N`. Once every signer accepted it,
 the earlier one never comes into force, and the wait starts again from
@@ -447,16 +450,20 @@ time.
    `body_sha256` begins with the HASH of `status`. The hash covers the
    values, and `status` reads it attested from each signer, so each
    signer holds these lines. If a line differs or is missing, draft a
-   corrected update at once: it works only before the time above.
+   corrected update at once: it works only before the time above. Remove
+   `update.bin*` and `update.signed` first.
 
 A signer that was down gets the same `update.signed` by another `push`,
 before that time only. Signers that have it answer `known`.
 
 ### 3. The gateway
 
-Install the gateway release of "Heze, the fork after Gloas" below, step 1,
-before Gloas too. v0.1.0 and v0.1.1 refuse a payload envelope over 10 MiB,
-which Gloas allows.
+The gateway needs two things before Gloas: the two lines below in
+`gateway.yml`, and the version v0.1.2. v0.1.0 and v0.1.1 refuse a payload
+envelope over 10 MiB, which Gloas allows. Write the lines first. Then
+install v0.1.2 with the steps of
+["1. Update the gateway"](#1-update-the-gateway) below. Its start is then
+the only restart.
 
 In `gateway.yml`, under `chain`, add the fork as the last line of `forks`
 and set `gloas_fork_epoch`. Both are needed:
@@ -470,8 +477,8 @@ chain:
   gloas_fork_epoch: 505600
 ```
 
-Start the gateway again: it reads the file at its start only. Check the
-file it started with:
+Then start v0.1.2 as step 1 below says. If v0.1.2 runs already, start it
+again: it reads the file at its start only. Check the file it started with:
 
 ```sh
 grep -n 505600 gateway.yml
@@ -614,13 +621,13 @@ tools of v0.1.0 make the update.
 > 2027-01-27 as a tentative date. Write the published epoch wherever this
 > section says HEZE_EPOCH. Do not draft an update with a guess.
 
-GATEWAY_RELEASE is the first gateway release whose notes name Heze.
+The gateway v0.1.2 is the first release with Heze support.
 
 ### Dates for Heze
 
 | What | Latest time | How it is computed |
 | --- | --- | --- |
-| Step 1, gateway GATEWAY_RELEASE runs | 2027-01-26 14:00 UTC, 40 min before Gloas | v0.1.0 and v0.1.1 answer 413 to a payload envelope over 10 MiB, possible from Gloas on |
+| Step 1, gateway v0.1.2 runs | 2027-01-26 14:00 UTC, 40 min before Gloas | v0.1.0 and v0.1.1 answer 413 to a payload envelope over 10 MiB, possible from Gloas on |
 | Step 2, open update drafted, `max_sign_epochs_ahead_of_clock` 1 | fork - 22 min 48 s | fork - 2 epochs - 10 min |
 | Step 2, the same with 2 | fork - 29 min 12 s | fork - 3 epochs - 10 min |
 | Step 2, the same with 16 | fork - 1 h 58 min 48 s | fork - 17 epochs - 10 min |
@@ -655,20 +662,89 @@ the new epoch. The latest time counts from the earlier of the two epochs.
 
 ### 1. Update the gateway
 
-Install GATEWAY_RELEASE with the `gateway.yml` you have, and start it.
-It signs the duties before Heze as v0.1.1 does. A test network with two or
-more fork versions at its Gloas epoch needs `chain.heze_fork_epoch` first.
-Without it the gateway does not start, and the error says what to set.
-Mainnet and Hoodi do not need it. Do this step days before Gloas,
-not only before Heze. From Gloas on a proposer that builds its own block
-sends the whole payload to the gateway. v0.1.0 and v0.1.1 take at most
-10 MiB. They answer 413 to a larger envelope, and the proposal loses its
-payload. GATEWAY_RELEASE takes 24 MiB. The Heze updates of the signers and
-of `gateway.yml` (steps 2 and 3) can follow later.
+Do this step days before Gloas, not only before Heze. From Gloas on a
+proposer that builds its own block sends the whole payload to the gateway.
+v0.1.0 and v0.1.1 take at most 10 MiB. They answer 413 to a larger
+envelope, and the proposal loses its payload. v0.1.2 takes 24 MiB. The Heze
+updates of the signers and of `gateway.yml` (steps 2 and 3) can follow
+later.
+
+Only the gateway changes. The signers keep running.
+
+1. Keep the gateway file that runs now. You need it for the way back.
+2. Build the new one. The release has no built files and no gateway image.
+   The build needs Go 1.26 and gcc:
+
+   ```sh
+   git clone --branch v0.1.2 https://github.com/lidofinance/tee-signer tee-signer-v0.1.2
+   tee-signer-v0.1.2/gateway/scripts/build.sh
+   ```
+
+   It writes `tee-signer-v0.1.2/gateway/bin/gateway`.
+3. Use the `gateway.yml` you have. On mainnet, first add the two Gloas
+   lines ("3. The gateway" above) if they are missing. v0.1.2 signs the
+   duties before Heze as v0.1.1 does. A test network with two or more fork
+   versions at its Gloas epoch needs `chain.heze_fork_epoch` first. Without
+   it the gateway does not start, and the error says what to set. Mainnet
+   and Hoodi do not need it.
+4. Choose a time when none of your validators proposes a block in this
+   epoch or the next. Requests fail from the stop of the old gateway until
+   the new one has the key list of its signers. In a test on one machine
+   this took less than 0.1 s. With remote signers it takes longer. An
+   attestation that falls into the gap can be missed.
+5. Stop the old gateway. Start the new one:
+
+   ```sh
+   tee-signer-v0.1.2/gateway/bin/gateway -config gateway.yml
+   ```
+
+   The log shows `signer attested` for each signer, then `listening`. If a
+   service starts your gateway, put the new path in the service file before
+   you start it again. With the old path there, the next reboot starts the
+   old gateway.
+6. Check which gateway runs. It does not print its version, so send it a
+   body of 11 MB. No signer sees it. Use the address of your gateway, and
+   `https` or `http` as your validator client does. With TLS:
+
+   ```sh
+   head -c 11000000 /dev/zero | tr '\0' ' ' | curl -s -o /dev/null -w '%{http_code}\n' \
+     --cacert server-ca.pem --cert vc.pem --key vc-key.pem \
+     -H 'Content-Type: application/json' --data-binary @- https://127.0.0.1:19000/api/v1/eth2/sign/0x00
+   ```
+
+   Without TLS (`access: local`):
+
+   ```sh
+   head -c 11000000 /dev/zero | tr '\0' ' ' | curl -s -o /dev/null -w '%{http_code}\n' \
+     -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:19000/api/v1/eth2/sign/0x00
+   ```
+
+   v0.1.2 runs if you see both:
+
+   - the command prints `400`,
+   - the gateway log has a new line with
+     `msg="bad request" identifier=0x00`.
+
+   `400` without that line proves nothing. A gateway with TLS answers 400
+   to plain `http` in every version, and a proxy can answer 400 by itself.
+   `413` means that v0.1.0 or v0.1.1 still runs, or that a proxy in front
+   of the gateway stops large bodies. The proxy must pass 24 MiB. `000`
+   means that `curl` got no answer: check the scheme, the address and the
+   certificates.
+
+The way back: stop v0.1.2 and start the old file with the same
+`gateway.yml`. In a service file, put the old path back too. If
+`chain.heze_fork_epoch` is in `gateway.yml`, remove that line first. v0.1.0
+and v0.1.1 do not know it and do not start with it. From Gloas on the old
+gateway has its limit of 10 MiB again. Do not go back after Heze: the old
+gateway then signs no blocks and no payload envelopes, and for some clients
+it refuses more duties (the table in step 4 below).
 
 ### 2. The Heze update on the signers
 
-Follow "2. The open update on the signers" above with these changes.
+This is the open update of Gloas once more, with one new line and its own
+file names. Never use the names of the Gloas update again. `assemble` would
+find the old signatures, and `push` could send the old update.
 
 1. Wait until `status` shows no `pending=open:`. A new open update
    replaces a pending one.
@@ -690,18 +766,55 @@ Follow "2. The open update on the signers" above with these changes.
    Check that the file has `fork_schedule = 505600 0x07000000` and
    `gloas_fork_epoch = 505600`. Leave `gloas_fork_epoch` as it is. The
    setup has no key for the Heze epoch.
-3. Draft, show, sign, assemble and push as for Gloas. The diff must be
-   exactly this line, and nothing with a `-`:
+3. Draft and show:
+
+   ```sh
+   signer-admin draft -cluster cluster.json -group open -out heze.bin open-heze.conf
+   signer-admin show -active heze.bin.active heze.bin
+   ```
+
+   The diff must be exactly this line, and nothing with a `-`:
 
    ```
    + fork_schedule = HEZE_EPOCH 0x08000000
    ```
 
-4. After the effective time, `status` shows the same `open=vN/HASH` on
-   every signer. The `show` command of the Gloas step 5 prints the Heze
-   line after the Gloas line. If a signer came back without the Gloas
-   line (step 4 below), `status` over the whole `cluster.json` prints
+   Each approver checks it and notes the sha256 on the line
+   `signing message, direct form:`.
+4. Each approver signs, `approvals_needed` of them:
+
+   ```sh
+   signer-admin sign -key KEY -expect-sha256 HEX heze.bin
+   ```
+
+5. Assemble and push:
+
+   ```sh
+   signer-admin assemble -active heze.bin.active -out heze.signed heze.bin heze.bin.*.sig
+   signer-admin push -cluster cluster.json heze.signed
+   ```
+
+   Each signer answers `accepted: open vN/HASH pending, effective TIME`. N
+   is higher than `status` showed before. `known: open vN/HASH` with the
+   N from before means that this is the old update, and the signers did not
+   get the Heze line.
+6. After TIME, check that the Heze update is in force:
+
+   ```sh
+   signer-admin status -cluster cluster.json
+   signer-admin show updates/open-vN-HASH.signed | grep -E '^(fork_schedule|gloas_fork_epoch|body_sha256) '
+   ```
+
+   Every `status` line shows the new `open=vN/HASH` and no
+   `pending=open:`. For that N and HASH the second command prints
+   `fork_schedule = HEZE_EPOCH 0x08000000` after the Gloas line, and a
+   `body_sha256` that begins with HASH. If a signer came back without the
+   Gloas line (step 4 below), `status` over the whole `cluster.json` prints
    `DIFFERS:open` and ends with an error.
+
+To draft the update again, remove `heze.bin*` and `heze.signed` first. A
+signer that was down gets the same `heze.signed` by another `push`, before
+the latest time of step 2. Signers that have it answer `known`.
 
 A new signer needs the Heze line too. `setup-tool chain-lines` prints it
 once `governance/chains/mainnet.json` of your checkout has the fork. A
@@ -730,10 +843,10 @@ the gateway again.
 
 What each request gets from the Heze epoch on:
 
-| Duty | Gateway v0.1.0 or v0.1.1, with the Heze line | Gateway GATEWAY_RELEASE without the Heze line | Signers without the Heze line |
+| Duty | Gateway v0.1.0 or v0.1.1, with the Heze line | Gateway v0.1.2 without the Heze line | Signers without the Heze line |
 | --- | --- | --- | --- |
 | Block | 400 | 400 | `DOMAIN_MISMATCH` |
-| Payload envelope | 400 | 400 | `DOMAIN_MISMATCH` |
+| Payload envelope | 400, or 412 for an envelope without a fork name | 400 | `DOMAIN_MISMATCH` |
 | Aggregate | 400 for Lodestar, Prysm, Nimbus; signs for Lighthouse, Teku, Grandine | 400 | `DOMAIN_MISMATCH` |
 | PTC vote, proposer preferences | 400 for Lodestar, Prysm, Teku; signs for Lighthouse, Grandine, Nimbus | 400 | `DOMAIN_MISMATCH` |
 | Attestation, RANDAO, selection proofs, sync committee duties | signs | 400 | `DOMAIN_MISMATCH` |
@@ -741,7 +854,7 @@ What each request gets from the Heze epoch on:
 | Validator registration | signs | signs | signs |
 
 A gateway v0.1.0 or v0.1.1 without the Heze line answers as
-GATEWAY_RELEASE without it, with one difference: builder request
+v0.1.2 without it, with one difference: builder request
 authentication gets 400 for Lodestar, Prysm and Teku.
 
 The preferences for a proposal in the first Heze epoch fail one epoch
@@ -755,13 +868,16 @@ earlier:
 
 Nothing slashable follows from a missed step. The duties are missed.
 
-- Old gateway: install GATEWAY_RELEASE. This works also after the fork.
+- Old gateway: install v0.1.2. This works also after the fork.
 - Gateway without the line: add it and start the gateway again. This
   works also after the fork.
 - Signer without the line, before the time of step 2: push the update.
-- Signer without the line, after that time: it signs nothing but
-  registrations, exits and builder request authentication. It must move
-  as a new signer ("4. If something was missed" above).
+- Signer without the line, after that time: keep it running. It signs
+  every duty before Heze. It refuses requests for a slot from Heze on, also
+  the ones that come early, such as the preferences one epoch before. From
+  Heze on it signs nothing but registrations, exits and builder request
+  authentication. To sign at Heze it must move as a new signer ("4. If
+  something was missed" above).
 
 A threshold cluster signs while t signers have the update.
 
@@ -778,11 +894,13 @@ It misses the duties between the two forks and signs all of them from
 Heze on. Its gateway needs both fork lines as above.
 
 When other signers of the same `cluster.json` have the Gloas line, name
-only the signers that missed it, in `draft` and in `push`:
+only the signers that missed it, in `draft` and in `push`. Write
+`open-heze-NAME.conf` from what that signer has in force, and add the two
+lines above. Show, sign and assemble as in step 2, with these file names:
 
 ```sh
-signer-admin draft -cluster cluster.json -signers NAME -group open -out update.bin open-heze.conf
-signer-admin push -cluster cluster.json -signers NAME update.signed
+signer-admin draft -cluster cluster.json -signers NAME -group open -out heze-NAME.bin open-heze-NAME.conf
+signer-admin push -cluster cluster.json -signers NAME heze-NAME.signed
 ```
 
 From then on these signers have their own chain of updates. Draft, sign
@@ -793,7 +911,7 @@ whole `cluster.json` prints `DIFFERS:open` and ends with an error. Use
 
 The table rests on the request forms the clients had at the end of
 December 2026. The tests of this repo check the columns for
-GATEWAY_RELEASE and for the signers. The column for v0.1.0 and v0.1.1 is
+v0.1.2 and for the signers. The column for v0.1.0 and v0.1.1 is
 from a run of the same test on the source of these two releases. No test
 in the repo repeats it.
 
