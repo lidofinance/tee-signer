@@ -1,0 +1,2 @@
+# The source is a git clone: .git (index, pack files) differs on every clone, and the compile does not read it.
+.git
